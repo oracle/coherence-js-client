@@ -24,7 +24,30 @@ permissions:
   contents: read
 
 jobs:
+  versions:
+    uses: ./.github/workflows/coherence-releases.yml
+
+  startup:
+    name: Server startup (${{ needs.versions.outputs.core }})
+    needs: versions
+    runs-on: ubuntu-latest
+    env:
+      COHERENCE_VERSION: ${{ needs.versions.outputs.core }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Start Coherence CE without gRPC
+      run: bin/coherence-ci-server.sh startup
+    - name: Remove Coherence server
+      if: always()
+      run: docker rm -f coherence-ce || true
+
   build:
+    needs: versions
+    env:
+      COHERENCE_VERSION: ${{ matrix.coherence-version }}
+      DOCKER_REGISTRY: phx.ocir.io/odx-stateservice
+      COHERENCE_TYPE: coherence-ce-ci
+      COMPOSE_FILE: etc/docker-compose-2-members.yaml:etc/docker-compose-ci.yaml
 
     runs-on: ubuntu-latest
 
@@ -32,7 +55,7 @@ jobs:
       fail-fast: false
       matrix:
         node-version: [22.x, 24.x, 26.x]
-        coherence-version: [22.06.12, 14.1.2-0-3, 25.03.2, 27.01-SNAPSHOT]
+        coherence-version: ${{ fromJSON(needs.versions.outputs.grpc) }}
 
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -40,15 +63,22 @@ jobs:
       uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: ${{ matrix.node-version }}
+    - name: Pull Coherence CE and set fixture ownership
+      run: |
+        bin/coherence-ci-server.sh pull
+        {
+          echo "COHERENCE_UID=$(id -u)"
+          echo "COHERENCE_GID=$(id -g)"
+        } >> "$GITHUB_ENV"
     # install project deps
     - run: npm ci --ignore-scripts
     - run: npm run prepare
     # print version of typescript
     - run: npx tsc -v
     # run tests
-    - run: COHERENCE_VERSION=${{ matrix.coherence-version }} npm run test-cycle
+    - run: npm run test-cycle
     # run tests using TLS
-    - run: COHERENCE_VERSION=${{ matrix.coherence-version }} npm run test-cycle-tls
+    - run: npm run test-cycle-tls
     # clean up
     - name: Archive production artifacts
       if: failure()

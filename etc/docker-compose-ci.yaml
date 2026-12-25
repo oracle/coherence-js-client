@@ -1,0 +1,22 @@
+# Copyright (c) 2026, Oracle and/or its affiliates.
+# Licensed under the Universal Permissive License v 1.0 as shown at
+# https://oss.oracle.com/licenses/upl.
+
+services:
+  coherence1:
+    entrypoint: &coherence-entrypoint
+      - /usr/bin/java
+      - -cp
+      - /app/lib/*
+      - -Djava.net.preferIPv4Stack=true
+      - -Dcoherence.cluster=coherence-js-client-test
+      - -Dcoherence.wka=server1
+      - -Dcoherence.health.http.port=6676
+      - "@/args/jvm-args.txt"
+      - com.tangosol.net.DefaultCacheServer
+    user: "${COHERENCE_UID}:${COHERENCE_GID}"
+    pull_policy: never
+  coherence2:
+    entrypoint: *coherence-entrypoint
+    user: "${COHERENCE_UID}:${COHERENCE_GID}"
+    pull_policy: never

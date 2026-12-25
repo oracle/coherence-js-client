@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Copyright (c) 2026, Oracle and/or its affiliates.
+# Licensed under the Universal Permissive License v 1.0 as shown at
+# https://oss.oracle.com/licenses/upl.
+
+set -euo pipefail
+
+image="phx.ocir.io/odx-stateservice/coherence-ce-ci:${COHERENCE_VERSION:?Set COHERENCE_VERSION}"
+
+pull_image() {
+  local config
+  config=$(mktemp -d)
+  if ! docker --config "$config" pull "$image"; then
+    rm -rf "$config"
+    printf 'Could not pull the required Coherence CE image anonymously: %s\n' "$image" >&2
+    exit 1
+  fi
+  rm -rf "$config"
+}
+
+wait_for_server() {
+  local container=$1 management_port=$2 grpc_port=${3:-} status
+  for ((attempt = 0; attempt < 90; attempt++)); do
+    if [[ $(docker inspect --format '{{.State.Running}}' "$container") != true ]]; then
+      break
+    fi
+    # Hardened releases may require authentication on the management endpoint.
+    if status=$(curl -sS --max-time 2 -o /dev/null -w '%{http_code}' \
+      "http://127.0.0.1:$management_port/management/coherence/cluster" 2>/dev/null) &&
+      [[ $status == 200 || $status == 401 ]]; then
+      if [[ -z $grpc_port ]] || (: <"/dev/tcp/127.0.0.1/$grpc_port") 2>/dev/null; then
+        printf 'Coherence CE image %s is ready in %s\n' "$image" "$container"
+        return
+      fi
+    fi
+    sleep 1
+  done
+  printf 'Coherence CE image %s failed to start in %s\n' "$image" "$container" >&2
+  docker logs --tail 100 "$container" >&2
+  return 1
+}
+
+start_discovery_cluster() {
+  local cluster=$1 management_port=$2 grpc_port=$3 local_port=$4
+  # NameService advertises the loopback address and gRPC port used by the test client.
+  docker run --pull never --detach --network host --name "$cluster" \
+    -e "JAVA_TOOL_OPTIONS=-Xmx768m -Djava.net.preferIPv4Stack=true -Dcoherence.cluster=$cluster -Dcoherence.clusterport=7574 -Dcoherence.localport=$local_port -Dcoherence.localhost=127.0.0.1 -Dcoherence.wka=127.0.0.1 -Dcoherence.management=all -Dcoherence.management.http=all -Dcoherence.management.http.port=$management_port -Dcoherence.grpc.server.port=$grpc_port" \
+    "$image"
+  wait_for_server "$cluster" "$management_port" "$grpc_port"
+}
+
+case "${1:-}" in
+  pull)
+    pull_image
+    ;;
+  startup)
+    pull_image
+    docker run --pull never --detach --name coherence-ce --publish 127.0.0.1:30000:30000 \
+      -e 'JDK_JAVA_OPTIONS=-Dcoherence.cluster=coherence-js-client-startup' "$image"
+    wait_for_server coherence-ce 30000
+    ;;
+  discovery)
+    pull_image
+    start_discovery_cluster grpc-cluster1 30000 10000 7574
+    # Join the same discovery address with another cluster name and NameService port.
+    start_discovery_cluster grpc-cluster2 30001 10001 7575
+    ;;
+  *)
+    echo "Usage: $0 {pull|startup|discovery}" >&2
+    exit 1
+    ;;
+esac

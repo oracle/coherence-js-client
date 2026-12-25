@@ -24,7 +24,13 @@ permissions:
   contents: read
 
 jobs:
+  versions:
+    uses: ./.github/workflows/coherence-releases.yml
+
   build:
+    needs: versions
+    env:
+      COHERENCE_VERSION: ${{ matrix.coherence-version }}
 
     runs-on: ubuntu-latest
 
@@ -32,7 +38,7 @@ jobs:
       fail-fast: false
       matrix:
         node-version: [22.x, 24.x, 26.x]
-        coherence-version: [22.06.12, 14.1.2-0-3, 25.03.2]
+        coherence-version: ${{ fromJSON(needs.versions.outputs.grpc) }}
 
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -42,38 +48,29 @@ jobs:
         node-version: ${{ matrix.node-version }}
     - run: npm ci --ignore-scripts
     - run: npm run prepare
-    - run: npm run compile
 
-    - name: Run Coherence Server
-      shell: bash
-      env:
-        COHCTL_URL: https://github.com/oracle/coherence-cli/releases/download/1.10.14/cohctl-1.10.14-linux-amd64
-        COHCTL_SHA256: 357818023674c1bf1bbb023d3f3e1918efdf354ef4fdaf5e0e4300171d943c93
-      run: |
-        export COHERENCE_VERSION=${{ matrix.coherence-version }}
-        install_dir="$(mktemp -d)"
-        trap 'rm -rf "$install_dir"' EXIT
-        curl --proto '=https' --proto-redir '=https' --retry 4 --retry-all-errors \
-          --retry-max-time 60 --max-time 60 -fsSL "$COHCTL_URL" -o "$install_dir/cohctl"
-        echo "${COHCTL_SHA256}  ${install_dir}/cohctl" | sha256sum -c -
-        chmod +x "$install_dir/cohctl"
-        export PATH="$install_dir:$PATH"
-        cohctl version
-        cohctl set profile grpc-cluster1 -v "-Dcoherence.grpc.server.port=10000" -y
-        cohctl create cluster grpc-cluster1 -P grpc-cluster1 -r 1 -v ${{ matrix.coherence-version }} -y -a coherence-grpc-proxy
-        cohctl set profile grpc-cluster2 -v "-Dcoherence.grpc.server.port=10001" -y
-        cohctl create cluster grpc-cluster2 -P grpc-cluster2 -r 1 -H 30001 -v ${{ matrix.coherence-version }} -y -a coherence-grpc-proxy
-        sleep 20
-        cohctl monitor health -n localhost:7574 -T 40 -w
+    - name: Start Coherence CE discovery clusters
+      run: bin/coherence-ci-server.sh discovery
 
     - name: Run resolver tests
       shell: bash
       run: |
         npm run test-resolver
 
-    - name: Archive production artifacts
+    - name: Collect server logs
+      if: failure()
+      run: |
+        for cluster in grpc-cluster1 grpc-cluster2; do
+          docker logs "$cluster" > "logs-$cluster.txt" 2>&1 || true
+        done
+
+    - name: Archive server logs
       if: failure()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: save-log-file-${{ matrix.node-version }}-${{ matrix.coherence-version }}
-        path: ~/.cohctl/logs/*.*.log
+        path: logs-grpc-cluster*.txt
+
+    - name: Remove discovery clusters
+      if: always()
+      run: docker rm -f grpc-cluster1 grpc-cluster2 || true
