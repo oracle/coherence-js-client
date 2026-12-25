@@ -12,8 +12,9 @@ const { describe, it, after, beforeEach } = require('mocha');
 const { status } = require('@grpc/grpc-js')
 
 describe('processor.Processors IT Test Suite', function () {
-  const methodInvocationBlocked = process.env.COHERENCE_EXPECT_METHOD_INVOCATION_BLOCKED === 'true' ||
-    process.env.COHERENCE_VERSION === '27.01-SNAPSHOT'
+  // These CE lines reject unauthenticated method invocation by default.
+  const methodInvocationBlocked = /^(?:26\.1\.0-0-\d+|26\.10(?:\.\d+)?|27\.01-SNAPSHOT)$/
+    .test(process.env.COHERENCE_VERSION ?? '')
   const val123 = { id: 123, str: '123', ival: 123, fval: 12.3, iarr: [1, 2, 3], group: 1 }
   const val234 = { id: 234, str: '234', ival: 234, fval: 23.4, iarr: [2, 3, 4], group: 2, nullIfOdd: 'non-null' }
   const val345 = { id: 345, str: '345', ival: 345, fval: 34.5, iarr: [3, 4, 5], group: 2 }

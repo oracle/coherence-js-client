@@ -47,8 +47,6 @@ jobs:
       COHERENCE_VERSION: ${{ matrix.coherence-version }}
       DOCKER_REGISTRY: phx.ocir.io/odx-stateservice
       COHERENCE_TYPE: coherence-ce-ci
-      # Published CI images enforce the default remote method invocation policy.
-      COHERENCE_EXPECT_METHOD_INVOCATION_BLOCKED: "true"
       COMPOSE_FILE: etc/docker-compose-2-members.yaml:etc/docker-compose-ci.yaml
 
     runs-on: ubuntu-latest
