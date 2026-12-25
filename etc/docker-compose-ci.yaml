@@ -13,7 +13,7 @@ services:
       - -Dcoherence.wka=server1
       - -Dcoherence.health.http.port=6676
       - "@/args/jvm-args.txt"
-      - com.tangosol.net.DefaultCacheServer
+      - com.tangosol.net.Coherence
     user: "${COHERENCE_UID}:${COHERENCE_GID}"
     pull_policy: never
   coherence2:

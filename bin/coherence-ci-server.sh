@@ -8,14 +8,24 @@ set -euo pipefail
 image="phx.ocir.io/odx-stateservice/coherence-ce-ci:${COHERENCE_VERSION:?Set COHERENCE_VERSION}"
 
 pull_image() {
-  local config
+  local config attempt
   config=$(mktemp -d)
-  if ! docker --config "$config" pull "$image"; then
-    rm -rf "$config"
-    printf 'Could not pull the required Coherence CE image anonymously: %s\n' "$image" >&2
-    exit 1
-  fi
+  for attempt in 1 2 3 4 5; do
+    if docker --config "$config" pull "$image" > "$config/pull.log" 2>&1; then
+      cat "$config/pull.log"
+      rm -rf "$config"
+      return
+    fi
+    cat "$config/pull.log" >&2
+    # Retry transient registry errors, with jitter to separate concurrent pulls.
+    if (( attempt == 5 )) || ! grep -Eiq 'rate limit|too many requests|(^|[^[:alnum:]])(429|50[0-4])([^[:alnum:]]|$)|timeout|timed out|connection reset|unexpected EOF' "$config/pull.log"; then
+      break
+    fi
+    sleep "$((5 * attempt + RANDOM % 10))"
+  done
   rm -rf "$config"
+  printf 'Could not pull the required Coherence CE image anonymously: %s\n' "$image" >&2
+  return 1
 }
 
 wait_for_server() {
@@ -41,10 +51,10 @@ wait_for_server() {
 }
 
 start_discovery_cluster() {
-  local cluster=$1 management_port=$2 grpc_port=$3 local_port=$4
+  local cluster=$1 management_port=$2 grpc_port=$3
   # NameService advertises the loopback address and gRPC port used by the test client.
   docker run --pull never --detach --network host --name "$cluster" \
-    -e "JAVA_TOOL_OPTIONS=-Xmx768m -Djava.net.preferIPv4Stack=true -Dcoherence.cluster=$cluster -Dcoherence.clusterport=7574 -Dcoherence.localport=$local_port -Dcoherence.localhost=127.0.0.1 -Dcoherence.wka=127.0.0.1 -Dcoherence.management=all -Dcoherence.management.http=all -Dcoherence.management.http.port=$management_port -Dcoherence.grpc.server.port=$grpc_port" \
+    -e "JAVA_TOOL_OPTIONS=-Xmx768m -Djava.net.preferIPv4Stack=true -Dcoherence.cluster=$cluster -Dcoherence.clusterport=7574 -Dcoherence.localhost=127.0.0.1 -Dcoherence.wka=127.0.0.1 -Dcoherence.management=all -Dcoherence.management.http=all -Dcoherence.management.http.port=$management_port -Dcoherence.grpc.server.address=127.0.0.1 -Dcoherence.grpc.server.port=$grpc_port" \
     "$image"
   wait_for_server "$cluster" "$management_port" "$grpc_port"
 }
@@ -61,9 +71,9 @@ case "${1:-}" in
     ;;
   discovery)
     pull_image
-    start_discovery_cluster grpc-cluster1 30000 10000 7574
+    start_discovery_cluster grpc-cluster1 30000 10000
     # Join the same discovery address with another cluster name and NameService port.
-    start_discovery_cluster grpc-cluster2 30001 10001 7575
+    start_discovery_cluster grpc-cluster2 30001 10001
     ;;
   *)
     echo "Usage: $0 {pull|startup|discovery}" >&2
