@@ -5,7 +5,7 @@
 
 set -euo pipefail
 
-image="phx.ocir.io/odx-stateservice/coherence-ce-ci:${COHERENCE_VERSION:?Set COHERENCE_VERSION}"
+image="phx.ocir.io/odx-stateservice/coherence-ce:${COHERENCE_VERSION:?Set COHERENCE_VERSION}"
 
 pull_image() {
   local config attempt
@@ -54,7 +54,17 @@ start_discovery_cluster() {
   local cluster=$1 management_port=$2 grpc_port=$3
   # NameService advertises the loopback address and gRPC port used by the test client.
   docker run --pull never --detach --network host --name "$cluster" \
-    -e "JAVA_TOOL_OPTIONS=-Xmx768m -Djava.net.preferIPv4Stack=true -Dcoherence.cluster=$cluster -Dcoherence.clusterport=7574 -Dcoherence.localhost=127.0.0.1 -Dcoherence.wka=127.0.0.1 -Dcoherence.management=all -Dcoherence.management.http=all -Dcoherence.management.http.port=$management_port -Dcoherence.grpc.server.address=127.0.0.1 -Dcoherence.grpc.server.port=$grpc_port" \
+    -e "COHERENCE_CLUSTER=$cluster" \
+    -e COHERENCE_LOCALHOST=127.0.0.1 \
+    -e COHERENCE_WKA=127.0.0.1 \
+    -e COHERENCE_MANAGEMENT=all \
+    -e "COHERENCE_MANAGEMENT_HTTP_PORT=$management_port" \
+    -e COHERENCE_GRPC_SERVER_ADDRESS=127.0.0.1 \
+    -e "COHERENCE_GRPC_SERVER_PORT=$grpc_port" \
+    -e "COHERENCE_EXTEND_PORT=$((grpc_port + 10000))" \
+    -e "COHERENCE_CONCURRENT_EXTEND_PORT=$((grpc_port + 11000))" \
+    -e "COHERENCE_HEALTH_HTTP_PORT=$((grpc_port + 12000))" \
+    -e "COHERENCE_METRICS_HTTP_PORT=$((grpc_port + 13000))" \
     "$image"
   wait_for_server "$cluster" "$management_port" "$grpc_port"
 }
@@ -66,7 +76,7 @@ case "${1:-}" in
   startup)
     pull_image
     docker run --pull never --detach --name coherence-ce --publish 127.0.0.1:30000:30000 \
-      -e 'JDK_JAVA_OPTIONS=-Dcoherence.cluster=coherence-js-client-startup' "$image"
+      -e COHERENCE_CLUSTER=coherence-js-client-startup -e COHERENCE_MANAGEMENT=all "$image"
     wait_for_server coherence-ce 30000
     ;;
   discovery)

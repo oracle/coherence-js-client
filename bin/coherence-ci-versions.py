@@ -9,7 +9,7 @@ import re
 import sys
 from xml.etree import ElementTree
 
-IMAGE_REPOSITORY = "phx.ocir.io/odx-stateservice/coherence-ce-ci"
+IMAGE_REPOSITORY = "phx.ocir.io/odx-stateservice/coherence-ce"
 RELEASE_LINES = (
     (r"14\.1\.1-0-(\d+)", False),
     (r"15\.1\.1-0-(\d+)", True),

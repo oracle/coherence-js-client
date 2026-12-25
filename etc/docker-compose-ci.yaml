@@ -4,19 +4,12 @@
 
 services:
   coherence1:
-    entrypoint: &coherence-entrypoint
-      - /usr/bin/java
-      - -cp
-      - /app/lib/*
-      - -Djava.net.preferIPv4Stack=true
-      - -Dcoherence.cluster=coherence-js-client-test
-      - -Dcoherence.wka=server1
-      - -Dcoherence.health.http.port=6676
-      - "@/args/jvm-args.txt"
-      - com.tangosol.net.Coherence
+    environment:
+      JDK_JAVA_OPTIONS: -Dcoherence.cluster=coherence-js-client-test
     user: "${COHERENCE_UID}:${COHERENCE_GID}"
     pull_policy: never
   coherence2:
-    entrypoint: *coherence-entrypoint
+    environment:
+      JDK_JAVA_OPTIONS: -Dcoherence.cluster=coherence-js-client-test
     user: "${COHERENCE_UID}:${COHERENCE_GID}"
     pull_policy: never

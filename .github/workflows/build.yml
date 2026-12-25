@@ -46,7 +46,7 @@ jobs:
     env:
       COHERENCE_VERSION: ${{ matrix.coherence-version }}
       DOCKER_REGISTRY: phx.ocir.io/odx-stateservice
-      COHERENCE_TYPE: coherence-ce-ci
+      COHERENCE_TYPE: coherence-ce
       COMPOSE_FILE: etc/docker-compose-2-members.yaml:etc/docker-compose-ci.yaml
 
     runs-on: ubuntu-latest
