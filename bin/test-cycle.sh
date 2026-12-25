@@ -10,7 +10,8 @@ set -e
 mkdir -p "${PWD}"/etc/cert
 chmod 777 "${PWD}"/etc/cert
 
-declare VERSION=${COHERENCE_VERSION:=22.06.11}
+export COHERENCE_VERSION=${COHERENCE_VERSION:-27.01-SNAPSHOT}
+declare VERSION=${COHERENCE_VERSION}
 declare TYPE=${COHERENCE_TYPE:=coherence-ce}
 declare REGISTRY=${DOCKER_REGISTRY:=ghcr.io/oracle}
 declare LABEL=clear
@@ -23,7 +24,6 @@ function run_secure() {
   export COHERENCE_TLS_CERTS_PATH="${PWD}"/etc/cert/guardians-ca.crt
   export COHERENCE_TLS_CLIENT_CERT="${PWD}"/etc/cert/star-lord.crt
   export COHERENCE_TLS_CLIENT_KEY="${PWD}"/etc/cert/star-lord.pem
-  export COHERENCE_IGNORE_INVALID_CERTS="true"
 
   run_tests
 }
@@ -51,7 +51,6 @@ function cleanup() {
   export -n COHERENCE_TLS_CERTS_PATH
   export -n COHERENCE_TLS_CLIENT_CERT
   export -n COHERENCE_TLS_CLIENT_KEY
-  export -n COHERENCE_IGNORE_INVALID_CERTS
   cp "${PWD}"/etc/jvm-args-clear.txt "${PWD}"/etc/jvm-args.txt
   rm -rf "${PWD}"/etc/cert
 }

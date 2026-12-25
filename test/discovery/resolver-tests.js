@@ -13,25 +13,18 @@ describe('CoherenceResolver Test Suite (unit/IT)', () => {
   describe('A CoherenceResolver', () => {
 
     function createListener(done, expectedPort) {
-      return {
-        onSuccessfulResolution: (
-            addressList,
-            serviceConfig,
-            serviceConfigError,
-            configSelector,
-            attributes
-        ) => {
-          try {
-            assert.equal(addressList.length, 1)
-            assert.equal(addressList[0].addresses[0].host, '127.0.0.1')
-            assert.equal(addressList[0].addresses[0].port, expectedPort)
-            done()
-          } catch (error) {
-            done(error)
-          }
-        },
-        onError(error) {
-          done(new Error(`Unexpected error resolving: ${JSON.stringify(error)}`))
+      return result => {
+        try {
+          assert.ok(result.ok, `Unexpected error resolving: ${JSON.stringify(result.error)}`)
+          const addressList = result.value
+          assert.equal(addressList.length, 1)
+          assert.equal(addressList[0].addresses[0].host, '127.0.0.1')
+          assert.equal(addressList[0].addresses[0].port, expectedPort)
+          done()
+          return true
+        } catch (error) {
+          done(error)
+          return false
         }
       }
     }

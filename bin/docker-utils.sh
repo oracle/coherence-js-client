@@ -7,14 +7,24 @@
 
 set -e
 
-declare VERSION=${COHERENCE_VERSION:=22.06.11}
+declare VERSION=${COHERENCE_VERSION:=27.01-SNAPSHOT}
 declare TYPE=${COHERENCE_TYPE:=coherence-ce}
 declare REGISTRY=${DOCKER_REGISTRY:=ghcr.io/oracle}
+declare BUILD_SNAPSHOT=false
+
+if [[ "${REGISTRY}/${TYPE}" == ghcr.io/oracle/coherence-ce && "${VERSION}" == *-SNAPSHOT ]]; then
+  BUILD_SNAPSHOT=true
+  REGISTRY=localhost
+fi
 
 echo ${VERSION}
 echo ${TYPE}
 
 function coh_up() {
+  if ${BUILD_SNAPSHOT}; then
+    docker build --no-cache --build-arg "COHERENCE_VERSION=${VERSION}" \
+      --tag "${REGISTRY}/${TYPE}:${VERSION}" etc/snapshot
+  fi
   echo "Starting test containers ..."
   DOCKER_REGISTRY="${REGISTRY}" COHERENCE_VERSION="${VERSION}" COHERENCE_TYPE="${TYPE}" docker compose --parallel 1 -f etc/docker-compose-2-members.yaml up --force-recreate --renew-anon-volumes -d
   SECONDS=0

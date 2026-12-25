@@ -9,8 +9,10 @@ const { Filters, Extractors, Processors, Session } = require('../lib')
 const t = require('./util')
 const assert = require('assert').strict
 const { describe, it, after, beforeEach } = require('mocha');
+const { status } = require('@grpc/grpc-js')
 
 describe('processor.Processors IT Test Suite', function () {
+  const methodInvocationBlocked = process.env.COHERENCE_VERSION === '27.01-SNAPSHOT'
   const val123 = { id: 123, str: '123', ival: 123, fval: 12.3, iarr: [1, 2, 3], group: 1 }
   const val234 = { id: 234, str: '234', ival: 234, fval: 23.4, iarr: [2, 3, 4], group: 2, nullIfOdd: 'non-null' }
   const val345 = { id: 345, str: '345', ival: 345, fval: 34.5, iarr: [3, 4, 5], group: 2 }
@@ -482,23 +484,38 @@ describe('processor.Processors IT Test Suite', function () {
       assert.deepEqual(processor.args, [12300, 12301])
     })
 
-    it('should be able to be invoked against a value associated with a key', async () => {
+    it('should enforce the server policy when invoked against a value associated with a key', async () => {
       const ep = Processors.invokeAccessor('get', 'ival')
-      const value = await cache.invoke(val123, ep)
+      const invocation = cache.invoke(val123, ep)
+      if (methodInvocationBlocked) {
+        await assert.rejects(invocation, { code: status.INTERNAL })
+        return
+      }
+      const value = await invocation
 
       assert.equal(value, 123)
     })
 
-    it('should be able to be invoked against all entries using a filter', async () => {
+    it('should enforce the server policy when invoked against all entries using a filter', async () => {
       const ep = Processors.invokeAccessor('get', 'ival')
-      const value = await cache.invokeAll(Filters.greater('ival', 200), ep)
+      const invocation = cache.invokeAll(Filters.greater('ival', 200), ep)
+      if (methodInvocationBlocked) {
+        await assert.rejects(invocation, { code: status.INTERNAL })
+        return
+      }
+      const value = await invocation
 
       await t.compareEntries([[val234, 234], [val345, 345], [val456, 456]], value)
     })
 
-    it('should be able to be invoked against all entries using a set of keys', async () => {
+    it('should enforce the server policy when invoked against all entries using a set of keys', async () => {
       const ep = Processors.invokeAccessor('get', 'ival')
-      const value = await cache.invokeAll([val234, val345], ep)
+      const invocation = cache.invokeAll([val234, val345], ep)
+      if (methodInvocationBlocked) {
+        await assert.rejects(invocation, { code: status.INTERNAL })
+        return
+      }
+      const value = await invocation
 
       await t.compareEntries([[val234, 234], [val345, 345]], value)
     })
@@ -514,18 +531,28 @@ describe('processor.Processors IT Test Suite', function () {
       assert.deepEqual(processor.args, [12300, 12301])
     })
 
-    it('should be able to be invoked against a value associated with a key', async () => {
+    it('should enforce the server policy when invoked against a value associated with a key', async () => {
       const ep = Processors.invokeMutator('remove', 'ival')
-      const value = await cache.invoke(val123, ep)
+      const invocation = cache.invoke(val123, ep)
+      if (methodInvocationBlocked) {
+        await assert.rejects(invocation, { code: status.INTERNAL })
+        return
+      }
+      const value = await invocation
 
       assert.equal(value, 123)
     })
 
-    it('should be able to be invoked against all entries using a filter', async () => {
+    it('should enforce the server policy when invoked against all entries using a filter', async () => {
       const ep = Processors.invokeMutator('remove', 'ival')
         .andThen(Processors.invokeMutator('remove', 'iarr'))
 
-      const result = await cache.invokeAll(Filters.greater('ival', 200), ep)
+      const invocation = cache.invokeAll(Filters.greater('ival', 200), ep)
+      if (methodInvocationBlocked) {
+        await assert.rejects(invocation, { code: status.INTERNAL })
+        return
+      }
+      const result = await invocation
 
       // Check removed values
       await t.compareEntries([[val234, [234, [2, 3, 4]]], [val345, [345, [3, 4, 5]]], [val456, [456, [4, 5, 6]]]], result)
@@ -537,11 +564,16 @@ describe('processor.Processors IT Test Suite', function () {
         [val456, { id: 456, str: '456', fval: 45.6, group: 3, nullIfOdd: 'non-null' }]], await cache.entries())
     })
 
-    it('should be able to be invoked against all entries using a set of keys', async () => {
+    it('should enforce the server policy when invoked against all entries using a set of keys', async () => {
       const ep = Processors.invokeMutator('remove', 'ival')
         .andThen(Processors.invokeMutator('remove', 'iarr'))
 
-      const result = await cache.invokeAll([val234, val345], ep)
+      const invocation = cache.invokeAll([val234, val345], ep)
+      if (methodInvocationBlocked) {
+        await assert.rejects(invocation, { code: status.INTERNAL })
+        return
+      }
+      const result = await invocation
 
       // Check removed values
       await t.compareEntries([[val234, [234, [2, 3, 4]]], [val345, [345, [3, 4, 5]]]], result)

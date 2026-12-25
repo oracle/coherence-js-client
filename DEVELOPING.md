@@ -8,8 +8,8 @@ https://oss.oracle.com/licenses/upl.
 # Developing Coherence JavaScript Client
 
 ### Requirements
-* Node version 18.15.x or later
-* NPM 9.x or later
+* Node 26 LTS with its bundled npm. Run `nvm install` and `nvm use` from the repository root if you use nvm.
+* CI also tests Node 22 and 24. The minimum is Node `22.12.0`, which satisfies Mocha's Node 22 requirement.
 
 ### Runnable NPM Scripts
 * `compile` - compiles the TypeScript sources to the `lib` directory
@@ -29,12 +29,13 @@ https://oss.oracle.com/licenses/upl.
 * `test` - contains the library test cases in plain JavaScript
 
 ### Building the Project
-* run `npm install` - this will install the necessary dependencies and compile the grpc artifacts
+* Run `npm ci` to install the locked dependencies and generate the gRPC artifacts.
+  This uses `curl` and the system `tar` to unpack checksum-verified gRPC tools for the current platform.
 * run `npm run compile` - this compiles the `Typescript` sources
 
 ### Running the Unit Tests
 * run `npm run coh-up` - this starts a Coherence test Docker container.  This instance exposes the `grpc` port `1408` and exposes port `5005` for java debugging of the Coherence instance.  To view the JSON payloads being sent to Coherence, check the docker container log for the instance this command started.
-* run `npm run test` - this will run all unit tests.  You may optionally run the tests individually via an IDE as long as the Coherence container mentioned in the previous step was started.
+* Run `COHERENCE_VERSION=27.01-SNAPSHOT npm test` against the default cluster. Use the same version you passed to `coh-up` when testing a released server. The snapshot rejects remote method-invocation processors by default, and the tests check for that rejection.
 * run `npm run coh-down` when testing is complete and the Coherence test container is no longer needed.
 
 The above can also be shortened to:
@@ -44,17 +45,15 @@ The above can also be shortened to:
 However, if developing new functionality or tests, the manual start of the cluster using `coh-up` may be preferred as
 it avoids restarting the cluster allowing for quicker development times.
 
-**Important!** When calling `coh-up`, `test`, `coh-down`, or `test-cycle` the LTS version of Coherence will be used (`22.06.11`).
-To use a later Coherence version, such as `22.03`, prefix the calls with, or export `COHERENCE_VERSION=<desired-version>`.
+The cluster scripts default to `27.01-SNAPSHOT` and build a test image from the published Maven snapshot. Set `COHERENCE_VERSION` to test a released version.
 For example:
 ```bash
-COHERENCE_VERSION=22.03 npm run test-cycle
+COHERENCE_VERSION=22.06.12 npm run test-cycle
 ```
 
 ### Generating Documentation
-* Install `typedoc` globally: `npm install -g typescript && npm install -g typedoc`
-* Run `typedoc` from project root.  The Generated documentation
-  will be available in the `docs` directory.
+* Run `npm exec typedoc` from the project root to generate the documentation in `docs` using the locked TypeDoc version.
+  The npm prepare script applies the TypeDoc compatibility patch for `minimatch` 11.
 
 ### Code Style
 * Currently based on https://google.github.io/styleguide/jsguide#formatting
