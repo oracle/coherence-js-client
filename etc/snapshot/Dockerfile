@@ -15,4 +15,7 @@ ARG COHERENCE_UID=10001
 ARG COHERENCE_GID=10001
 WORKDIR /tmp
 USER ${COHERENCE_UID}:${COHERENCE_GID}
-ENTRYPOINT ["java", "-cp", "/app/lib/*", "-Djava.net.preferIPv4Stack=true", "-Dcoherence.grpc.server.port=1408", "-Dcoherence.health.http.port=6676", "@/args/jvm-args.txt", "com.tangosol.net.Coherence"]
+ENTRYPOINT ["java", "-cp", "/app/lib/*", \
+    "-Djava.net.preferIPv4Stack=true", "-Dcoherence.cluster=coherence-js-client-test", \
+    "-Dcoherence.grpc.server.port=1408", "-Dcoherence.health.http.port=6676", \
+    "@/args/jvm-args.txt", "com.tangosol.net.Coherence"]
