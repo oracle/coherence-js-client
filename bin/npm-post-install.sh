@@ -12,6 +12,11 @@ declare -r GRPC_TOOLS_VERSION=1.13.1
 GRPC_TOOLS_DIR=$(mktemp -d)
 trap 'rm -rf -- "${GRPC_TOOLS_DIR}"' EXIT
 
+function fetch_https() {
+  curl --proto '=https' --proto-redir '=https' --retry 4 --retry-max-time 60 \
+    --max-time 60 -fsSL "$1" -o "$2"
+}
+
 # Use the same upstream binaries as grpc-tools without its npm archive installer.
 function download_grpc_tools() {
   local target=$1 checksum
@@ -27,8 +32,7 @@ function download_grpc_tools() {
   esac
 
   local archive="${GRPC_TOOLS_DIR}/grpc-tools.tar.gz"
-  curl --proto '=https' --proto-redir '=https' -fsSL \
-    "https://node-precompiled-binaries.grpc.io/grpc-tools/v${GRPC_TOOLS_VERSION}/${target}.tar.gz" -o "${archive}"
+  fetch_https "https://node-precompiled-binaries.grpc.io/grpc-tools/v${GRPC_TOOLS_VERSION}/${target}.tar.gz" "${archive}"
   node - "${archive}" "${checksum}" <<'JS'
 const { createHash } = require('node:crypto')
 const { readFileSync } = require('node:fs')
@@ -56,11 +60,11 @@ function grab_proto_files() {
   cd "${ROOT}"
 
   for i in "${PROTO_FILES[@]}"; do
-    curl --proto '=https' --proto-redir '=https' -fsSL "${BASE_URL}${i}" -o "${PROTO_DIR}/${i}"
+    fetch_https "${BASE_URL}${i}" "${PROTO_DIR}/${i}"
   done
   mkdir -p "${WELL_KNOWN_DIR}"
   for i in empty.proto wrappers.proto; do
-    curl --proto '=https' --proto-redir '=https' -fsSL "${WELL_KNOWN_URL}/${i}" -o "${WELL_KNOWN_DIR}/${i}"
+    fetch_https "${WELL_KNOWN_URL}/${i}" "${WELL_KNOWN_DIR}/${i}"
   done
 }
 
