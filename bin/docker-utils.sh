@@ -22,7 +22,9 @@ echo ${TYPE}
 
 function coh_up() {
   if ${BUILD_SNAPSHOT}; then
+    # Match the host ownership of the mounted TLS private key.
     docker build --no-cache --build-arg "COHERENCE_VERSION=${VERSION}" \
+      --build-arg "COHERENCE_UID=$(id -u)" --build-arg "COHERENCE_GID=$(id -g)" \
       --tag "${REGISTRY}/${TYPE}:${VERSION}" etc/snapshot
   fi
   echo "Starting test containers ..."

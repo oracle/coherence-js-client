@@ -41,7 +41,8 @@ jobs:
       with:
         node-version: ${{ matrix.node-version }}
     # install project deps
-    - run: npm ci
+    - run: npm ci --ignore-scripts
+    - run: npm run prepare
     # print version of typescript
     - run: npx tsc -v
     # run tests

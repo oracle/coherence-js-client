@@ -34,7 +34,8 @@ jobs:
           node-version-file: .nvmrc
           # Specifies the registry, this field is required!
           registry-url: https://registry.npmjs.org/
-      - run: npm ci
+      - run: npm ci --ignore-scripts
+      - run: npm run prepare
       # run unit tests
       - run: COHERENCE_VERSION=22.06.12 npm run test-cycle
       - run: COHERENCE_VERSION=25.03.2 npm run test-cycle

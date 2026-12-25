@@ -11,4 +11,8 @@ RUN mvn -B -U --no-transfer-progress org.apache.maven.plugins:maven-dependency-p
 
 FROM eclipse-temurin:25-jre
 COPY --from=dependencies /app/lib /app/lib
+ARG COHERENCE_UID=10001
+ARG COHERENCE_GID=10001
+WORKDIR /tmp
+USER ${COHERENCE_UID}:${COHERENCE_GID}
 ENTRYPOINT ["java", "-cp", "/app/lib/*", "-Djava.net.preferIPv4Stack=true", "-Dcoherence.grpc.server.port=1408", "-Dcoherence.health.http.port=6676", "@/args/jvm-args.txt", "com.tangosol.net.Coherence"]

@@ -27,7 +27,8 @@ function download_grpc_tools() {
   esac
 
   local archive="${GRPC_TOOLS_DIR}/grpc-tools.tar.gz"
-  curl -fsSL "https://node-precompiled-binaries.grpc.io/grpc-tools/v${GRPC_TOOLS_VERSION}/${target}.tar.gz" -o "${archive}"
+  curl --proto '=https' --proto-redir '=https' -fsSL \
+    "https://node-precompiled-binaries.grpc.io/grpc-tools/v${GRPC_TOOLS_VERSION}/${target}.tar.gz" -o "${archive}"
   node - "${archive}" "${checksum}" <<'JS'
 const { createHash } = require('node:crypto')
 const { readFileSync } = require('node:fs')
@@ -54,10 +55,12 @@ function grab_proto_files() {
 
   cd "${ROOT}"
 
-  for i in "${PROTO_FILES[@]}"; do curl -fsSL "${BASE_URL}${i}" -o "${PROTO_DIR}/${i}"; done
+  for i in "${PROTO_FILES[@]}"; do
+    curl --proto '=https' --proto-redir '=https' -fsSL "${BASE_URL}${i}" -o "${PROTO_DIR}/${i}"
+  done
   mkdir -p "${WELL_KNOWN_DIR}"
   for i in empty.proto wrappers.proto; do
-    curl -fsSL "${WELL_KNOWN_URL}/${i}" -o "${WELL_KNOWN_DIR}/${i}"
+    curl --proto '=https' --proto-redir '=https' -fsSL "${WELL_KNOWN_URL}/${i}" -o "${WELL_KNOWN_DIR}/${i}"
   done
 }
 

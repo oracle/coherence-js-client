@@ -40,7 +40,8 @@ jobs:
       uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: ${{ matrix.node-version }}
-    - run: npm ci
+    - run: npm ci --ignore-scripts
+    - run: npm run prepare
     - run: npm run compile
 
     - name: Run Coherence Server
@@ -52,7 +53,8 @@ jobs:
         export COHERENCE_VERSION=${{ matrix.coherence-version }}
         install_dir="$(mktemp -d)"
         trap 'rm -rf "$install_dir"' EXIT
-        curl -fsSL "$COHCTL_URL" -o "$install_dir/cohctl"
+        curl --proto '=https' --proto-redir '=https' --retry 4 --retry-all-errors \
+          --retry-max-time 60 --max-time 60 -fsSL "$COHCTL_URL" -o "$install_dir/cohctl"
         echo "${COHCTL_SHA256}  ${install_dir}/cohctl" | sha256sum -c -
         chmod +x "$install_dir/cohctl"
         export PATH="$install_dir:$PATH"
