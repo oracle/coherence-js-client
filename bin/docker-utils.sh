@@ -43,6 +43,7 @@ function coh_up() {
   filename="logs-startup-${VERSION}-${node_version}.txt"
   DOCKER_REGISTRY="${REGISTRY}" COHERENCE_VERSION="${VERSION}" COHERENCE_TYPE="${TYPE}" docker compose --parallel 1 -f etc/docker-compose-2-members.yaml logs --no-color > "${filename}"
   echo "Coherence failed to become healthy.  See ${filename} for details."
+  cat "${filename}"
   coh_down
   exit 1
 }
