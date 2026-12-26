@@ -175,7 +175,7 @@ export class PofContext implements util.Serializer {
     for (const field of binding.properties) {
       const item = Reflect.get(value, field.name)
       const node = typeof field.type === 'number'
-        ? this.nested(item, field.type, fields.length === 0, budget)
+        ? this.nested(item, field.type, budget)
         : property(field, item, fields.length === 0)
       if (node) fields.push([field.index, node])
     }
@@ -186,9 +186,9 @@ export class PofContext implements util.Serializer {
     }
   }
 
-  private nested (item: unknown, type: number, first: boolean,
-                  budget: GraphBudget): PofValue | undefined {
-    if (item === null) return first ? { type: 'null' } : undefined
+  private nested (item: unknown, type: number, budget: GraphBudget): PofValue {
+    // Java writeObject registers a reference even for null at a later index.
+    if (item === null) return { type: 'null' }
     if (typeof item !== 'object') throw new TypeError('Expected nested POF type ' + type)
     return this.record(item, budget, type)
   }

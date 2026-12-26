@@ -749,7 +749,7 @@ export class NamedCacheClient<K = any, V = any>
 
     // Now open the events channel.
     this.mapEventsHandler = new MapEventsManager(this as NamedMap<K, V>,
-        this.session, this.client, this.serializer, this.internalEmitter, this.keySpace)
+        this.session, this.client, this.serializer, this.internalEmitter)
   }
 
   /**

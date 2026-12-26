@@ -348,10 +348,8 @@ export namespace event {
      * @param client      the `gRPC` interface for making requests
      * @param serializer  the {@link util.Serializer} used by this map
      * @param emitter     the `EventEmitter` to use
-     * @param keySpace    wire identities scoped to this cache
      */
-    constructor (namedMap: NamedMap<K, V>, session: Session, client: NamedCacheServiceClient,
-                 serializer: util.Serializer, emitter: EventEmitter, keySpace = new KeySpace(serializer)) {
+    constructor (namedMap: NamedMap<K, V>, session: Session, client: NamedCacheServiceClient, serializer: util.Serializer, emitter: EventEmitter) {
       this.mapName = namedMap.name
       this.client = client
       this.namedMap = namedMap
@@ -360,7 +358,8 @@ export namespace event {
       this.session = session;
 
       // Initialize internal data structures.
-      this.keyMap = serializer.format === 'pof' ? new PofKeyMap(keySpace) : new Map()
+      const space = 'keySpace' in namedMap && namedMap.keySpace instanceof KeySpace ? namedMap.keySpace : new KeySpace(serializer)
+      this.keyMap = serializer.format === 'pof' ? new PofKeyMap(space) : new Map()
       this.filterMap = new Map()
       this.filterId2ListenerGroup = new Map()
       this.reqFactory = new util.RequestFactory(this.mapName, session.scope, serializer)

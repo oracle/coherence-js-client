@@ -77,8 +77,15 @@ describe('Portable object compatibility', () => {
     const context = new PofContext([pair, v1])
     const reader = new PofContext([v2, pair])
     const bothNull = context.serialize(new Pair(null, null))
-    assert.deepEqual(wire.deserialize(bothNull).fields, [[0, { type: 'null' }]])
+    // Java PortableObjectSerializer with writeObject at indexes 0 and 1.
+    assert.deepEqual(bothNull, bytes('15949c01000064016440'))
     assert.deepEqual(context.deserialize(bothNull), new Pair(null, null))
+    const absent = wire.serialize({ type: 'UserType', typeId: pair.typeId, version: 0, fields: [] })
+    assert.deepEqual(context.deserialize(absent), new Pair(null, null))
+    const child = new Pair(null, new Pair(null, null))
+    const nested = bytes('15949c0100006401949c0100006401644040')
+    assert.deepEqual(context.serialize(child), nested)
+    assert.deepEqual(context.deserialize(nested), child)
     const item = new Pair(old.deserialize(second), new Pair(null, null))
     assert.deepEqual(reader.deserialize(context.serialize(item)).left, new Account('Ada', 42n, 'EUR'))
     item.right = item
