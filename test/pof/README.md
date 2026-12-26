@@ -14,7 +14,31 @@ node test/pof/verify.js < "$S1_MANIFEST" > js-frames.json
 
 The verifier checks the 49 original wire vectors, five invalid inputs, the composite key,
 the v1 edit of a v2 Account and all seven Java typed-property cases in S1 1.1.0.
-It emits the original 49 frames for independent Java decoding.
+It compares 12 control fields from actual gRPC requests with the Java frames and emits
+the original 49 frames for independent Java decoding.
+
+## Supported controls
+
+The gRPC v0 checks below exercise the following Java POF types on CE 26.10 and
+27.01-SNAPSHOT build 64 with both POF and Java storage. Each type uses version 0.
+The IDs come from [coherence-pof-config.xml](https://github.com/oracle/coherence/blob/a2163b9e3d960a980196788d77a8d71c0c643625/prj/coherence-core/src/main/resources/coherence-pof-config.xml).
+The indexed fields follow the corresponding Java class's `writeExternal(PofWriter)`.
+
+| Java controls and type IDs | Wire fields and checked operations |
+| --- | --- |
+| IdentityExtractor 52, UniversalExtractor 192, ChainedExtractor 50 | Identity has no fields. Field 0 holds a property or no-argument method name, or an array of extractors for a chain. Tested with queries, index add/remove and extraction. |
+| AlwaysFilter 61, NeverFilter 80, PresentFilter 84 | No fields. Count over filtered entries. |
+| Equals 68, GreaterEquals 69, Greater 70, In 71, IsNotNull 73, IsNull 74, LessEquals 75, Less 76, NotEquals 81 | Extractor at 0 and boxed operand at 1, including explicit null or an In collection. Tested on keys, entries, values and filtered Count. |
+| All 60, And 62, Any 63, Between 64, Or 83, Xor 86, Not 82 | Field 0 is an object array of filters, or a single predicate for Not. Tested with filtered queries and Count. |
+| InKeySetFilter 72 | Predicate at 0 and key collection at 1. Tested with string and portable keys. |
+| ExtractorProcessor 95, Count 28 | Extractor at 0 for `invoke` and `invokeAll`. Count has no fields and supports cache, key and filter scopes. |
+| SafeComparator 43 | Null delegate at 0, null-first flag at 1 when true. Natural ordering for indexes, entries and values. |
+| MapEventFilter 79 | Mask at 0 and predicate at 1. Test-only v0 stream with 0x14 lite and 0x29 full. |
+
+Unsupported builders, including parameterized extractors, custom comparators and
+other processors and aggregators, fail locally. POF controls cannot be used as
+application values. Public POF filter subscriptions await [listener lifecycle work](https://github.com/oracle/coherence-js-client/issues/204).
+Near-cache and continuous view subscriptions remain outside this coverage.
 
 ## Live portable peer check
 
@@ -44,11 +68,16 @@ The [JS binding](account.js) uses String, Long and String at indexes 0, 1 and 2.
 
 ```sh
 export COHERENCE_SERVER_ADDRESS="$HOST:$PORT"
-node_modules/.bin/mocha test/pof/live-tests.js --exit
+export S1_MANIFEST
+node_modules/.bin/mocha test/pof/live-tests.js test/pof/control-live-tests.js test/pof/event-control-live-tests.js --exit
 ```
 
 The live suite allocates random cache names. It exercises both storage services, including
 independent sessions, numerically distinct keys, decoding failures, lifecycle and a key listener.
+The event control checks read the eight [S3 transitions](https://github.com/oracle/coherence/issues/218)
+from the pinned manifest and use a second JS session for writes. They check matching
+v0 subscription UIDs, filter IDs, keys, full old/new values and a standalone lite-only
+subscription. Recovery after missed events is a separate listener lifecycle test.
 
 ## Shared conversion driver
 

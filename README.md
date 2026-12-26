@@ -71,11 +71,25 @@ An explicit format on `getCache(name, 'json')` or `getMap(name, 'pof')` override
 default. The proxy must support that serializer. Matching the storage format can avoid server-side
 conversion for some operations. Serialization errors fail the operation without retrying as JSON.
 
-POF supports single and bulk reads and writes, previous values and key listeners.
+POF supports single and bulk reads and writes, previous values, key listeners and selected query controls.
 Use JavaScript `number` for signed 32-bit integers, `bigint` for signed 64-bit integers,
 and fractional numbers for doubles. Strings, booleans, `Buffer` (Binary) and `Uint8Array`
-(byte array) are also supported. Filters, processors and aggregators still require JSON.
-The POF bindings reject dates and decimals to avoid losing precision.
+(byte array) are also supported. The POF bindings reject dates and decimals to avoid losing precision.
+
+For example, on a POF cache of Integer scores, use the identity extractor to count
+scores above 10 and retrieve them in ascending order.
+
+```js
+const { Aggregators, Extractors, Filters, SafeComparator } = require('@oracle/coherence')
+const high = Filters.greater(Extractors.identity(), 10)
+const count = await scores.aggregate(high, Aggregators.count())
+const values = await scores.values(high, new SafeComparator())
+```
+
+The [POF control list](test/pof/README.md#supported-controls) covers comparisons,
+composite filters, property extraction, indexes, natural ordering and Count.
+Use `bigint` operands for Long fields. Unsupported controls reject the request locally.
+Public filter listeners still require JSON.
 
 Use stable, immutable keys. POF bulk results and listeners match the entire serialized key,
 so independently constructed keys with identical bytes match. Numeric widths and property

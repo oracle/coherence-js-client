@@ -22,7 +22,7 @@ export type PofValue =
   | { type: 'String', value: string }
   | { type: 'Binary' | 'byte[]', value: Uint8Array }
   | { type: 'int[]', value: number[] }
-  | { type: 'List', value: PofValue[] }
+  | { type: 'List' | 'Object[]', value: PofValue[] }
   | { type: 'Map', value: [PofValue, PofValue][] }
   | { type: 'UserType', typeId: number, version: number, fields: [number, PofValue][] }
   | { type: 'Compact', value: boolean | number | '' | [] }
@@ -31,7 +31,7 @@ export type PofValue =
 const enum Tag {
   Short = -1, Integer = -2, Long = -3, Float = -5, Double = -6,
   Boolean = -11, Octet = -12, Binary = -13, String = -15,
-  List = -22, UniformArray = -25, Map = -28,
+  List = -22, Array = -24, UniformArray = -25, Map = -28,
   False = -33, True = -34, EmptyString = -35, EmptyCollection = -36, Null = -37,
   PositiveInfinity = -38, NegativeInfinity = -39, NaN = -40,
   MinusOne = -41, Zero = -42, TwentyTwo = -64
@@ -221,9 +221,10 @@ class Writer extends Budget {
         this.packed(v.value.length)
         for (const n of v.value) this.packed(n)
         return
+      case 'Object[]':
       case 'List':
         this.count(v.value.length)
-        this.packed(Tag.List)
+        this.packed(v.type === 'List' ? Tag.List : Tag.Array)
         this.packed(v.value.length)
         for (const item of v.value) this.value(item, depth + 1)
         return
@@ -359,11 +360,12 @@ class Reader extends Budget {
       case Tag.String: return { type: 'String', value: utf8.decode(this.bytes()) }
       case Tag.Binary: return { type: 'Binary', value: Buffer.from(this.bytes()) }
       case Tag.UniformArray: return this.uniformArray()
+      case Tag.Array:
       case Tag.List: {
         const n = this.length()
         const values: PofValue[] = []
         for (let i = 0; i < n; i++) values.push(this.value(this.int(), depth + 1))
-        return { type: 'List', value: values }
+        return { type: tag === Tag.List ? 'List' : 'Object[]', value: values }
       }
       case Tag.Map: {
         const n = this.length(2)

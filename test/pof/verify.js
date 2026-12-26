@@ -8,19 +8,15 @@
 // Run after npm run compile. The Java pack is an external, pinned input.
 // node test/pof/verify.js < /path/to/manifest.json > /tmp/js-pof.json
 const assert = require('node:assert/strict')
-const { createHash } = require('node:crypto')
+const { util, Aggregators, Extractors, Filters, Processors, SafeComparator } = require('../../lib')
+const readManifest = require('./manifest')
 const { readFileSync } = require('node:fs')
 const { PofContext } = require('../../lib/pof-context')
 const { keyType, CompositeKey, v1, v2 } = require('./portable')
 const { PofSerializer } = require('../../lib/pof')
 
 if (process.stdin.isTTY) throw new Error('Supply the S1 manifest on standard input')
-const bytes = readFileSync(0)
-assert.equal(createHash('sha256').update(bytes).digest('hex'),
-  'dfff94c06b9dc453cb5e7ffbdc80435aeb95841a749d1aa83bb58c6ebdda3c19')
-const manifest = JSON.parse(bytes.toString('utf8'))
-assert.equal(manifest.revision, '1.1.0')
-assert.equal(manifest.formatVersion, 1)
+const manifest = readManifest(readFileSync(0))
 const codec = new PofSerializer()
 
 // These are test-only schema bindings. The encoder receives typed semantic
@@ -125,6 +121,33 @@ const account = old.deserialize(frame('account-v2'))
 account.balance++
 assert.deepEqual(old.serialize(account), frame('account-v2-after-v1-edit'))
 assert.equal(current.deserialize(old.serialize(account)).currency, 'EUR')
+
+// Exercise the production builder and request field for each supported S1 control.
+const requests = new util.RequestFactory('verify', '', current)
+const self = Extractors.identity()
+const greater = Filters.greater(self, 10)
+const always = Filters.always()
+const controls = {
+  'always-filter': requests.keySet(always).getFilter_asU8(),
+  'greater-identity-ten': requests.entrySet(greater).getFilter_asU8(),
+  'equals-filter': requests.values(Filters.equal(self, 7)).getFilter_asU8(),
+  'identity-extractor': requests.removeIndex(self).getExtractor_asU8(),
+  'universal-extractor': requests.addIndex(Extractors.extract('getName')).getExtractor_asU8(),
+  'count-aggregator': requests.aggregate(Aggregators.count()).getAggregator_asU8(),
+  'extractor-processor': requests.invoke('a', Processors.extract()).getProcessor_asU8(),
+  'safe-comparator': requests.values(always, new SafeComparator()).getComparator_asU8()
+}
+for (const [action, mask] of Object.entries(manifest.view.masks)) {
+  for (const [name, predicate] of [['always', always], ['gt10', greater]]) {
+    const request = requests.mapListenerRequest(true, Filters.event(predicate, mask), action === 'remove')
+    controls[`map-event-${action}-${name}`] = request.getFilter_asU8()
+  }
+}
+assert.equal(Object.keys(controls).length, 12)
+for (const [id, bytes] of Object.entries(controls)) {
+  const java = manifest.vectors.find(v => v.id === id)
+  assert.equal(Buffer.from(bytes).toString('hex'), java.framedHex, id)
+}
 
 // Replay the Java typed writes. The original frame JSON stays suitable for the S1 Java reader.
 const { typeId, version, vectors } = manifest.portable

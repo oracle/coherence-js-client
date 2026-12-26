@@ -876,7 +876,7 @@ export class NamedCacheClient<K = any, V = any>
   /**
    * @inheritDoc
    */
-  aggregate<R = any> (kfa: Iterable<K> | Filter | EntryAggregator<K, V, R>, agg?: EntryAggregator<K, V, R>): Promise<any> {
+  async aggregate<R = any> (kfa: Iterable<K> | Filter | EntryAggregator<K, V, R>, agg?: EntryAggregator<K, V, R>): Promise<any> {
     const self = this
     const request = this.requestFactory.aggregate(kfa, agg)
 
@@ -890,24 +890,13 @@ export class NamedCacheClient<K = any, V = any>
 
     return this.promisify((resolve, reject) => {
       self.client.aggregate(request, new Metadata(), this.session.callOptions(), (err, resp) => {
-        if (err) {
-          reject(err)
-        } else {
-          let result: any
-          if (resp) {
-            result = self.toValue(resp.getValue_asU8())
-            if (result) {
-              const typeStr = typeof result.entries
-              if (typeStr != 'undefined' && typeStr != 'function') {
-                result = result.entries
-              }
-            }
+        self.resolveValue(resolve, reject, err, () => {
+          let result: any = resp ? self.toValue(resp.getValue_asU8()) : undefined
+          if (result && result.entries !== undefined && typeof result.entries !== 'function') {
+            result = result.entries
           }
-          if (numericReturn && typeof result === 'string') {
-              result = Number(result)
-          }
-          resolve(result)
-        }
+          return numericReturn && typeof result === 'string' ? Number(result) : result
+        })
       })
     })
   }
@@ -915,16 +904,12 @@ export class NamedCacheClient<K = any, V = any>
   /**
    * @inheritDoc
    */
-  invoke<R = any> (key: K, processor: EntryProcessor<K, V, R>): Promise<R | null> {
+  async invoke<R = any> (key: K, processor: EntryProcessor<K, V, R>): Promise<R | null> {
     const self = this
+    const request = self.requestFactory.invoke(key, processor)
     return this.promisify((resolve, reject) => {
-      self.client.invoke(self.requestFactory.invoke(key, processor), (err, resp) => {
-        if (err) {
-          reject(err)
-        } else {
-          // @ts-ignore
-          self.resolveValue(resolve, reject, err, () => resp ? self.toValue(resp.getValue_asU8()) : resp)
-        }
+      self.client.invoke(request, (err, resp) => {
+        self.resolveValue<R | null>(value => resolve(value ?? null), reject, err, () => resp ? self.toValue<R>(resp.getValue_asU8()) : null)
       })
     })
   }
@@ -932,7 +917,7 @@ export class NamedCacheClient<K = any, V = any>
   /**
    * @inheritDoc
    */
-  invokeAll<R = any> (keysOrFilterOrProcessor: Iterable<K> | Filter | EntryProcessor<K, V, R>, processor?: EntryProcessor<K, V, R>): Promise<Map<K, R>> {
+  async invokeAll<R = any> (keysOrFilterOrProcessor: Iterable<K> | Filter | EntryProcessor<K, V, R>, processor?: EntryProcessor<K, V, R>): Promise<Map<K, R>> {
     const self = this
     let keysOrFilter: Iterable<K> | Filter
     if (processor) {
@@ -1025,7 +1010,7 @@ export class NamedCacheClient<K = any, V = any>
   /**
    * @inheritDoc
    */
-  addIndex (extractor: ValueExtractor, ordered?: boolean, comparator?: Comparator): Promise<void> {
+  async addIndex (extractor: ValueExtractor, ordered?: boolean, comparator?: Comparator): Promise<void> {
     const self = this
     const request = this.requestFactory.addIndex(extractor, ordered, comparator)
     return this.promisify((resolve, reject) => {
@@ -1038,12 +1023,12 @@ export class NamedCacheClient<K = any, V = any>
   /**
    * @inheritDoc
    */
-  entries (filter?: Filter, comp?: Comparator): Promise<RemoteSet<MapEntry<K, V>>> {
+  async entries (filter?: Filter, comp?: Comparator): Promise<RemoteSet<MapEntry<K, V>>> {
     if (!filter) {
       return Promise.resolve(new EntrySet(this))
     }
 
-    const set = new LocalSet<MapEntry<K, V>>()
+    const set = new LocalSet<MapEntry<K, V>>(comp ? new Map() : undefined)
     const request = this.requestFactory.entrySet(filter, comp)
     return this.promisify((resolve, reject) => {
       const call = this.client.entrySet(request, this.session.callOptions())
@@ -1120,13 +1105,14 @@ export class NamedCacheClient<K = any, V = any>
   /**
    * @inheritDoc
    */
-  keys (filter?: Filter): Promise<RemoteSet<K>> {
+  async keys (filter?: Filter): Promise<RemoteSet<K>> {
     const self = this
     if (!filter) {
       return Promise.resolve(new KeySet(this))
     }
 
-    const set = new LocalSet<K>()
+    const keys = self.serializer.format === 'pof' ? new PofKeyMap<K, boolean>(this.keySpace) : undefined
+    const set = new LocalSet<K>(keys)
     const request = this.requestFactory.keySet(filter)
     return this.promisify((resolve, reject) => {
       const call = self.client.keySet(request, this.session.callOptions())
@@ -1135,7 +1121,8 @@ export class NamedCacheClient<K = any, V = any>
         if (key == null) {
           throw new Error('Missing key in gRPC key set')
         }
-        set.add(key)
+        if (keys) keys.setFromBytes(row.getValue_asU8(), key, true)
+        else set.add(key)
       }).then(resolve, reject)
     })
   }
@@ -1143,7 +1130,7 @@ export class NamedCacheClient<K = any, V = any>
   /**
    * @inheritDoc
    */
-  removeIndex (extractor: ValueExtractor): Promise<void> {
+  async removeIndex (extractor: ValueExtractor): Promise<void> {
     const self = this
     const request = this.requestFactory.removeIndex(extractor)
     return this.promisify((resolve, reject) => {
@@ -1156,13 +1143,13 @@ export class NamedCacheClient<K = any, V = any>
   /**
    * @inheritDoc
    */
-  values (filter?: Filter, comparator?: Comparator): Promise<RemoteSet<V>> {
+  async values (filter?: Filter, comparator?: Comparator): Promise<RemoteSet<V>> {
     const self = this
     if (!filter) {
       return Promise.resolve(new ValueSet(this))
     }
 
-    const set = new LocalSet<V>()
+    const set = new LocalSet<V>(comparator ? new Map() : undefined)
     const request = this.requestFactory.values(filter, comparator)
     return this.promisify((resolve, reject) => {
       const call = self.client.values(request, this.session.callOptions())
