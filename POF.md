@@ -1,0 +1,198 @@
+# Native POF in the JavaScript client
+
+Use Portable Object Format (POF) when the application shares Java type IDs and
+indexed fields with Coherence, or needs to move already framed values. The Node
+client uses gRPC v0 and needs no JVM. JSON remains the default.
+
+## Register a type and read it two ways
+
+This example uses the [interop Account](test/pof/account.js). Its Java peer
+registers type **10002**, version **2** and writes owner with `writeString(0, ...)`,
+balance with `writeLong(1, ...)` and currency with `writeString(2, ...)`.
+Run against a disposable service with this mapping on the proxy and storage members.
+
+```js
+const { Session, PofFrame, Filters, Processors } = require('@oracle/coherence')
+
+class Account {
+  constructor (owner, balance, currency) {
+    this.owner = owner
+    this.balance = balance
+    this.currency = currency
+  }
+}
+
+const accountType = {
+  ctor: Account, typeId: 10002, version: 2,
+  properties: [
+    { index: 0, name: 'owner', type: 'String' },
+    { index: 1, name: 'balance', type: 'Long' },
+    { index: 2, name: 'currency', type: 'String' }
+  ]
+}
+
+async function example (cacheName) {
+  const session = new Session({ format: 'pof', pofTypes: [accountType] })
+  try {
+    const accounts = session.getCache(cacheName)
+    await accounts.set('a', new Account('Ada', 42n, 'EUR'))
+    const selected = Filters.greater('balance', 41n)
+    const balances = await accounts.invokeAll(selected, Processors.extract('balance'))
+    console.log(balances.get('a')) // 42n
+
+    const frames = accounts.encoded()
+    const ada = await frames.get('a')
+    if (ada === null) throw new Error('Missing account')
+    const copy = new PofFrame(ada.toBuffer())
+    await frames.setAll(new Map([['b', copy]]))
+    const previous = await frames.set('b', ada)
+    console.log(previous?.toBuffer().toString('hex'))
+    console.log((await accounts.get('b')).owner) // Ada
+  } finally {
+    await session.close()
+  }
+}
+```
+
+On matching POF storage the Account frame above is
+`15929c0102004e0341646101422a024e0345555240`. A process that only copies framed
+values needs bindings for portable keys, but can omit the Account binding. A
+typed read, query result or listener payload needs the relevant value binding.
+
+### Migrating a JSON application
+
+1. Configure the proxy to accept `pof`. Register portable classes on every member
+   that may need to deserialize them. A POF storage service also needs a matching
+   POF context. A Java-serialized service needs a Java-serializable class. Keep the
+   server's class, method and invocation restrictions in force. The test fixture's
+   allowlist applies only to its disposable members.
+2. Keep the JSON session default and supply `pofTypes`. Call
+   `session.getCache(name, 'pof')` to opt in one handle at a time. JSON aliases such
+   as the fixture's `account` map class names for JSON. POF requires numeric IDs
+   and field layouts. A format override changes the wire serializer and leaves
+   the service configuration and existing data in place.
+3. Check keys, exact numeric widths, queries, previous values and both read
+   directions with a Java peer before changing the session default. For a new
+   key schema, plan a separate data migration. A cache name shared across formats
+   still identifies the same server data in a given scope.
+4. Handle errors explicitly. The client does not retry as JSON. A failure decoding
+   a previous value can follow a successful write. Check the current mapping
+   before deciding whether to retry.
+
+## Values and keys
+
+| JS input | Typed POF behavior |
+| --- | --- |
+| Integer-valued `number` in signed 32-bit range | Integer. Use `bigint` for larger integers. |
+| `bigint` | Signed 64-bit Long. Out-of-range values reject. |
+| Fractional `number`, negative zero, infinities and NaN | Double. Use exact types in keys and comparison operands. |
+| `boolean`, `string`, `null` | Boolean, String and POF null. A typed `get` returns null for both missing and stored null. Use `has` or `getOrDefault` for presence. |
+| `Buffer`, other `Uint8Array` | Binary and byte array respectively. Their contents are application data. |
+| Registered object | Session-local binding with a stable ID of at least 1000, version, constructor and unique property indexes. |
+| `PofFrame` | Only for `encoded()`. Constructor and `toBuffer()` copy the bytes. A miss returns JS null, a stored `1564` returns a frame. |
+
+Portable properties support String, Integer, Long, Boolean or a registered nested
+type ID. Use a no-argument constructor with writable fields or a `create(fields)`
+factory returning a fresh object. For append-only changes use `evolvable: true`.
+Missing numbers default to zero, booleans to false and reference fields to null.
+Edit the same decoded instance to preserve newer data versions and unknown
+fields. See the [immutable key and versioned bindings](test/pof/portable.js).
+Unknown fields and version mismatches otherwise fail. Cycles and object identity
+references are unsupported.
+
+A frame contains exactly one `15` marker plus one complete POF root. Type ID 21 can
+legitimately start that root with another `15`. Validation uses the [native wire
+reader](src/pof.ts) with limits of 4 MiB, 100,000 elements and nesting depth 64.
+It checks structure without confirming the target application's schema. Supported
+wire nodes include sparse user types, lists, maps, object arrays, byte and int
+arrays, Binary, supported scalar and compact forms. The typed application API
+does not expose arbitrary lists, maps, arrays of objects, Short, Float, decimal,
+temporal, character or 128-bit numeric bindings. Frames are limited to tags the
+reader understands.
+
+Keep keys immutable. Full serialized key bytes determine bulk lookup and event
+identity. The Java peer checked Integer 1, Long 1, Boolean true and the S1
+CompositeKey (`west`, `9007199254740993n`). Equal keys built independently work
+in `getAll` results. Duplicate wire keys in `setAll` reject. Java's internal
+integer decoration stays on the server. Custom association and partition routing
+are unsupported. A `PofFrame` cannot substitute for a typed key.
+
+## Verified operations
+
+All five tested CE versions had the same results below. Each row applies to
+**14.1.2-0-10**, **15.1.1-0-6**, **26.1.0-0-0**, **26.10** and **27.01-SNAPSHOT
+build 64** (core `27.01-20261226.160428-64`, proxy-common
+`27.01-20261226.160701-64`). CE 14.1.1 has startup coverage only. Other server
+builds and protocols are unverified here.
+
+Each measured cell describes application **value** traffic. Both POF paths
+use the same service, once with typed Accounts and once with framed values and
+no Account binding. The JSON and Java columns are positive conversion controls.
+
+| Client operation | Direction | POF wire, POF storage | POF wire, Java storage | JSON wire, POF storage |
+| --- | --- | --- | --- | --- |
+| `set` insert | One input, empty previous field | Pass-through | Conversion | Conversion |
+| `set` overwrite | One input and one previous output | Pass-through | Conversion both ways | Conversion both ways |
+| `get` | One output | Pass-through | Conversion | Conversion |
+| `setAll` | Two inputs | Pass-through | Two conversions | Two conversions |
+| `getAll` | Two outputs | Pass-through | Two conversions | Two conversions |
+
+Pass-through means the client, stored and returned logical bytes matched wherever
+present and **both** proxy and storage recorded zero application codec calls.
+With Java storage the proxy read POF and wrote Java per input, and did the reverse
+per output. With JSON wire and POF storage it wrote POF per input and read POF per
+output. Storage counters stayed zero. The v0 initial put returned empty bytes on
+both services. A previous-value field has no separate presence bit.
+
+| Functional checks on POF and Java storage | Verified behavior | Pass-through |
+| --- | --- | --- |
+| `getOrDefault`, `has`, `hasEntry`, `hasValue` | Default on miss, presence and comparison | Unverified |
+| `setIfAbsent`, `replace`, `replaceMapping`, `removeMapping`, `delete` | Previous values, successful and failed conditions | Unverified |
+| Filtered `keys`, `entries`, `values`, index add/remove | Typed predicates and keys, natural ordering on Integer samples | Unverified |
+| `invoke`, `invokeAll`, `aggregate` | Property, chained and identity extraction, Count. Results include empty String, zero and exact Long. | Unverified |
+| Key, all-entry and filtered listeners | Full old/new, lite, matching subscriptions, reconnect and recreation | Separate measurements only |
+
+No forwarding claim extends to keys, decorated storage records, indexes, triggers,
+processor envelopes, query results or unmeasured operations. In particular, a
+full v0 key event can carry exact bytes while the proxy converts them. See the
+[measured listener behavior](https://github.com/oracle/coherence/issues/217#issuecomment-8102823642)
+and [server optimization](https://github.com/oracle/coherence/issues/227).
+A shared subscription can deliver full values to a lite listener.
+
+## Control compatibility
+
+The [builder tests](test/pof-support-tests.js) cover every static method on the
+four factories. Supported entries below use Java type IDs and indexed fields.
+See the [wire layouts](test/pof/README.md#supported-controls) for details.
+Unsupported builders throw a local `TypeError` identifying the control category.
+An unsupported nested control also fails the enclosing request.
+
+| Factory | Supported | Missing POF codecs |
+| --- | --- | --- |
+| `Filters` | `all`, `always`, `any`, `between`, `equal`, `event`, `greater`, `greaterEqual`, `in`, `isNotNull`, `isNull`, `less`, `lessEqual`, `never`, `not`, `notEqual`, `present` | `arrayContains`, `arrayContainsAll`, `arrayContainsAny`, `contains`, `containsAll`, `containsAny`, `like`, `regex` |
+| Filter composition | `and`, `or`, `xor`, `forKeys` | `associatedWith`, `PredicateFilter` |
+| `Extractors` | `identity`, `identityCast`, `extract` for properties or no-argument methods, `chained`, `compose`, `andThen` | `multi`, parameterized extraction, UniversalUpdater and CompositeUpdater |
+| `Processors` | `extract` | `conditionalPut`, `conditionalPutAll`, `conditionalRemove`, `increment`, `invokeAccessor`, `invokeMutator`, `multiply`, `nop`, `preload`, `script`, `touch`, `update`, `versionedPut`, `versionedPutAll`, `when`, `andThen` |
+| `Aggregators` | `count` | `average`, `distinct`, `groupBy`, `max`, `min`, `priority`, `record`, `reduce`, `script`, `sum`, `top`, `andThen` |
+| Comparators | `SafeComparator` for natural order | Custom delegates, extractor and inverse comparators |
+
+Use `Filters.event(predicate, mask)` for explicit transition masks. Its default
+is KEYSET (`0x1d`). Passing a plain predicate to `addMapListener` requests ALL
+(`0x07`). A values view subscribes to `0x14` lite before `0x29` full and waits for
+each acknowledgement. On a stream gap, refresh from the server after readiness.
+No replay is promised. Keep natural ordering tests separate from property-based
+sorting, which has [server limitations](https://github.com/oracle/coherence/issues/228).
+
+## Reproduce the checks
+
+The [test instructions](test/pof/README.md) cover offline verification and the
+split-member command with `--live`. They use the [Java S1 1.1.0, S2 and S3 sources](https://github.com/oracle/coherence/tree/a2163b9e3d960a980196788d77a8d71c0c643625/prj/test/functional/grpc-client-tck).
+The pinned manifest SHA-256 is
+`dfff94c06b9dc453cb5e7ffbdc80435aeb95841a749d1aa83bb58c6ebdda3c19`.
+
+The offline checks include malformed, truncated and double-framed values.
+Live negative cases include unregistered type 10003 and a String in Account's
+Long field. Matching POF storage retained these opaque values, while typed reads
+failed. Java storage rejected the invalid overwrites, kept the prior mapping
+and accepted a subsequent valid write. Test class registrations and serializer
+allowlists are confined to the disposable fixture.

@@ -11,6 +11,7 @@ import os
 import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 
@@ -53,6 +54,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("fixtures", type=Path, help="grpc-client-tck/fixtures directory")
     parser.add_argument("classpath", type=Path, help="CE dependency classpath file")
+    parser.add_argument("--live", action="store_true", help="run JS interoperability tests after measurement")
     args = parser.parse_args()
     sys.path.insert(0, str(args.fixtures.resolve() / "live"))
     import run as s2
@@ -78,6 +80,15 @@ def main():
                 wire = "json" if mode == "json" else "pof"
                 for service in (["pof"] if mode == "json" else ["pof", "java"]):
                     s2.measure(members, "js-" + mode, "v0", wire, service, invoke, core)
+            if args.live:
+                env = dict(os.environ, COHERENCE_SERVER_ADDRESS=f"{s2.HOST}:{port}",
+                           S1_MANIFEST=str(args.fixtures.resolve() / "pof/manifest.json"))
+                subprocess.run([
+                    "node", "node_modules/mocha/bin/mocha.js", "--exit",
+                    "test/pof/live-tests.js", "test/pof/control-live-tests.js",
+                    "test/pof/event-control-live-tests.js", "test/map-listener-pof-tests.js",
+                    "test/map-encoded-tests.js",
+                ], env=env, cwd=HERE.parents[1], stdout=sys.stderr, check=True, timeout=180)
 
 
 if __name__ == "__main__":

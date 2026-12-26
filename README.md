@@ -49,6 +49,11 @@ project's `package.json`:
 ```
 
 ### Compatibility with Java Types
+
+See the [native POF guide](POF.md) for schema registration, JSON migration, framed values,
+query and listener support, and the measured compatibility matrix. The numeric mappings
+below apply to JSON.
+
 The following table provides a listing of mappings between Java types and Javascript types when working with
 Coherence `25.03` or later.  If using Coherence `22.06.x`, these types will be returned as Number.  It is recommended
 using `25.03` if intentionally using `java.math.BigInteger` or `java.math.BigDecimal` as part of your application.
@@ -82,6 +87,7 @@ application objects. An ordinary `Buffer` passed to `cache.set` remains Binary.
 
 ```js
 const { PofFrame } = require('@oracle/coherence')
+const scores = session.getCache('scores', 'pof')
 const frames = scores.encoded()
 const previous = await frames.set('Ada', new PofFrame(Buffer.from('154101', 'hex'))) // Integer 1
 const current = await frames.get('Ada')

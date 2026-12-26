@@ -1,5 +1,8 @@
 # Native POF checks
 
+The [native POF guide](../../POF.md) lists supported and unsupported builders,
+result types and the verified conversion paths.
+
 Run `npm ci` and `npm run compile` from the JS client root. The offline checks use
 [the Java S1 1.1.0 manifest](https://github.com/oracle/coherence/blob/a2163b9e3d960a980196788d77a8d71c0c643625/prj/test/functional/grpc-client-tck/fixtures/pof/manifest.json)
 from [oracle/coherence#225](https://github.com/oracle/coherence/issues/225).
@@ -99,8 +102,12 @@ With JDK 21, Maven, Python 3.10+ and Node on PATH, set `TCK` to the absolute pat
 work=$(mktemp -d)
 mvn -nsu -f "$TCK/fixtures/live/classpath.xml" -Dce.version=26.10 \
   dependency:build-classpath -Dmdep.outputFile="$work/cp.txt"
-python3 test/pof/interop.py "$TCK/fixtures" "$work/cp.txt" > "$work/results.jsonl"
+python3 test/pof/interop.py "$TCK/fixtures" "$work/cp.txt" --live > "$work/results.jsonl"
 ```
+
+Use `--live` to run the interoperability suite on the same split members after all
+counter checks. Test output goes to stderr. Omit it for the standalone measurements.
+For a different release change `ce.version` and use a new classpath file.
 
 The [runner](interop.py) adds only the S1 CompositeKey to a temporary S2 mapping. It runs one
 storage member and one storage-disabled proxy on loopback, using the default scope.

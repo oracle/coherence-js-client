@@ -55,6 +55,25 @@ for (const storage of ['pof', 'java']) {
       for (const [key, value] of accounts) assert.deepEqual(result.get(key), value)
     })
 
+    it('checks typed presence, conditional updates, removal and previous results', async () => {
+      const first = new Account('Ada', 42n, 'EUR')
+      const second = new Account('Ada', 43n, 'EUR')
+      assert.equal(await cache.setIfAbsent('a', first), null)
+      assert.deepEqual(await cache.setIfAbsent('a', second), first)
+      assert.equal(await cache.has('a'), true)
+      assert.equal(await cache.hasEntry('a', first), true)
+      assert.equal(await cache.hasValue(second), false)
+      assert.equal(await cache.replaceMapping('a', second, first), false)
+      assert.equal(await cache.replaceMapping('a', first, second), true)
+      assert.deepEqual(await cache.replace('a', first), second)
+      assert.equal(await cache.removeMapping('a', second), false)
+      assert.equal(await cache.removeMapping('a', first), true)
+      assert.equal(await cache.delete('a'), null)
+      await cache.set('a', first)
+      assert.deepEqual(await cache.delete('a'), first)
+      assert.equal(await cache.empty, true)
+    })
+
     it('rejects unknown types on reads, previous values and bulk operations without a JSON retry', async () => {
       const unregistered = other.getMap(name, 'pof')
       const value = new Account('Ada', 42n, 'EUR')

@@ -77,6 +77,27 @@ for (const storage of ['pof', 'java']) {
       assert.equal(await matching.has(new Account('Ada', 43n, 'EUR')), false)
     })
 
+    it('decodes nested filter and extractor results for keys, filters and all entries', async () => {
+      await cache.setAll(new Map([
+        ['a', new Account('Ada', 0n, 'EUR')],
+        ['b', new Account('Grace', 9007199254740993n, 'USD')],
+        ['c', new Account('', 1n, 'EUR')]
+      ]))
+      const names = Extractors.extract('owner').andThen(Extractors.extract('length()'))
+      const condition = Filters.all(Filters.greater(names, 2), Filters.not(Filters.equal('balance', 0n)))
+      assert.equal(await cache.aggregate(condition, count), 1)
+      assert.deepEqual([...await cache.keys(condition)], ['b'])
+      const extract = Processors.extract(names)
+      const selected = await cache.invokeAll(condition, extract)
+      assert.deepEqual([...selected], [['b', 5]])
+      const lengths = await cache.invokeAll(extract)
+      assert.deepEqual([lengths.get('a'), lengths.get('b'), lengths.get('c')], [3, 5, 0])
+      const balances = await cache.invokeAll(['a', 'b'], Processors.extract('balance'))
+      assert.equal(balances.get('a'), 0n)
+      assert.equal(balances.get('b'), 9007199254740993n)
+      assert.equal(await cache.invoke('c', Processors.extract('owner')), '')
+    })
+
     it('indexes and extracts portable properties with boxed Long operands and returns', async () => {
       const ada = new Account('Ada', 42n, 'EUR')
       const grace = new Account('Grace', 9007199254740993n, 'USD')
