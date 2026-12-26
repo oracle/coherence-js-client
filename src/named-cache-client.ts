@@ -27,6 +27,7 @@ import { processor } from './processors'
 import { Session } from './session'
 import { util } from './util'
 import { ViewGeneration, ViewOptions } from './view-generation'
+import { LiveView, LiveViewOptions } from './live-view'
 import AbstractDoubleAggregator = aggregator.AbstractDoubleAggregator
 import EntryAggregator = aggregator.EntryAggregator
 import PriorityAggregator = aggregator.PriorityAggregator
@@ -1058,9 +1059,15 @@ export class NamedCacheClient<K = any, V = any>
     return new ViewGeneration(this, this.serializer, this.internalEmitter, predicate, options).start()
   }
 
+  /** @internal Start a managed view. Its owner can cancel even during initial load. */
+  createView (predicate: Filter, options?: LiveViewOptions): LiveView<K, V> {
+    if (!this.active) throw new Error('Cache is inactive')
+    return LiveView.start(this, this.serializer, this.internalEmitter, predicate, options)
+  }
+
   /** @internal Remove a retired view even if the listener stream was lost. */
-  async detachView (listener: event.MapListener<K, V>, selectors: filter.Filter[]): Promise<void> {
-    await this.mapEventsHandler.detachView(listener, selectors)
+  async detachView (listener: event.MapListener<K, V>, selectors: filter.Filter[], timeout: number): Promise<void> {
+    await this.mapEventsHandler.detachView(listener, selectors, timeout)
   }
 
   /** @internal Pull a filtered snapshot without materializing a LocalSet. */

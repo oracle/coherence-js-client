@@ -373,8 +373,14 @@ export namespace event {
 
     /** @internal Retired generations must not be restored on reconnect.
      * Normally detach with an ACK, preserving other users of equal selectors. */
-    async detachView (listener: MapListener<K, V>, selectors: Filter[]): Promise<void> {
+    async detachView (listener: MapListener<K, V>, selectors: Filter[], timeout: number): Promise<void> {
       const stream = this.current
+      // A cancelled registration may never have left the queue. Do not put
+      // its cleanup behind a different subscriber's outstanding request.
+      if (![...this.groups.values()].some(group => group.listeners.has(listener))) return
+      // A lost unsubscribe ACK must not strand a retired generation in the
+      // restore set. Only the stream carrying that request may be failed.
+      const timer = setTimeout(() => stream?.fail(new Error('View unsubscribe timed out')), timeout)
       try {
         for (const selector of selectors) {
           if (!stream || stream !== this.current) break
@@ -384,6 +390,8 @@ export namespace event {
         // A rejected unsubscribe leaves server state uncertain. Recover only
         // the memberships that still have consumers.
         stream?.fail(new Error('View unsubscribe failed'))
+      } finally {
+        clearTimeout(timer)
       }
       for (const [id, group] of this.groups) {
         if (!group.listeners.delete(listener)) continue

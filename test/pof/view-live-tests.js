@@ -10,6 +10,7 @@ const { readFileSync } = require('node:fs')
 const { describe, it } = require('mocha')
 const { Filters } = require('../../lib')
 const { run, concurrent, scores, fresh } = require('../view/scenarios')
+const { matches, recover, lifecycle } = require('../view/recovery')
 const { events, masks } = require('./manifest')(readFileSync(process.env.S1_MANIFEST)).view
 
 // Pause the first snapshot after reading its rows but before reporting EOF.
@@ -32,10 +33,11 @@ async function paused (cache, predicate, write) {
   }
 }
 
-async function transition (source, expect, { old: before, new: after, action }) {
+async function transition (source, expect, { old: before, new: after, action }, check = async () => {}) {
   if (before !== null) {
     await source.set('k', before)
     if (before > 10) await expect('k', 1, before)
+    await check()
   }
   if (after === null) await source.delete('k')
   else await source.set('k', after)
@@ -45,10 +47,28 @@ async function transition (source, expect, { old: before, new: after, action }) 
     assert.equal(change.oldValue, before)
   }
   // A stray event in an ignored case fails the marker assertion.
+  await check()
   await source.set('k', 31)
   await expect('k', after === null ? 1 : 2, 31)
+  await check()
   await source.delete('k')
   await expect('k', 3)
+  await check()
+}
+
+async function live ({ cache, source, expect }) {
+  const view = cache.createView(scores)
+  try {
+    await view.whenReady()
+    for (const scenario of events) await transition(source, expect, scenario, () => matches(view, cache))
+    await source.set('ttl', 12, 500)
+    await expect('ttl', 1, 12)
+    await matches(view, cache)
+    await expect('ttl', 3)
+    await matches(view, cache)
+  } finally {
+    await view.close()
+  }
 }
 
 async function transitions ({ cache, source, expect, masks: subscriptions }) {
@@ -83,6 +103,9 @@ for (const format of ['json', 'pof']) {
       it('preserves concurrent writes across both ACKs and stale reads', () => run(format, storage, concurrent))
       it('checks the eight Java S3 transitions with same-key barriers', () => run(format, storage, transitions))
       it('preserves null, false and zero and removes expired keys', () => run(format, storage, presence))
+      it('maintains the live image across all eight S3 transitions and expiry', () => run(format, storage, live))
+      it('repairs three real stream gaps and a truncate', () => run(format, storage, recover))
+      it('isolates shared listeners and retires destroyed or released views', () => lifecycle(format, storage))
     })
   }
 }

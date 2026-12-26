@@ -6,6 +6,8 @@
     "types": ["node"],
     "lib": [
       "es6",
+      "es2022.error",
+      "es2024.promise",
       "es2025.iterator",
       "esnext.asynciterable",
       "esnext.disposable",
