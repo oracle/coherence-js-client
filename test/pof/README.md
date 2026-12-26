@@ -1,13 +1,37 @@
 # Native POF checks
 
 Run `npm ci` and `npm run compile` from the JS client root. The offline checks use
-[the Java S1 pack at 89656f3](https://github.com/oracle/coherence/blob/89656f317bf7121324f815edb1d4494afb2fc365/prj/test/functional/grpc-client-tck/fixtures/pof/manifest.json).
-The verifier checks the manifest digest before generating frames from the semantic inputs.
+[the Java S1 1.1.0 manifest](https://github.com/oracle/coherence/blob/a2163b9e3d960a980196788d77a8d71c0c643625/prj/test/functional/grpc-client-tck/fixtures/pof/manifest.json)
+from [oracle/coherence#225](https://github.com/oracle/coherence/issues/225).
+The pinned SHA-256 is `dfff94c06b9dc453cb5e7ffbdc80435aeb95841a749d1aa83bb58c6ebdda3c19`.
+The verifier checks the full SHA-256 digest before generating frames from the semantic inputs.
+Set `S1_MANIFEST` to the local `fixtures/pof/manifest.json` from the Java gRPC client TCK.
 
 ```sh
-node_modules/.bin/mocha test/pof-tests.js test/pof-session-tests.js --exit
+node_modules/.bin/mocha test/pof*-tests.js --exit
 node test/pof/verify.js < "$S1_MANIFEST" > js-frames.json
 ```
+
+The verifier checks the 49 original wire vectors, five invalid inputs, the composite key,
+the v1 edit of a v2 Account and all seven Java typed-property cases in S1 1.1.0.
+It emits the original 49 frames for independent Java decoding.
+
+## Live portable peer check
+
+Run a disposable gRPC v0 member using the S1 `pof-config-v2.xml` for both proxy and
+POF storage. The fixture registers the Java record `CompositeKey` (10001) and
+`AccountV2` (10002). Use a fresh `pof-*` cache and the default scope.
+
+1. From Java, put Ada, 42L, EUR under the key ("west", 9007199254740993L).
+   Compare the serializer's framed key with S1 `composite-key`. Independently check
+   the service partition against the framed key's natural partition. Strip any
+   storage integer decoration before comparing internal bytes.
+2. Run `COHERENCE_SERVER_ADDRESS="$HOST:$PORT" node test/pof/portable-live.js "$CACHE"`.
+   It reads the entry as v1, edits the balance and performs single and bulk checks.
+3. When Java sees `"update"` mapped to `"ready"`, verify Ada, 43L, EUR at the original
+   key and Bob, 7L, GBP at the next ID. The cache must contain three entries.
+   Within ten seconds update Ada's balance to 44L in Java. The JS peer checks the
+   listener key and both values, then removes the listener with a new key instance.
 
 ## Live gRPC v0 checks
 

@@ -48,7 +48,7 @@ export interface PofLimits {
   maxDepth: number
 }
 
-const defaults: PofLimits = { maxBytes: 4 * 1024 * 1024, maxElements: 100000, maxDepth: 64 }
+export const defaultPofLimits: Readonly<PofLimits> = Object.freeze({ maxBytes: 4 * 1024 * 1024, maxElements: 100000, maxDepth: 64 })
 
 /** One budget per root, shared by all nested containers. */
 class Budget {
@@ -387,7 +387,7 @@ export class PofSerializer implements util.Serializer {
   private readonly limits: PofLimits
 
   constructor (limits: Partial<PofLimits> = {}) {
-    this.limits = { ...defaults, ...limits }
+    this.limits = { ...defaultPofLimits, ...limits }
     for (const n of Object.values(this.limits)) {
       if (!Number.isSafeInteger(n) || n < 0 || n > 0x7fffffff) throw new RangeError('Invalid POF limit')
     }

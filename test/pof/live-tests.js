@@ -101,9 +101,23 @@ for (const storage of ['pof', 'java']) {
 
     it('rejects unsupported listener registrations before recording any subscription', async () => {
       const listener = new event.MapListener()
-      for (const key of [undefined, '', 1, new Account('Ada', 42n, 'EUR')]) {
-        await assert.rejects(cache.addMapListener(listener, key), /non-empty string key/)
-        await assert.rejects(cache.addMapListener(listener, key), /non-empty string key/)
+      for (const key of [undefined, {}, new Date(), new Account('Ada', 42, 'EUR')]) {
+        await assert.rejects(cache.addMapListener(listener, key), /POF/)
+        await assert.rejects(cache.addMapListener(listener, key), /POF/)
+      }
+    })
+
+    it('routes numeric keys by wire type, including falsy keys', async () => {
+      const source = other.getMap(name, 'pof')
+      const listener = new event.MapListener()
+      for (const key of [0, false, '', 1, 1n]) {
+        await cache.addMapListener(listener, key, false)
+        const inserted = once(listener, event.MapEventType.INSERT, { signal: AbortSignal.timeout(4000) })
+        await source.set(key, 'added')
+        const [add] = await inserted
+        assert.equal(add.key, key)
+        assert.equal(add.newValue, 'added')
+        await cache.removeMapListener(listener, key)
       }
     })
 

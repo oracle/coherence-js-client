@@ -21,6 +21,7 @@ import {
 } from './grpc/messages_pb'
 import { NamedCacheServiceClient } from './grpc/services_grpc_pb'
 import { KeyIdentity, KeySpace } from './key-identity'
+import { PofKeyMap } from './pof-key-map'
 import { processor } from './processors'
 import { Session } from './session'
 import { util } from './util'
@@ -1562,14 +1563,17 @@ export class NamedCacheClient<K = any, V = any>
    */
   protected doInvokeAll<T = any> (call: EventEmitter): Promise<Map<K, T>> {
     const serializer = this.getSerializer()
-    const result: Map<K, T> = new HashMap<K, T>()
+    const result = serializer.format === 'pof'
+      ? new PofKeyMap<K, T>(this.keySpace)
+      : new HashMap<K, T>()
     return this.collectStream(call, result, (e: Entry) => {
       const key = serializer.deserialize(e.getKey_asU8())
       if (key == null) {
         throw new Error('Missing key in gRPC entry')
       }
       const value = serializer.deserialize(e.getValue_asU8())
-      result.set(key, value)
+      if (result instanceof PofKeyMap) result.setFromBytes(e.getKey_asU8(), key, value)
+      else result.set(key, value)
     })
   }
 

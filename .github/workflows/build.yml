@@ -80,6 +80,14 @@ jobs:
     - run: npm run test-cycle
     # run tests using TLS
     - run: npm run test-cycle-tls
+    # The test cycle compiled the client. Replay the pinned S1 pack once per Node version.
+    - name: Verify Java POF 1.1.0 vectors
+      if: matrix.coherence-version == '27.01-SNAPSHOT'
+      run: |
+        curl --proto '=https' --retry 4 --retry-max-time 60 --max-time 30 -fsS \
+          https://raw.githubusercontent.com/oracle/coherence/a2163b9e3d960a980196788d77a8d71c0c643625/prj/test/functional/grpc-client-tck/fixtures/pof/manifest.json \
+          -o "$RUNNER_TEMP/pof-manifest.json"
+        node test/pof/verify.js < "$RUNNER_TEMP/pof-manifest.json" > "$RUNNER_TEMP/js-frames.json"
     # clean up
     - name: Archive production artifacts
       if: failure()

@@ -12,6 +12,8 @@ import {MapEventResponse, MapListenerRequest, MapListenerResponse} from './grpc/
 import {NamedCacheServiceClient} from './grpc/services_grpc_pb'
 import {NamedCache, NamedMap} from './named-cache-client'
 import {util} from './util'
+import {KeySpace} from './key-identity'
+import {PofKeyMap} from './pof-key-map'
 import {ConnectivityState} from "@grpc/grpc-js/build/src/connectivity-state";
 import {Session} from "./session";
 
@@ -356,7 +358,8 @@ export namespace event {
       this.session = session;
 
       // Initialize internal data structures.
-      this.keyMap = new Map()
+      const space = 'keySpace' in namedMap && namedMap.keySpace instanceof KeySpace ? namedMap.keySpace : new KeySpace(serializer)
+      this.keyMap = serializer.format === 'pof' ? new PofKeyMap(space) : new Map()
       this.filterMap = new Map()
       this.filterId2ListenerGroup = new Map()
       this.reqFactory = new util.RequestFactory(this.mapName, session.scope, serializer)
@@ -485,7 +488,9 @@ export namespace event {
                 }
               }
 
-              const keyGroup = this.keyMap.get(mapEvent.key)
+              const keyGroup = this.keyMap instanceof PofKeyMap
+                ? this.keyMap.getByBytes(event.getKey_asU8())
+                : this.keyMap.get(mapEvent.key)
               if (keyGroup) {
                 keyGroup.notifyListeners(mapEvent)
               }
@@ -503,16 +508,19 @@ export namespace event {
      * @param isLite      `true` if the event should only include the key, or `false`
      *                    if the event should include old and new values as well as the key
      */
-    registerKeyListener (listener: event.MapListener<K, V>, key: K, isLite: boolean = false): Promise<void> {
-      // POF object keys need canonical identity for event routing. Reject before
-      // retaining a listener that cannot be dispatched or resubscribed.
-      if (this.serializer.format === 'pof' && (typeof key !== 'string' || !key.length)) {
-        return Promise.reject(new TypeError('POF listeners require a non-empty string key'))
-      }
+    async registerKeyListener (listener: event.MapListener<K, V>, key: K, isLite: boolean = false): Promise<void> {
       let group = this.keyMap.get(key)
       if (!group) {
-        group = new KeyListenerGroup(this, key)
-        this.keyMap.set(key, group)
+        // Reconnects and removal must use the original key even if the caller mutates it.
+        if (this.keyMap instanceof PofKeyMap) {
+          const bytes = this.serializer.serialize(key)
+          const copy = this.serializer.deserialize(bytes)
+          group = new KeyListenerGroup(this, copy)
+          this.keyMap.setFromBytes(bytes, copy, group)
+        } else {
+          group = new KeyListenerGroup(this, key)
+          this.keyMap.set(key, group)
+        }
       }
 
       return group.addListener(listener, isLite)
@@ -524,7 +532,7 @@ export namespace event {
      * @param listener    the {@link MapListener}
      * @param key         the key associated with the listener
      */
-    removeKeyListener (listener: event.MapListener<K, V>, key: K): Promise<void> {
+    async removeKeyListener (listener: event.MapListener<K, V>, key: K): Promise<void> {
       const group = this.keyMap.get(key)
       if (group) {
         return group.removeListener(listener)
@@ -543,7 +551,7 @@ export namespace event {
      */
     registerFilterListener (listener: event.MapListener<K, V>, mapFilter: Filter | null, isLite: boolean = false): Promise<void> {
       if (this.serializer.format === 'pof') {
-        return Promise.reject(new TypeError('POF filter listeners are unsupported. Supply a non-empty string key'))
+        return Promise.reject(new TypeError('POF filter listeners are unsupported. Supply a key'))
       }
       const filter = mapFilter == null ? MapEventsManager.DEFAULT_FILTER : mapFilter
 

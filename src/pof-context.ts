@@ -5,22 +5,42 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
-import { PofSerializer, PofValue } from './pof'
+import { defaultPofLimits, PofSerializer, PofValue } from './pof'
 import type { util } from './util'
 
-/** Scalar fields written by a Java PortableObject, in ascending property index order. */
+/** Indexed PortableObject property. A numeric type is the ID of a nested registered object. */
 export interface PofProperty {
   readonly index: number
   readonly name: string
-  readonly type: 'String' | 'Integer' | 'Long' | 'Boolean'
+  readonly type: 'String' | 'Integer' | 'Long' | 'Boolean' | number
 }
 
-/** Session-local binding. The constructor must support construction without arguments. */
+/** Session-local binding. Use a factory for immutable classes or a no-argument constructor. */
 export interface PofType {
   readonly typeId: number
   readonly version: number
-  readonly ctor: new () => object
+  readonly ctor: new (...args: any[]) => object
+  readonly create?: (fields: Readonly<Record<string, unknown>>) => object
+  /** Accept append-only schema changes and preserve newer fields on the returned instance. */
+  readonly evolvable?: boolean
   readonly properties: readonly PofProperty[]
+}
+
+type UserType = Extract<PofValue, { type: 'UserType' }>
+type GraphBudget = { ancestors: Set<object>, remaining: number }
+type FutureData = { binding: PofType, version: number, fields: UserType['fields'] }
+
+// Keep the original data version and unknown wire nodes private, including on frozen
+// objects. A second session writing the same instance must not discard its remainder.
+const futureData = new WeakMap<object, FutureData>()
+
+function compatible (a: PofType, b: PofType): boolean {
+  if (a === b) return true
+  return a.typeId === b.typeId && a.version === b.version && !!b.evolvable &&
+    a.properties.length === b.properties.length && a.properties.every((field, i) => {
+      const other = b.properties[i]
+      return field.index === other.index && field.name === other.name && field.type === other.type
+    })
 }
 
 function validIndex (n: number): boolean {
@@ -45,14 +65,15 @@ function scalar (value: unknown): PofValue {
   }
 }
 
-// Java writes sparse properties, omitting defaults and compressing small scalar values.
-// Root keys and values retain their explicit tags even when they are zero or empty.
-function property (field: PofProperty, value: unknown): PofValue | undefined {
-  if (value === null && field.type === 'String') return undefined
+// The first indexed write is explicit even if its index is nonzero. Later
+// primitive writes omit defaults and compact small numbers and true.
+function property (field: PofProperty, value: unknown, first: boolean): PofValue | undefined {
+  if (value === null && field.type === 'String') return first ? { type: 'null' } : undefined
   const node = scalar(value)
   if (node.type !== field.type) throw new TypeError('Expected POF ' + field.type + ' for ' + field.name)
+  if (first) return node
   if (value === false || value === 0 || value === BigInt(0)) return undefined
-  if (value === true || value === '') return { type: 'Compact', value }
+  if (value === true) return { type: 'Compact', value }
   if ((typeof value === 'number' || typeof value === 'bigint') && value >= -1 && value <= 22) {
     return { type: 'Compact', value: Number(value) }
   }
@@ -62,7 +83,7 @@ function property (field: PofProperty, value: unknown): PofValue | undefined {
 const fieldDefaults = { Boolean: false, Integer: 0, Long: BigInt(0), String: null }
 
 function readProperty (field: PofProperty, node?: PofValue): unknown {
-  if (!node) return fieldDefaults[field.type]
+  if (!node) return typeof field.type === 'number' ? null : fieldDefaults[field.type]
   if (node.type === field.type) return node.value
   if (node.type === 'null' && field.type === 'String') return null
   if (node.type === 'Compact') return readCompact(field, node.value)
@@ -93,11 +114,19 @@ export class PofContext implements util.Serializer {
       this.register(binding)
     }
     this.types = Object.freeze(Array.from(this.byId.values()))
+    for (const binding of this.types) {
+      for (const field of binding.properties) {
+        if (typeof field.type === 'number' && !this.byId.has(field.type)) {
+          throw new TypeError('Unregistered nested POF type ID ' + field.type)
+        }
+      }
+    }
   }
 
-  private register ({ typeId, version, ctor, properties }: PofType): void {
+  private register ({ typeId, version, ctor, properties, create, evolvable }: PofType): void {
     if (!validIndex(typeId) || typeId < 1000 || !validIndex(version) || typeof ctor !== 'function' || !ctor.prototype ||
-        ctor === Object || !Array.isArray(properties)) {
+        ctor === Object || !Array.isArray(properties) || (create !== undefined && typeof create !== 'function') ||
+        (evolvable !== undefined && typeof evolvable !== 'boolean')) {
       throw new TypeError('Invalid POF registration')
     }
     if (this.byId.has(typeId) || this.byPrototype.has(ctor.prototype)) {
@@ -110,14 +139,15 @@ export class PofContext implements util.Serializer {
       const { index: id, name, type } = field
       if (!validIndex(id) || indexes.has(id) || typeof name !== 'string' || !name || names.has(name) ||
           ['__proto__', 'prototype', 'constructor'].includes(name) ||
-          !['String', 'Integer', 'Long', 'Boolean'].includes(type)) {
+          (typeof type !== 'number' && !['String', 'Integer', 'Long', 'Boolean'].includes(type))) {
         throw new TypeError('Invalid or duplicate POF property')
       }
       indexes.add(id)
       names.add(name)
       return Object.freeze({ index: id, name, type })
     }).sort((a, b) => a.index - b.index)
-    const binding = Object.freeze({ typeId, version, ctor, properties: Object.freeze(fields) })
+    const binding = Object.freeze({ typeId, version, ctor, properties: Object.freeze(fields),
+      ...(create && { create }), ...(evolvable !== undefined && { evolvable }) })
     this.byId.set(typeId, binding)
     this.byPrototype.set(ctor.prototype, binding)
   }
@@ -127,15 +157,40 @@ export class PofContext implements util.Serializer {
     if (value instanceof Uint8Array) {
       return this.codec.serialize({ type: Buffer.isBuffer(value) ? 'Binary' : 'byte[]', value })
     }
+    return this.codec.serialize(this.record(value, { ancestors: new Set(), remaining: defaultPofLimits.maxElements }))
+  }
+
+  private record (value: object, budget: GraphBudget, expected?: number): UserType {
     const binding = this.byPrototype.get(Object.getPrototypeOf(value))
     if (!binding) throw new TypeError('Unregistered POF type')
-    const { typeId, version, properties } = binding
-    const fields: [number, PofValue][] = []
-    for (const field of properties) {
-      const node = property(field, Reflect.get(value, field.name))
+    if (expected !== undefined && expected !== binding.typeId) throw new TypeError('Expected nested POF type ' + expected)
+    if (budget.ancestors.has(value)) throw new TypeError('Cyclic POF object graph')
+    if (budget.ancestors.size > defaultPofLimits.maxDepth) throw new RangeError('POF nesting limit exceeded')
+    const future = futureData.get(value)
+    budget.remaining -= binding.properties.length + (future?.fields.length ?? 0)
+    if (budget.remaining < 0) throw new RangeError('Excessive POF element count')
+    if (future && !compatible(future.binding, binding)) throw new TypeError('Incompatible POF future data binding')
+    budget.ancestors.add(value)
+    const fields: UserType['fields'] = []
+    for (const field of binding.properties) {
+      const item = Reflect.get(value, field.name)
+      const node = typeof field.type === 'number'
+        ? this.nested(item, field.type, budget)
+        : property(field, item, fields.length === 0)
       if (node) fields.push([field.index, node])
     }
-    return this.codec.serialize({ type: 'UserType', typeId, version, fields })
+    budget.ancestors.delete(value)
+    return {
+      type: 'UserType', typeId: binding.typeId, version: future?.version ?? binding.version,
+      fields: future ? fields.concat(future.fields) : fields
+    }
+  }
+
+  private nested (item: unknown, type: number, budget: GraphBudget): PofValue {
+    // Java writeObject registers a reference even for null at a later index.
+    if (item === null) return { type: 'null' }
+    if (typeof item !== 'object') throw new TypeError('Expected nested POF type ' + type)
+    return this.record(item, budget, type)
   }
 
   deserialize (bytes: Uint8Array): unknown {
@@ -148,24 +203,67 @@ export class PofContext implements util.Serializer {
       case 'Binary': return node.value
       case 'byte[]': return Uint8Array.from(node.value)
       case 'UserType': {
-        const binding = this.byId.get(node.typeId)
-        if (!binding) throw new TypeError('Unregistered POF type ID ' + node.typeId)
-        // Validate the entire record before running application constructors or setters.
-        if (node.version !== binding.version) throw new Error('Unsupported POF data version ' + node.version)
-        const fields = new Map(node.fields)
-        const values = binding.properties.map(field => {
-          const item = readProperty(field, fields.get(field.index))
-          fields.delete(field.index)
-          return item
-        })
-        if (fields.size) throw new Error('Unknown POF property')
-        const value = new binding.ctor()
-        binding.properties.forEach((field, i) => {
-          if (!Reflect.set(value, field.name, values[i])) throw new TypeError('Cannot set POF property ' + field.name)
-        })
-        return value
+        // Plan and validate the complete record before invoking any application code.
+        const plan = { hasFuture: false }
+        const create = this.prepare(node, plan)
+        if (plan.hasFuture && !this.codec.serialize(node).equals(bytes)) {
+          throw new Error('Cannot reproduce POF future data exactly')
+        }
+        return create()
       }
       default: throw new TypeError('Unsupported POF application type ' + node.type)
     }
   }
+
+  private prepare (node: UserType, plan: { hasFuture: boolean }): () => object {
+    const binding = this.byId.get(node.typeId)
+    if (!binding) throw new TypeError('Unregistered POF type ID ' + node.typeId)
+    if (!binding.evolvable && node.version !== binding.version) {
+      throw new Error('Unsupported POF data version ' + node.version)
+    }
+    const fields = new Map(node.fields)
+    const values = binding.properties.map(field => {
+      const item = fields.get(field.index)
+      fields.delete(field.index)
+      return this.prepareField(field, item, plan)
+    })
+    const newer = node.version > binding.version
+    const last = binding.properties.at(-1)?.index ?? -1
+    for (const index of fields.keys()) {
+      if (!newer || index <= last) throw new Error('Unknown POF property ' + index)
+    }
+    if (newer) plan.hasFuture = true
+    return () => {
+      const entries = binding.properties.map((field, i) => [field.name, values[i]()] as const)
+      const result = construct(binding, entries)
+      if (futureData.has(result)) throw new Error('POF factory reused an object with future data')
+      if (newer) futureData.set(result, { binding, version: node.version, fields: Array.from(fields) })
+      return result
+    }
+  }
+
+  private prepareField (field: PofProperty, item: PofValue | undefined, plan: { hasFuture: boolean }): () => unknown {
+    if (typeof field.type !== 'number') {
+      const decoded = readProperty(field, item)
+      return () => decoded
+    }
+    if (!item || item.type === 'null') return () => null
+    if (item.type !== 'UserType' || item.typeId !== field.type) throw new TypeError('Expected nested POF type ' + field.type)
+    return this.prepare(item, plan)
+  }
+}
+
+function construct (binding: PofType, entries: ReadonlyArray<readonly [string, unknown]>): object {
+  if (binding.create) {
+    const value = binding.create(Object.freeze(Object.fromEntries(entries)))
+    if (!value || Object.getPrototypeOf(value) !== binding.ctor.prototype) {
+      throw new TypeError('POF factory returned an unexpected type')
+    }
+    return value
+  }
+  const value = new binding.ctor()
+  for (const [name, field] of entries) {
+    if (!Reflect.set(value, name, field)) throw new TypeError('Cannot set POF property ' + name)
+  }
+  return value
 }
