@@ -1,0 +1,159 @@
+/*
+ * Copyright (c) 2026, Oracle and/or its affiliates.
+ *
+ * Licensed under the Universal Permissive License v 1.0 as shown at
+ * https://oss.oracle.com/licenses/upl.
+ */
+
+import { addAbortListener, EventEmitter } from 'node:events'
+import { setTimeout as delay } from 'node:timers/promises'
+import { event } from './events'
+import type { filter } from './filters'
+import type { NamedCacheClient } from './named-cache-client'
+import type { util } from './util'
+import { limit, ViewCapacityError, ViewGeneration, ViewOptions, ViewOverloadError } from './view-generation'
+import { ViewPredicate } from './view-predicate'
+
+export interface LiveViewOptions extends ViewOptions {
+  /** Periodic full synchronization for changes that emitted no event. Off by default. */
+  verifyIntervalMillis?: number
+}
+
+const { DESTROYED, RELEASED } = event.MapLifecycleEvent
+const verification = new Error('Periodic view verification')
+
+/**
+ * @internal One worker per view, with at most one generation and one read
+ * in flight. The backing cache owns the shared event stream and its reconnect.
+ */
+export class LiveView<K, V> {
+  private readonly predicate: ViewPredicate
+  private readonly options: ViewOptions
+  private readonly timeout: number
+  private readonly interval?: number
+  private readonly controller = new AbortController()
+  private readonly signal = this.controller.signal
+  private readonly abort?: Disposable
+  private readonly worker: Promise<void>
+  private published?: ViewGeneration<K, V>
+  private waiting?: PromiseWithResolvers<void>
+  private deadline?: NodeJS.Timeout
+  private expiresAt = 0
+  private verify?: NodeJS.Timeout
+  private failures = 0
+  private publishedAt = 0
+
+  constructor (private readonly cache: NamedCacheClient<K, V>, private readonly serializer: util.Serializer,
+               private readonly lifecycle: EventEmitter, predicate: filter.Filter, options: LiveViewOptions = {}) {
+    const { signal, verifyIntervalMillis, ...limits } = options
+    signal?.throwIfAborted()
+    this.timeout = limit(limits.timeoutMillis ?? 30000)
+    this.interval = verifyIntervalMillis === undefined ? undefined : limit(verifyIntervalMillis)
+    this.predicate = new ViewPredicate(predicate, serializer)
+    this.options = { ...limits, signal: this.signal }
+    this.lifecycle.prependListener(DESTROYED, this.destroy)
+    this.lifecycle.prependListener(RELEASED, this.release)
+    if (signal) this.abort = addAbortListener(signal, () => this.stop(signal.reason))
+    this.armDeadline()
+    this.worker = this.run().catch(error => this.stop(error))
+  }
+
+  get ready (): boolean {
+    return !!this.published
+  }
+
+  whenReady (): Promise<void> {
+    if (this.signal.aborted) return Promise.reject(this.signal.reason)
+    if (this.ready) return Promise.resolve()
+    this.waiting ??= Promise.withResolvers<void>()
+    return this.waiting.promise
+  }
+
+  entries (): IterableIterator<[K, V]> {
+    this.signal.throwIfAborted()
+    if (!this.published) throw new Error('View is not synchronized')
+    return this.published.entries()
+  }
+
+  private async run (): Promise<void> {
+    while (!this.signal.aborted) {
+      const generation = new ViewGeneration(this.cache, this.serializer, this.lifecycle, this.predicate, this.options)
+      const reset = addAbortListener(generation.signal, () => this.withdraw(generation))
+      try {
+        await generation.start(() => this.publish(generation))
+        await generation.maintain()
+      } catch (error) {
+        if (error instanceof ViewCapacityError) this.stop(error)
+      } finally {
+        reset[Symbol.dispose]()
+        await generation.close()
+      }
+      this.signal.throwIfAborted()
+      await this.backoff(generation.signal.reason)
+    }
+  }
+
+  private publish (generation: ViewGeneration<K, V>): void {
+    this.signal.throwIfAborted()
+    if (performance.now() >= this.expiresAt) {
+      this.stop(new Error('View synchronization timed out'))
+      throw this.signal.reason
+    }
+    clearTimeout(this.deadline)
+    this.deadline = undefined
+    this.publishedAt = performance.now()
+    this.published = generation
+    this.waiting?.resolve()
+    this.waiting = undefined
+    if (this.interval) {
+      this.verify = setTimeout(() => generation.retire(verification), this.interval)
+      this.verify.unref()
+    }
+  }
+
+  private withdraw (generation: ViewGeneration<K, V>): void {
+    if (this.published !== generation) return
+    this.published = undefined
+    clearTimeout(this.verify)
+    if (generation.caughtUpSince(this.publishedAt)) this.failures = 0
+    if (!this.signal.aborted) this.armDeadline()
+  }
+
+  private armDeadline (): void {
+    // This timer spans unsubscribe, backoff, both ACKs and every reload
+    // attempt. Repeated gaps while loading cannot extend the waiting period.
+    this.expiresAt = performance.now() + this.timeout
+    this.deadline = setTimeout(() => this.stop(new Error('View synchronization timed out')), this.timeout)
+  }
+
+  private async backoff (cause: unknown): Promise<void> {
+    if (cause === verification) return
+    if (this.failures >= 5) {
+      if (cause instanceof ViewOverloadError) throw cause
+      throw new Error('View recovery attempts exhausted', { cause })
+    }
+    const millis = Math.min(100 * 2 ** this.failures, 1000)
+    this.failures++
+    await delay(millis, undefined, { signal: this.signal })
+  }
+
+  private readonly destroy = (): void => this.stop(new Error('Backing cache destroyed'))
+  private readonly release = (): void => this.stop(new Error('Backing cache released'))
+
+  private stop (reason: unknown): void {
+    if (this.signal.aborted) return
+    this.controller.abort(reason)
+    clearTimeout(this.deadline)
+    clearTimeout(this.verify)
+    this.abort?.[Symbol.dispose]()
+    this.lifecycle.off(DESTROYED, this.destroy)
+    this.lifecycle.off(RELEASED, this.release)
+    this.waiting?.reject(this.signal.reason)
+    this.waiting = undefined
+  }
+
+  async close (): Promise<void> {
+    this.stop(new Error('View closed'))
+    await this.worker
+  }
+}

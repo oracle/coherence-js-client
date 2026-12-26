@@ -87,12 +87,23 @@ subscription. They also interrupt the stream, deliberately miss writes, refresh
 from a filtered snapshot after each of three reconnects, then recreate the cache.
 The [listener lifecycle tests](../listener-lifecycle-tests.js) check exact UID and filter ID handling.
 
-The [view bootstrap checks](view-live-tests.js) run with JSON and POF sessions on both services.
+The [view checks](view-live-tests.js) run with JSON and POF sessions on both services.
 They hold each subscription acknowledgement until a second writer delivers an event, then
 change entries during the initial query and a repair. They compare the complete result with
 a fresh filtered query. The same suite exercises the eight S3 transitions with same-key
-markers, expiry and present null, false and zero. This covers initial synchronization.
-Ongoing maintenance and the public read-only API are tracked in #209 and #210.
+markers, expiry and present null, false and zero.
+
+The [recovery scenarios](../view/recovery.js) compare the live image to fresh server
+queries after writes settle. They interrupt the reader's real event stream three times,
+hold reconnect until writes complete, and require a new snapshot before reads resume.
+They also check truncate, sharing equivalent subscriptions with ordinary listeners,
+remote destroy, recreation and session close. Session close runs independently of
+concurrent remote destroy because that overlap can stall older v0 servers
+([Java #230](https://github.com/oracle/coherence/issues/230)).
+
+The [offline cases](../view-recovery-tests.js) cover interruption of a later query
+chunk, generation retirement during reload, bounded retries, overload, capacity,
+periodic synchronization and cleanup. The view remains internal until #210.
 
 Matching event bytes alone cannot establish binary pass-through. See the
 [split-member observations](https://github.com/oracle/coherence/issues/217#issuecomment-8102823642)

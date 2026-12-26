@@ -6,46 +6,13 @@
  */
 
 const assert = require('node:assert/strict')
-const { EventEmitter, getEventListeners, once } = require('node:events')
+const { getEventListeners, once } = require('node:events')
 const { describe, it } = require('mocha')
-const { event, filter, Filters, Extractors, util } = require('../lib')
-const { KeySpace } = require('../lib/key-identity')
-const { NamedCacheClient } = require('../lib/named-cache-client')
-const { MapEventResponse } = require('../lib/grpc/messages_pb')
+const { event, filter, Filters, Extractors } = require('../lib')
+const { fixture, json } = require('./view/fixture')
 const { PofContext } = require('../lib/pof-context')
 
 const always = Filters.always()
-const json = new util.JSONSerializer()
-
-function fixture (serializer = json) {
-  const selectors = []
-  const queries = []
-  const cache = Object.assign(Object.create(NamedCacheClient.prototype), {
-    internalEmitter: new EventEmitter(),
-    keySpace: new KeySpace(serializer),
-    serializer,
-    async addMapListener (listener, selector) {
-      selectors.push(selector)
-      this.listener = listener
-    },
-    async detachView (listener) {
-      assert.equal(listener, this.listener)
-      this.listener = undefined
-    },
-    async * streamEntries (query, signal) {
-      queries.push(query)
-      yield * this.read(queries.length, signal)
-    },
-    read: () => []
-  })
-  const row = (key, value) => ({ identity: cache.keySpace.fromKey(key), valueBytes: serializer.serialize(value) })
-  const notify = bytes => {
-    const change = new MapEventResponse().setId(2).setKey(bytes).setNewvalue(Buffer.of(21, 123))
-    cache.listener.emit('update', new event.MapEvent(cache, change, serializer))
-  }
-  const dirty = key => notify(serializer.serialize(key))
-  return { cache, selectors, queries, row, dirty, notify }
-}
 
 describe('Filtered view generation', () => {
   it('rejects invalid limits and unsupported or nested query controls before subscribing', async () => {

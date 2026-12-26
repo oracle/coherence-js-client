@@ -144,6 +144,73 @@ describe('Acknowledged v0 listener lifecycle', () => {
     assert.equal(manager.routes.size, 0)
   })
 
+  it('waits for both new ACKs after disconnect and retries a rejected replacement without publishing', async () => {
+    const stream = await setup()
+    stream.ack()
+    stream.onWrite = request => stream.ack(request)
+    let scans = 0
+    cache.streamEntries = () => {
+      scans++
+      return []
+    }
+    const view = cache.createView(Filters.always())
+    await view.whenReady()
+    session.emit(DISCONNECTED)
+    assert.throws(() => view.entries(), /not synchronized/)
+    session.emit(RECONNECTED)
+    session.emit(RECONNECTED)
+    await tick()
+    assert.equal(streams.length, 2)
+    const next = streams[1]
+    const rejected = Promise.withResolvers()
+    let deny = true
+    next.onWrite = request => {
+      if (deny && request.getSubscribe() && !request.getLite()) {
+        deny = false
+        next.deny(request)
+        rejected.resolve()
+      } else next.ack(request)
+    }
+    next.ack()
+    await rejected.promise
+    assert.equal(scans, 1)
+    assert.equal(view.ready, false)
+    await view.whenReady()
+    assert.equal(scans, 2)
+    assert.equal(manager.groups.size, 2)
+    assert.equal(manager.routes.size, 2)
+    await view.close()
+    assert.equal(manager.groups.size, 0)
+    assert.equal(manager.routes.size, 0)
+  })
+
+  it('closes a queued view without cancelling an unrelated listener awaiting its ACK', async () => {
+    const stream = await setup()
+    stream.ack()
+    const added = cache.addMapListener(listener(), 'k')
+    await tick()
+    const view = cache.createView(Filters.always(), { timeoutMillis: 50 })
+    await view.close()
+    assert.equal(stream.cancelled, 0)
+    stream.ack()
+    await added
+    assert.equal(manager.groups.size, 1)
+  })
+
+  it('cleans up a missing unsubscribe ACK before close completes', async () => {
+    const stream = await setup()
+    stream.ack()
+    stream.onWrite = request => stream.ack(request)
+    cache.streamEntries = () => []
+    const view = cache.createView(Filters.always(), { timeoutMillis: 50 })
+    await view.whenReady()
+    stream.onWrite = undefined
+    await view.close()
+    assert.equal(stream.cancelled, 1)
+    assert.equal(manager.groups.size, 0)
+    assert.equal(manager.routes.size, 0)
+  })
+
   it('matches ACK type and UID, routes pre-ACK events and retires the original filter ID', async () => {
     const stream = await setup()
     const user = listener()
