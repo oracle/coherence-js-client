@@ -10,7 +10,7 @@ const assert = require('node:assert/strict')
 const { randomUUID } = require('node:crypto')
 const { once } = require('node:events')
 const { describe, it, beforeEach, afterEach } = require('mocha')
-const { Session, event } = require('../../lib')
+const { Session, event, Filters } = require('../../lib')
 const { Account, accountType } = require('./account')
 
 for (const storage of ['pof', 'java']) {
@@ -101,9 +101,35 @@ for (const storage of ['pof', 'java']) {
 
     it('rejects unsupported listener registrations before recording any subscription', async () => {
       const listener = new event.MapListener()
-      for (const key of [undefined, {}, new Date(), new Account('Ada', 42, 'EUR')]) {
+      const unsupported = Filters.regex('owner', '.*')
+      for (const key of [unsupported, Filters.event(unsupported), {}, new Date(), new Account('Ada', 42, 'EUR')]) {
         await assert.rejects(cache.addMapListener(listener, key), /POF/)
-        await assert.rejects(cache.addMapListener(listener, key), /POF/)
+        assert.equal(cache.mapEventsHandler.groups.size, 0)
+        assert.equal(cache.mapEventsHandler.routes.size, 0)
+      }
+    })
+
+    it('delivers full portable updates for a bare predicate with a Long operand', async () => {
+      const listener = new event.MapListener()
+      const predicate = () => Filters.greater('balance', 41n)
+      const key = 9007199254740993n
+      const before = new Account('Ada', 42n, 'EUR')
+      const after = new Account('Ada', 43n, 'EUR')
+      const writer = new Session({ format: 'pof', pofTypes: [accountType] })
+      try {
+        const source = writer.getCache(name)
+        await source.set(key, before)
+        await cache.addMapListener(listener, predicate())
+        const update = once(listener, event.MapEventType.UPDATE, { signal: AbortSignal.timeout(5000) })
+        await source.set(key, after)
+        const [change] = await update
+        assert.equal(change.key, key)
+        assert.deepEqual(change.oldValue, before)
+        assert.deepEqual(change.newValue, after)
+        await cache.removeMapListener(listener, predicate())
+        assert.equal(cache.mapEventsHandler.routes.size, 0)
+      } finally {
+        await writer.close()
       }
     })
 

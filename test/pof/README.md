@@ -19,8 +19,9 @@ the original 49 frames for independent Java decoding.
 
 ## Supported controls
 
-The gRPC v0 checks below exercise the following Java POF types on CE 26.10 and
-27.01-SNAPSHOT build 64 with both POF and Java storage. Each type uses version 0.
+The gRPC v0 checks below exercise each listed control on CE 14.1.2-0-10,
+15.1.1-0-6, 26.1.0-0-0, 26.10 and 27.01-SNAPSHOT build 64 with both POF and
+Java storage. Each type uses version 0.
 The IDs come from [coherence-pof-config.xml](https://github.com/oracle/coherence/blob/a2163b9e3d960a980196788d77a8d71c0c643625/prj/coherence-core/src/main/resources/coherence-pof-config.xml).
 The indexed fields follow the corresponding Java class's `writeExternal(PofWriter)`.
 
@@ -33,12 +34,14 @@ The indexed fields follow the corresponding Java class's `writeExternal(PofWrite
 | InKeySetFilter 72 | Predicate at 0 and key collection at 1. Tested with string and portable keys. |
 | ExtractorProcessor 95, Count 28 | Extractor at 0 for `invoke` and `invokeAll`. Count has no fields and supports cache, key and filter scopes. |
 | SafeComparator 43 | Null delegate at 0, null-first flag at 1 when true. Natural ordering for indexes, entries and values. |
-| MapEventFilter 79 | Mask at 0 and predicate at 1. Test-only v0 stream with 0x14 lite and 0x29 full. |
+| MapEventFilter 79 | Mask at 0 and predicate at 1. Public subscriptions with 0x14 lite and 0x29 full, reconnects and cache recreation. |
 
 Unsupported builders, including parameterized extractors, custom comparators and
 other processors and aggregators, fail locally. POF controls cannot be used as
-application values. Public POF filter subscriptions await [listener lifecycle work](https://github.com/oracle/coherence-js-client/issues/204).
-Near-cache and continuous view subscriptions remain outside this coverage.
+application values. The shared-subscription test combines all-entry lite invalidation,
+two identical pairs of view filters and a full public listener on the same cache.
+It checks the near-cache and view subscription patterns. Their local storage and
+consistency policies are tracked separately in #199 and #200.
 
 ## Live portable peer check
 
@@ -69,15 +72,22 @@ The [JS binding](account.js) uses String, Long and String at indexes 0, 1 and 2.
 ```sh
 export COHERENCE_SERVER_ADDRESS="$HOST:$PORT"
 export S1_MANIFEST
-node_modules/.bin/mocha test/pof/live-tests.js test/pof/control-live-tests.js test/pof/event-control-live-tests.js --exit
+node_modules/.bin/mocha test/pof/live-tests.js test/pof/control-live-tests.js test/pof/event-control-live-tests.js test/map-listener-pof-tests.js --exit
 ```
 
 The live suite allocates random cache names. It exercises both storage services, including
 independent sessions, numerically distinct keys, decoding failures, lifecycle and a key listener.
 The event control checks read the eight [S3 transitions](https://github.com/oracle/coherence/issues/218)
-from the pinned manifest and use a second JS session for writes. They check matching
-v0 subscription UIDs, filter IDs, keys, full old/new values and a standalone lite-only
-subscription. Recovery after missed events is a separate listener lifecycle test.
+from the pinned manifest and use a second JS session for writes. They check routing
+to each public listener, keys, full old/new values and a standalone lite-only
+subscription. They also interrupt the stream, deliberately miss writes, refresh
+from a filtered snapshot after each of three reconnects, then recreate the cache.
+The [listener lifecycle tests](../listener-lifecycle-tests.js) check exact UID and filter ID handling.
+
+Matching event bytes alone cannot establish binary pass-through. See the
+[split-member observations](https://github.com/oracle/coherence/issues/217#issuecomment-8102823642)
+and [Java #227](https://github.com/oracle/coherence/issues/227). The client decodes both an empty
+event field and an explicit POF null (`1564`) as `null`.
 
 ## Shared conversion driver
 

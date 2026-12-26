@@ -351,9 +351,6 @@ export namespace event {
     }
 
     private eventFilter (predicate: Filter | null): filter.MapEventFilter<K, V> {
-      if (this.serializer.format === 'pof') {
-        throw new TypeError('POF filter listeners are unsupported. Supply a key')
-      }
       return predicate instanceof filter.MapEventFilter
         ? predicate
         : new filter.MapEventFilter(filter.MapEventFilter.ALL, predicate ?? filter.AlwaysFilter.INSTANCE)
