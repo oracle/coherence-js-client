@@ -46,6 +46,8 @@ import RequestFactory = util.RequestFactory
 import Serializer = util.Serializer
 import ValueSet = util.ValueSet
 
+type ListenerSelector<K> = K | Filter | null
+
 /**
  * A Map-based data-structure that manages entries across one or more processes.
  * Entries are typically managed in memory, and are often comprised of data
@@ -445,7 +447,7 @@ export interface NamedMap<K, V> {
    *                     old or new values in order to allow optimizations
    * @param signal       cancel a pending listener change
    */
-  addMapListener (listener: event.MapListener<K, V>, keyOrFilter?: K | Filter | null, isLite?: boolean, signal?: AbortSignal): Promise<void>
+  addMapListener (listener: event.MapListener<K, V>, keyOrFilter?: ListenerSelector<K>, isLite?: boolean, signal?: AbortSignal): Promise<void>
 
   /**
    * Remove a standard map listener that previously signed up for all
@@ -455,7 +457,7 @@ export interface NamedMap<K, V> {
    * @param keyOrFilter  the key or filter passed to a previous addMapListener invocation
    * @param signal       cancel a pending removal
    */
-  removeMapListener (listener: event.MapListener<K, V>, keyOrFilter?: K | Filter | null, signal?: AbortSignal): Promise<void>;
+  removeMapListener (listener: event.MapListener<K, V>, keyOrFilter?: ListenerSelector<K>, signal?: AbortSignal): Promise<void>;
 
   /**
    * Add an index to this map.
@@ -983,7 +985,7 @@ export class NamedCacheClient<K = any, V = any>
   /**
    * @inheritDoc
    */
-  addMapListener (listener: event.MapListener<K, V>, keyOrFilterOrLite?: Filter | K | boolean | null, isLite: boolean = false, signal?: AbortSignal): Promise<void> {
+  addMapListener (listener: event.MapListener<K, V>, keyOrFilterOrLite?: ListenerSelector<K> | boolean, isLite: boolean = false, signal?: AbortSignal): Promise<void> {
     if (arguments.length === 2 && typeof keyOrFilterOrLite === 'boolean') {
       return this.mapEventsHandler.registerFilterListener(listener, null, keyOrFilterOrLite)
     }
@@ -999,7 +1001,7 @@ export class NamedCacheClient<K = any, V = any>
   /**
    * @inheritDoc
    */
-  removeMapListener (listener: event.MapListener<K, V>, keyOrFilter?: Filter | K | null, signal?: AbortSignal): Promise<void> {
+  removeMapListener (listener: event.MapListener<K, V>, keyOrFilter?: ListenerSelector<K>, signal?: AbortSignal): Promise<void> {
     if (keyOrFilter != null) {
       return (keyOrFilter instanceof Filter)
         ? this.mapEventsHandler.removeFilterListener(listener, keyOrFilter, signal)

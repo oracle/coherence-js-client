@@ -27,30 +27,37 @@ type Pending = {
  * @internal
  */
 export class ListenerStream {
-  readonly ready: Promise<Duplex>
-  private tail: Promise<unknown>
+  private initialized!: Promise<Duplex>
+  private tail!: Promise<unknown>
   private stream?: Duplex
   private pending?: Pending
   private waiting?: (error?: Error) => void
   private failure?: Error
   private detach?: () => void
 
-  constructor (client: NamedCacheServiceClient, readyTimeout: number, private readonly timeout: number,
+  private constructor (private readonly timeout: number, private readonly lost: (error: Error) => void) {}
+
+  get ready (): Promise<Duplex> { return this.initialized }
+
+  static open (client: NamedCacheServiceClient, readyTimeout: number, timeout: number,
                init: MapListenerRequest, receive: (response: MapListenerResponse) => void,
-               restore: (stream: ListenerStream) => Promise<void>, private readonly lost: (error: Error) => void) {
-    this.ready = this.connect(client, readyTimeout).then(async () => {
-      this.check()
-      const stream = this.stream = client.events()
-      this.attach(stream, receive)
-      await this.send(init)
-      this.check()
-      await restore(this)
-      this.check()
+               restore: (stream: ListenerStream) => Promise<void>, lost: (error: Error) => void): ListenerStream {
+    const generation = new ListenerStream(timeout, lost)
+    generation.initialized = generation.connect(client, readyTimeout).then(async () => {
+      generation.check()
+      const stream = client.events()
+      generation.stream = stream
+      generation.attach(stream, receive)
+      await generation.send(init)
+      generation.check()
+      await restore(generation)
+      generation.check()
       return stream
     })
-    this.tail = this.ready
+    generation.tail = generation.ready
     // The eager cache lifecycle subscription may have no application waiter.
-    this.ready.catch(error => this.fail(error))
+    generation.ready.catch(error => generation.fail(error))
+    return generation
   }
 
   private attach (stream: Duplex, receive: (response: MapListenerResponse) => void): void {

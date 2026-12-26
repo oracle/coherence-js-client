@@ -353,7 +353,7 @@ describe('Acknowledged v0 listener lifecycle', () => {
       process.emitWarning = emit
     }
     assert.equal(updates, 1)
-    assert.deepEqual(warnings.sort(), ['async user', 'async user', 'user', 'user'])
+    assert.deepEqual(warnings.toSorted((a, b) => a.localeCompare(b)), ['async user', 'async user', 'user', 'user'])
   })
 
   it('waits for INIT before truncate and releases waiters on a transport gap', async () => {

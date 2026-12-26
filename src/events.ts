@@ -272,7 +272,7 @@ export namespace event {
       clearTimeout(this.retry)
       const { readyTimeoutInMillis, requestTimeoutInMillis } = this.session.options
       this.generation++
-      this.current = new ListenerStream(this.client, readyTimeoutInMillis, requestTimeoutInMillis,
+      this.current = ListenerStream.open(this.client, readyTimeoutInMillis, requestTimeoutInMillis,
         this.reqFactory.mapEventSubscribe(), response => this.handleResponse(response),
         stream => this.restore(stream), error => this.lost(error))
       return this.current
@@ -440,7 +440,7 @@ export namespace event {
       stream.check()
     }
 
-    async closeEventStream (): Promise<void> {
+    closeEventStream (): void {
       if (this.closed) return
       this.closed = true
       clearTimeout(this.retry)
