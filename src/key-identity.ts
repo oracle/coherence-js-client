@@ -22,18 +22,20 @@ export class KeySpace {
   constructor (private readonly serializer: util.Serializer) {}
 
   fromKey (key: unknown): KeyIdentity {
-    return this.identity(this.encode(key))
+    return this.wireIdentity(this.encode(key))
   }
 
   /** Reject keys whose original bytes cannot be reproduced from a response or event. */
   fromBytes (bytes: Uint8Array, key: unknown = this.serializer.deserialize(bytes)): KeyIdentity {
     const encoded = this.encode(key)
     if (!encoded.equals(bytes)) throw new TypeError('Key does not round-trip to the original wire bytes')
-    return this.identity(encoded)
+    return this.wireIdentity(encoded)
   }
 
-  private identity (bytes: Buffer): KeyIdentity {
-    return (this.prefix + bytes.toString('base64')) as KeyIdentity
+  /** Lookup only. Populate the index with validated fromKey/fromBytes identities. */
+  wireIdentity (bytes: Uint8Array): KeyIdentity {
+    const view = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    return (this.prefix + view.toString('base64')) as KeyIdentity
   }
 
   private encode (key: unknown): Buffer {

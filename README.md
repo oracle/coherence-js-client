@@ -71,20 +71,31 @@ An explicit format on `getCache(name, 'json')` or `getMap(name, 'pof')` override
 default. The proxy must support that serializer. Matching the storage format can avoid server-side
 conversion for some operations. Serialization errors fail the operation without retrying as JSON.
 
-The initial POF path supports single and bulk reads and writes, previous values and listeners
-for non-empty string keys. Use JavaScript `number` for signed 32-bit integers, `bigint` for signed 64-bit integers,
-and fractional numbers for doubles. Strings, booleans, `Buffer` (Binary) and `Uint8Array` (byte array)
-are also supported. Filters, processors, aggregators and general object graphs still require JSON.
-The initial POF bindings reject dates and decimals to avoid losing precision. For bulk lookup, use
-primitive keys. The returned map compares object keys by JavaScript identity.
+POF supports single and bulk reads and writes, previous values and key listeners.
+Use JavaScript `number` for signed 32-bit integers, `bigint` for signed 64-bit integers,
+and fractional numbers for doubles. Strings, booleans, `Buffer` (Binary) and `Uint8Array`
+(byte array) are also supported. Filters, processors and aggregators still require JSON.
+The POF bindings reject dates and decimals to avoid losing precision.
+
+Use stable, immutable keys. POF bulk results and listeners match the entire serialized key,
+so independently constructed keys with identical bytes match. Numeric widths and property
+indexes matter. Changing a key's schema or data version can change its bytes and partition.
 
 A `Session` is constructed using an `Options` instance, or a generic object with the same keys and values.
 
 The currently supported properties are:
 * `format` - the session default, either `'json'` or `'pof'`.
-* `pofTypes` - an array of session-local portable type bindings. Each binding supplies `typeId`, `version`,
-  a no-argument `ctor` and indexed `properties` matching the Java schema. See the [Account example](test/pof/account.js).
-  The session takes an immutable copy. Unknown properties and mismatched versions fail on read.
+* `pofTypes` - session-local portable type bindings. Each binding supplies a stable application
+  `typeId` (1000 or above), `version`, `ctor` and indexed `properties` matching the Java schema.
+  A property type is `'String'`, `'Integer'`, `'Long'`, `'Boolean'` or the numeric ID of another
+  registered type. Cycles are unsupported. Use a no-argument constructor for writable fields or
+  a `create(fields)` factory returning a fresh instance for an immutable class.
+  See the [Account example](test/pof/account.js) and [immutable key and version bindings](test/pof/portable.js).
+  The session freezes a copy of its bindings. By default unknown properties and version mismatches
+  fail on read. For append-only value schemas, set `evolvable: true`. Missing numeric fields default
+  to zero, booleans to false and strings and nested objects to null. To preserve newer fields and
+  the incoming data version, edit and write back the **same decoded instance**. Copying its visible
+  properties into a new object loses the private remainder. Unsupported wire types fail on read.
 * `address` - the address of the Coherence gRPC proxy.  This defaults to `localhost:1408`.
 * `requestTimeoutInMillis` - the gRPC request timeout in milliseconds.  This defaults to `60000`.
 * `callOptions` - per-request gRPC call options.
