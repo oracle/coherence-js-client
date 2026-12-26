@@ -8,7 +8,7 @@
 // Run after npm run compile. The Java pack is an external, pinned input.
 // node test/pof/verify.js < /path/to/manifest.json > /tmp/js-pof.json
 const assert = require('node:assert/strict')
-const { util, Aggregators, Extractors, Filters, Processors, SafeComparator } = require('../../lib')
+const { PofFrame, util, Aggregators, Extractors, Filters, Processors, SafeComparator } = require('../../lib')
 const readManifest = require('./manifest')
 const { readFileSync } = require('node:fs')
 const { PofContext } = require('../../lib/pof-context')
@@ -84,6 +84,8 @@ function comparable (node) {
 
 const generated = {}
 for (const { rawHex, framedHex, canonical, ...v } of manifest.vectors) {
+  const original = Buffer.from(framedHex, 'hex')
+  assert.deepEqual(new PofFrame(original).toBuffer(), original, v.id)
   const expected = input(v)
   const raw = codec.serializeRaw(expected)
   const framed = codec.serialize(expected)
@@ -105,6 +107,7 @@ assert.equal(Object.keys(generated).length, 49)
 assert.equal(manifest.invalid.length, 5)
 for (const v of manifest.invalid) {
   const input = Buffer.from(v.framedHex, 'hex')
+  assert.throws(() => new PofFrame(input), Error, v.id)
   assert.throws(() => codec.deserialize(input, v.type), new RegExp(v.error, 'i'), v.id)
 }
 assert.deepEqual(manifest.presence.map(p => p.present ? generated[p.vector] : p.framedHex),

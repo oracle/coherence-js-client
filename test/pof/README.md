@@ -89,6 +89,43 @@ Matching event bytes alone cannot establish binary pass-through. See the
 and [Java #227](https://github.com/oracle/coherence/issues/227). The client decodes both an empty
 event field and an explicit POF null (`1564`) as `null`.
 
+## Measuring binary pass-through
+
+Use the [S1 and S2 fixture checkout](https://github.com/oracle/coherence/tree/a2163b9e3d960a980196788d77a8d71c0c643625/prj/test/functional/grpc-client-tck).
+With JDK 21, Maven, Python 3.10+ and Node on PATH, set `TCK` to the absolute path of that
+`grpc-client-tck` directory. From the compiled client root run
+
+```sh
+work=$(mktemp -d)
+mvn -nsu -f "$TCK/fixtures/live/classpath.xml" -Dce.version=26.10 \
+  dependency:build-classpath -Dmdep.outputFile="$work/cp.txt"
+python3 test/pof/interop.py "$TCK/fixtures" "$work/cp.txt" > "$work/results.jsonl"
+```
+
+The [runner](interop.py) adds only the S1 CompositeKey to a temporary S2 mapping. It runs one
+storage member and one storage-disabled proxy on loopback, using the default scope.
+The [Java peer](KeyPeer.java) compares the natural partition and undecorated key for
+Integer 1, Long 1, Boolean true and CompositeKey. Java seeds all four keys, JS reads and
+updates them, and Java checks and removes each mapping. Negative cases cover a missing
+registration (10003) and the wrong type for Account.balance. POF storage can retain these
+opaque frames. Typed decoding fails. Converting to Java storage rejects the overwrite
+and preserves the previous Account. These checks run outside the counter measurements.
+
+The shared [S2 harness](https://github.com/oracle/coherence/issues/217) resets both JVMs
+before each operation and samples them after the v0 response or stream completes.
+It inspects the undecorated value in storage, independently of the client's captured
+request and response fields. Each run emits 25 JSON lines for typed and encoded POF
+against both services and JSON against POF. The JSON control uses the fixture's
+`account` alias. The encoded driver has no registered Account class.
+
+On CE 14.1.2-0-10, 15.1.1-0-6, 26.1.0-0-0, 26.10 and 27.01-SNAPSHOT build 64,
+typed and encoded POF on POF storage preserved the logical Account bytes with zero
+application codec calls on both members. This covers insert input, overwrite input
+and previous output, get output, two-entry putAll input and getAll output. The first
+put returned an empty previous field for both services. JSON to POF and POF to Java
+triggered the expected proxy conversions in both directions. These measurements
+exclude key routing, triggers, indexes, processor envelopes, queries and events.
+
 ## Shared conversion driver
 
 For each service, use **one new cache** for the whole sequence. Run the five commands

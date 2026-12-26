@@ -10,7 +10,7 @@
 // node test/pof/live.js HOST PORT CACHE put|overwrite|get|putall|getall
 const assert = require('node:assert/strict')
 const { InterceptingCall } = require('@grpc/grpc-js')
-const { Session } = require('../../lib')
+const { Session, PofFrame } = require('../../lib')
 const { Account, accountType } = require('./account')
 
 function frames (message) {
@@ -24,10 +24,36 @@ function frames (message) {
   return result
 }
 
-async function run (host, port, cacheName, operation) {
+// Account frames from Java S2. The encoded client has no Account binding.
+const framesByBalance = {
+  42: '15929c0102004e0341646101422a024e0345555240',
+  43: '15929c0102004e0341646101422b024e0345555240'
+}
+
+function account (mode, balance) {
+  if (mode === 'json') {
+    return { '@class': 'account', owner: 'Ada', balance, currency: 'EUR' }
+  }
+  if (mode === 'encoded') return new PofFrame(Buffer.from(framesByBalance[balance], 'hex'))
+  return new Account('Ada', BigInt(balance), 'EUR')
+}
+
+function check (mode, value, balance) {
+  if (mode === 'encoded') {
+    assert.equal(value.toBuffer().toString('hex'), framesByBalance[balance])
+  } else if (mode === 'json') {
+    assert.deepEqual([value.owner, value.balance, value.currency], ['Ada', balance, 'EUR'])
+  } else {
+    assert.deepEqual(value, account(mode, balance))
+  }
+}
+
+async function run (host, port, cacheName, operation, mode = 'typed') {
+  assert.ok(['typed', 'encoded', 'json'].includes(mode))
+  const format = mode === 'json' ? 'json' : 'pof'
   assert.ok(host && /^\d+$/.test(port) && /^(pof|java)-.+/.test(cacheName),
     'Expected HOST PORT pof-...|java-... OP')
-  const report = { cache: cacheName, operation, protocol: 'v0', responses: [] }
+  const report = { mode, cache: cacheName, operation, protocol: 'v0', responses: [] }
   const capture = (options, nextCall) => new InterceptingCall(nextCall(options), {
     start (metadata, listener, next) {
       next(metadata, {
@@ -45,22 +71,23 @@ async function run (host, port, cacheName, operation) {
     }
   })
   const session = new Session({
-    address: host + ':' + port, tls: { enabled: false }, format: 'pof', pofTypes: [accountType],
+    address: host + ':' + port, tls: { enabled: false }, format, pofTypes: mode === 'typed' ? [accountType] : [],
     readyTimeoutInMillis: 10000, callOptions: () => ({ deadline: Date.now() + 15000, interceptors: [capture] })
   })
-  const cache = session.getCache(cacheName)
-  const first = new Account('Ada', 42n, 'EUR')
-  const second = new Account('Ada', 43n, 'EUR')
+  const typed = session.getCache(cacheName)
+  const cache = mode === 'encoded' ? typed.encoded() : typed
+  const first = account(mode, 42)
+  const second = account(mode, 43)
   try {
     switch (operation) {
       case 'put':
         assert.equal(await cache.set('a', first), null)
         break
       case 'overwrite':
-        assert.deepEqual(await cache.set('a', second), first)
+        check(mode, await cache.set('a', second), 42)
         break
       case 'get':
-        assert.deepEqual(await cache.get('a'), second)
+        check(mode, await cache.get('a'), 43)
         break
       case 'putall':
         await cache.setAll(new Map([['a', first], ['b', second]]))
@@ -68,13 +95,13 @@ async function run (host, port, cacheName, operation) {
       case 'getall': {
         const result = await cache.getAll(['a', 'b'])
         assert.equal(result.size, 2)
-        assert.deepEqual(result.get('a'), first)
-        assert.deepEqual(result.get('b'), second)
+        check(mode, result.get('a'), 42)
+        check(mode, result.get('b'), 43)
         break
       }
       default: throw new Error('Expected put, overwrite, get, putall or getall')
     }
-    assert.equal(report.format, 'pof')
+    assert.equal(report.format, format)
     assert.equal(report.responses.length, operation === 'getall' ? 2 : 1)
     report.passed = true
   } finally {

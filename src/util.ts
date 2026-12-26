@@ -1212,7 +1212,7 @@ export namespace util {
     get (key: K): GetRequest {
       const request = new GetRequest()
       this.initRequest(request)
-      request.setKey(this._serializer.serialize(key))
+      request.setKey(this.encodeKey(key))
 
       return request
     }
@@ -1224,7 +1224,7 @@ export namespace util {
       const request = new GetAllRequest()
       this.initRequest(request)
       for (const key of keys) {
-        request.addKey(this._serializer.serialize(key))
+        request.addKey(this.encodeKey(key))
       }
 
       return request
@@ -1303,10 +1303,9 @@ export namespace util {
     put (key: K, value: V, ttl?: number): PutRequest {
       const request = new PutRequest()
       this.initRequest(request)
-      request.setKey(this._serializer.serialize(key))
-      if (value !== undefined) {
-        request.setValue(this._serializer.serialize(value))
-      }
+      request.setKey(this.encodeKey(key))
+      const bytes = this.encodePutValue(value)
+      if (bytes !== undefined) request.setValue(bytes)
       if (ttl) {
         request.setTtl(ttl)
       }
@@ -1322,16 +1321,37 @@ export namespace util {
     putAll(map: Map<K, V>): PutAllRequest {
       const request = new PutAllRequest()
       this.initRequest(request)
+      const keys = this._serializer.format === 'pof' ? new Set<string>() : undefined
       map.forEach((value, key) => {
-        const e = new Entry();
-        e.setKey(this._serializer.serialize(key))
-        if (value !== undefined) {
-          e.setValue(this._serializer.serialize(value))
+        const e = new Entry()
+        const bytes = this.encodeKey(key)
+        if (keys) {
+          const id = bytes.toString('base64')
+          if (keys.has(id)) throw new TypeError('Duplicate POF wire key')
+          keys.add(id)
         }
+        e.setKey(bytes)
+        const data = this.encodePutValue(value)
+        if (data !== undefined) e.setValue(data)
         request.addEntry(e)
       })
 
       return request
+    }
+
+    private encodeKey (key: K): Buffer {
+      if (this._serializer.format === 'pof') {
+        if (key == null) throw new TypeError('Missing POF key')
+        if (typeof key === 'object' && ('getAssociatedKey' in key || 'getPartitionId' in key)) {
+          throw new TypeError('Unsupported POF key routing')
+        }
+      }
+      return this._serializer.serialize(key)
+    }
+
+    /** @internal Encoded views override only the put and putAll value field. */
+    protected encodePutValue (value: V): Buffer | undefined {
+      return value === undefined ? undefined : this._serializer.serialize(value)
     }
 
     /**

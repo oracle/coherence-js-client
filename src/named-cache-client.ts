@@ -21,6 +21,7 @@ import {
 } from './grpc/messages_pb'
 import { NamedCacheServiceClient } from './grpc/services_grpc_pb'
 import { KeyIdentity, KeySpace } from './key-identity'
+import { EncodedPofMap, PofFrame } from './pof-frame'
 import { PofKeyMap } from './pof-key-map'
 import { processor } from './processors'
 import { Session } from './session'
@@ -46,6 +47,13 @@ import RequestFactory = util.RequestFactory
 import Serializer = util.Serializer
 import ValueSet = util.ValueSet
 
+class FrameRequests<K> extends RequestFactory<K, PofFrame> {
+  protected override encodePutValue (value: PofFrame): Buffer {
+    if (!(value instanceof PofFrame)) throw new TypeError('Expected a PofFrame')
+    return PofFrame.prototype.toBuffer.call(value)
+  }
+}
+
 type ListenerSelector<K> = K | Filter | null
 
 /**
@@ -58,6 +66,9 @@ type ListenerSelector<K> = K | Filter | null
  *
  */
 export interface NamedMap<K, V> {
+
+  /** Access already framed values on this POF map. Throws for other formats. */
+  encoded (): EncodedPofMap<K>
 
   /**
    * Signifies the number of key-value mappings in this map.
@@ -1205,6 +1216,20 @@ export class NamedCacheClient<K = any, V = any>
   /**
    * @inheritDoc
    */
+  encoded (): EncodedPofMap<K> {
+    if (this.serializer.format !== 'pof') throw new TypeError('Encoded access requires a POF map')
+    const requests = new FrameRequests<K>(this.name, this.session.scope, this.serializer)
+    const frame = (bytes: Uint8Array) => new PofFrame(bytes)
+    return {
+      get: key => this.read(key).then(r => r.getPresent() ? frame(r.getValue_asU8()) : null),
+      getAll: keys => this.readAll(keys, frame),
+      set: (key, value, ttl) => this.write(requests, key, value, ttl)
+        .then(bytes => bytes.length ? frame(bytes) : null),
+      setAll: entries => this.writeAll(requests, entries)
+    }
+  }
+
+  /** @inheritDoc */
   get (key: K): Promise<V | null> {
     return this.getOrDefault(key, null)
   }
@@ -1213,9 +1238,13 @@ export class NamedCacheClient<K = any, V = any>
    * @inheritDoc
    */
   getAll (keys: Iterable<K>): Promise<Map<K, V>> {
+    return this.readAll<V>(keys)
+  }
+
+  private readAll<T> (keys: Iterable<K>, decode?: (bytes: Uint8Array) => T): Promise<Map<K, T>> {
     return this.promisify((resolve, reject) => {
       const call = this.client.getAll(this.requestFactory.getAll(keys), this.session.callOptions())
-      this.doInvokeAll<V>(call).then(resolve, reject)
+      this.doInvokeAll<T>(call, decode).then(resolve, reject)
     })
   }
 
@@ -1223,6 +1252,10 @@ export class NamedCacheClient<K = any, V = any>
    * @inheritDoc
    */
   getOrDefault (key: K, defaultValue: V | null): Promise<V | null> {
+    return this.read(key).then(resp => resp.getPresent() ? this.toValue<V>(resp.getValue_asU8()) : defaultValue)
+  }
+
+  private read (key: K): Promise<OptionalValue> {
     return this.promisify<OptionalValue>((resolve, reject) => {
       this.client.get(this.requestFactory.get(key), new Metadata(), this.session.callOptions(), (err, resp) => {
         if (err || !resp) {
@@ -1231,32 +1264,39 @@ export class NamedCacheClient<K = any, V = any>
           resolve(resp)
         }
       })
-    }).then(resp => resp.getPresent() ? this.toValue<V>(resp.getValue_asU8()) : defaultValue)
+    })
   }
 
   /**
    * @inheritDoc
    */
   set (key: K, value: V, ttl?: number): Promise<V | null> {
+    return this.write(this.requestFactory, key, value, ttl).then(bytes => this.toValue<V>(bytes))
+  }
+
+  private write<T> (requests: RequestFactory<K, T>, key: K, value: T, ttl?: number): Promise<Uint8Array> {
     return this.promisify<BytesValue>((resolve, reject) => {
-      this.client.put(this.requestFactory.put(key, value, ttl), new Metadata(), this.session.callOptions(), (err, resp) => {
+      this.client.put(requests.put(key, value, ttl), new Metadata(), this.session.callOptions(), (err, resp) => {
         if (err || !resp) {
           reject(err ?? new Error('Missing gRPC put response'))
         } else {
           resolve(resp)
         }
       })
-    }).then(resp => this.toValue<V>(resp.getValue_asU8()))
+    }).then(resp => resp.getValue_asU8())
   }
 
   /**
    * @inheritDoc
    */
   setAll (map: Map<K, V>): Promise<void> {
-    const self = this
+    return this.writeAll(this.requestFactory, map)
+  }
+
+  private writeAll<T> (requests: RequestFactory<K, T>, map: Map<K, T>): Promise<void> {
     return this.promisify((resolve, reject) => {
-      self.client.putAll(self.requestFactory.putAll(map), new Metadata(), this.session.callOptions(), (err: ServiceError | null) => {
-        self.resolveValue(resolve, reject, err)
+      this.client.putAll(requests.putAll(map), new Metadata(), this.session.callOptions(), (err: ServiceError | null) => {
+        this.resolveValue(resolve, reject, err)
       })
     })
   }
@@ -1527,7 +1567,7 @@ export class NamedCacheClient<K = any, V = any>
    * @return a `Promise` eventually resolving to Map containing the results of
    *         performing the invokeAll operation
    */
-  protected doInvokeAll<T = any> (call: EventEmitter): Promise<Map<K, T>> {
+  protected doInvokeAll<T = any> (call: EventEmitter, decode?: (bytes: Uint8Array) => T): Promise<Map<K, T>> {
     const serializer = this.getSerializer()
     const result = serializer.format === 'pof'
       ? new PofKeyMap<K, T>(this.keySpace)
@@ -1537,7 +1577,8 @@ export class NamedCacheClient<K = any, V = any>
       if (key == null) {
         throw new Error('Missing key in gRPC entry')
       }
-      const value = serializer.deserialize(e.getValue_asU8())
+      const bytes = e.getValue_asU8()
+      const value = decode ? decode(bytes) : serializer.deserialize(bytes)
       if (result instanceof PofKeyMap) result.setFromBytes(e.getKey_asU8(), key, value)
       else result.set(key, value)
     })
