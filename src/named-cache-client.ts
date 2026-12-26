@@ -1062,7 +1062,7 @@ export class NamedCacheClient<K = any, V = any>
   /** @internal Start a managed view. Its owner can cancel even during initial load. */
   createView (predicate: Filter, options?: LiveViewOptions): LiveView<K, V> {
     if (!this.active) throw new Error('Cache is inactive')
-    return new LiveView(this, this.serializer, this.internalEmitter, predicate, options)
+    return LiveView.start(this, this.serializer, this.internalEmitter, predicate, options)
   }
 
   /** @internal Remove a retired view even if the listener stream was lost. */

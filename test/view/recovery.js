@@ -60,7 +60,7 @@ async function recover ({ cache, source, masks }) {
       await source.delete('b')
       await matches(view, cache)
     }
-    assert.deepEqual(masks, Array(4).fill([[0x14, true], [0x29, false]]).flat())
+    assert.deepEqual(masks, new Array(4).fill([[0x14, true], [0x29, false]]).flat())
     await source.set('before', 25)
     await matches(view, cache)
     const truncated = once(cache, event.MapLifecycleEvent.TRUNCATED)

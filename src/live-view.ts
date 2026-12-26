@@ -34,7 +34,7 @@ export class LiveView<K, V> {
   private readonly controller = new AbortController()
   private readonly signal = this.controller.signal
   private readonly abort?: Disposable
-  private readonly worker: Promise<void>
+  private worker?: Promise<void>
   private published?: ViewGeneration<K, V>
   private waiting?: PromiseWithResolvers<void>
   private deadline?: NodeJS.Timeout
@@ -43,8 +43,16 @@ export class LiveView<K, V> {
   private failures = 0
   private publishedAt = 0
 
-  constructor (private readonly cache: NamedCacheClient<K, V>, private readonly serializer: util.Serializer,
-               private readonly lifecycle: EventEmitter, predicate: filter.Filter, options: LiveViewOptions = {}) {
+  static start<K, V> (cache: NamedCacheClient<K, V>, serializer: util.Serializer, lifecycle: EventEmitter,
+                      predicate: filter.Filter, options: LiveViewOptions = {}): LiveView<K, V> {
+    const view = new LiveView(cache, serializer, lifecycle, predicate, options)
+    view.armDeadline()
+    view.worker = view.run().catch(error => view.stop(error))
+    return view
+  }
+
+  private constructor (private readonly cache: NamedCacheClient<K, V>, private readonly serializer: util.Serializer,
+                       private readonly lifecycle: EventEmitter, predicate: filter.Filter, options: LiveViewOptions) {
     const { signal, verifyIntervalMillis, ...limits } = options
     signal?.throwIfAborted()
     this.timeout = limit(limits.timeoutMillis ?? 30000)
@@ -54,8 +62,6 @@ export class LiveView<K, V> {
     this.lifecycle.prependListener(DESTROYED, this.destroy)
     this.lifecycle.prependListener(RELEASED, this.release)
     if (signal) this.abort = addAbortListener(signal, () => this.stop(signal.reason))
-    this.armDeadline()
-    this.worker = this.run().catch(error => this.stop(error))
   }
 
   get ready (): boolean {
