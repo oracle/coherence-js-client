@@ -96,6 +96,48 @@ describe('Acknowledged v0 listener lifecycle', () => {
     return stream.last
   }
 
+  it('detaches only the new view if its second subscription fails', async () => {
+    const stream = await setup()
+    stream.ack()
+    const existing = listener()
+    const removal = Filters.event(Filters.always(), 0x14)
+    await subscribed(stream, existing, removal, true)
+    cache.streamEntries = () => assert.fail('scan before ACK')
+    stream.onWrite = request => stream.deny(request)
+    await assert.rejects(cache.bootstrapView(Filters.always()), /denied/)
+    await tick()
+    assert.equal(manager.groups.size, 1)
+    assert.deepEqual([...manager.routes.values()][0].listeners, new Map([[existing, true]]))
+    assert.equal(stream.cancelled, 0)
+  })
+
+  it('retires a loading view on stream loss before restoring ordinary subscriptions', async () => {
+    const stream = await setup()
+    stream.ack()
+    const existing = listener()
+    await subscribed(stream, existing, selector())
+    stream.onWrite = request => stream.ack(request)
+    cache.streamEntries = function * () { stream.emit('end') }
+    await assert.rejects(cache.bootstrapView(Filters.always()), /invalidated/)
+    assert.equal(manager.routes.size, 0)
+    assert.equal(manager.groups.size, 1)
+    assert.deepEqual([...manager.groups.values()][0].listeners, new Map([[existing, false]]))
+  })
+
+  it('bounds an unanswered view ACK and never starts a scan after timeout', async () => {
+    const stream = await setup()
+    stream.ack()
+    stream.onWrite = request => { if (request.getLite()) stream.ack(request) }
+    let scans = 0
+    cache.streamEntries = function * () { scans++ }
+    await assert.rejects(cache.bootstrapView(Filters.always(), { timeoutMillis: 50 }), /timed out/)
+    stream.ack()
+    await tick()
+    assert.equal(scans, 0)
+    assert.equal(manager.groups.size, 0)
+    assert.equal(manager.routes.size, 0)
+  })
+
   it('matches ACK type and UID, routes pre-ACK events and retires the original filter ID', async () => {
     const stream = await setup()
     const user = listener()

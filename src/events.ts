@@ -13,6 +13,7 @@ import {NamedCacheServiceClient} from './grpc/services_grpc_pb'
 import {NamedCache, NamedMap} from './named-cache-client'
 import {util} from './util'
 import {ListenerStream} from './listener-stream'
+import type {KeyIdentity, KeySpace} from './key-identity'
 import type {Session} from './session'
 
 export namespace event {
@@ -45,6 +46,12 @@ export namespace event {
      * Serialized representation of the cache key associated with this event.
      */
     protected keyBytes: Uint8Array
+
+    /** @internal Validate the original frame without materializing event values. */
+    keyIdentity (space: KeySpace): KeyIdentity {
+      return space.fromBytes(this.keyBytes)
+    }
+
     /**
      * Serialized representation of the new cache value associated with this event.
      */
@@ -362,6 +369,27 @@ export namespace event {
 
     async removeFilterListener (listener: MapListener<K, V>, predicate: Filter | null, signal?: AbortSignal): Promise<void> {
       return this.change(listener, this.reqFactory.listenerTarget(this.eventFilter(predicate)), undefined, signal)
+    }
+
+    /** @internal Retired generations must not be restored on reconnect.
+     * Normally detach with an ACK, preserving other users of equal selectors. */
+    async detachView (listener: MapListener<K, V>, selectors: Filter[]): Promise<void> {
+      const stream = this.current
+      try {
+        for (const selector of selectors) {
+          if (!stream || stream !== this.current) break
+          await this.removeFilterListener(listener, selector)
+        }
+      } catch {
+        // A rejected unsubscribe leaves server state uncertain. Recover only
+        // the memberships that still have consumers.
+        stream?.fail(new Error('View unsubscribe failed'))
+      }
+      for (const [id, group] of this.groups) {
+        if (!group.listeners.delete(listener)) continue
+        if (!group.listeners.size) this.groups.delete(id)
+        else group.lite = !Array.from(group.listeners.values()).includes(false)
+      }
     }
 
     // The v0 proxy maintains one record per equal filter. Share the exact wire

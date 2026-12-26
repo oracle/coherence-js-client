@@ -11,6 +11,7 @@ import { extractor } from './extractors'
 import { filter } from './filters'
 import { defaultPofLimits, PofValue } from './pof'
 import { processor } from './processors'
+import { ViewPredicate } from './view-predicate'
 
 export type ControlKind = 'filter' | 'event' | 'extractor' | 'processor' | 'aggregator' | 'comparator'
 
@@ -111,6 +112,7 @@ export class PofControls {
   }
 
   private predicate (value: unknown): PofValue {
+    if (exact(value, ViewPredicate)) return value.pof()
     if (exact(value, filter.AlwaysFilter)) return control(61)
     if (exact(value, filter.NeverFilter)) return control(80)
     if (exact(value, filter.PresentFilter)) return control(84)
