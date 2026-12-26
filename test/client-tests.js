@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020 Oracle and/or its affiliates.
+ * Copyright (c) 2020, 2026 Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * http://oss.oracle.com/licenses/upl.
@@ -213,6 +213,23 @@ describe('NamedCacheClient IT Test Suite', function () {
     })
 
     describe('entries()', async () => {
+      it('streams a filtered snapshot with independently matched keys and supports early exit', async () => {
+        const snapshot = new Map()
+        const filter = Filters.greater('ival', 123)
+        for await (const { identity, value } of cache.streamEntries(filter)) {
+          snapshot.set(identity, value)
+        }
+        assert.equal(snapshot.size, 3)
+        for (const expected of [val234, val345, val456]) {
+          assert.deepEqual(snapshot.get(cache.keySpace.fromKey({ ...expected })), expected)
+        }
+        for await (const entry of cache.streamEntries(Filters.always())) {
+          assert.deepEqual(entry.key, entry.value)
+          break
+        }
+        assert.equal(await cache.size, 4)
+      })
+
       it('should return a set of all entries within the cache', async () => {
         const entries = await cache.entries()
         assert.equal(await entries.size, 4)

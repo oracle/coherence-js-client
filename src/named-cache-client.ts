@@ -6,7 +6,7 @@
  */
 
 import {ClientReadableStream, Deadline, Metadata, ServiceError} from '@grpc/grpc-js'
-import { EventEmitter } from 'events'
+import { addAbortListener, EventEmitter } from 'events'
 import { BytesValue } from 'google-protobuf/google/protobuf/wrappers_pb'
 import { aggregator } from './aggregators'
 
@@ -20,6 +20,7 @@ import {
   OptionalValue,
 } from './grpc/messages_pb'
 import { NamedCacheServiceClient } from './grpc/services_grpc_pb'
+import { KeyIdentity, KeySpace } from './key-identity'
 import { processor } from './processors'
 import { Session } from './session'
 import { util } from './util'
@@ -686,6 +687,8 @@ export class NamedCacheClient<K = any, V = any>
    * The {@link Serializer} that will be used to ser/deser message payloads.
    */
   private readonly serializer: Serializer
+  /** @internal Key identities are valid only for this cache handle. */
+  readonly keySpace: KeySpace
   /**
    * @internal
    * The `gRPC` service client.
@@ -723,6 +726,7 @@ export class NamedCacheClient<K = any, V = any>
     this.cacheName = cacheName
     this.session = session
     this.serializer = serializer
+    this.keySpace = new KeySpace(serializer)
 
     this.requestFactory = new RequestFactory(this.cacheName, this.session.scope, this.serializer)
     this.client = new NamedCacheServiceClient(
@@ -1034,7 +1038,6 @@ export class NamedCacheClient<K = any, V = any>
    * @inheritDoc
    */
   entries (filter?: Filter, comp?: Comparator): Promise<RemoteSet<MapEntry<K, V>>> {
-    const self = this
     if (!filter) {
       return Promise.resolve(new EntrySet(this))
     }
@@ -1042,17 +1045,75 @@ export class NamedCacheClient<K = any, V = any>
     const set = new LocalSet<MapEntry<K, V>>()
     const request = this.requestFactory.entrySet(filter, comp)
     return this.promisify((resolve, reject) => {
-      const call = self.client.entrySet(request, this.session.callOptions())
+      const call = this.client.entrySet(request, this.session.callOptions())
       this.collectStream(call, set, (e: Entry) => {
-        const entry = new NamedCacheEntry<K, V>(e.getKey_asU8(), e.getValue_asU8(), self.serializer)
-        // Filtered reads materialize the whole set. Decode both fields while the RPC can still fail.
-        if (entry.key == null) {
-          throw new Error('Missing key in gRPC entry')
-        }
-        void entry.value
-        set.add(entry)
+        set.add(this.decodeEntry(e))
       }).then(resolve, reject)
     })
+  }
+
+  /** @internal Pull a filtered snapshot without materializing a LocalSet. */
+  async * streamEntries (filter: Filter, signal?: AbortSignal): AsyncGenerator<MapEntry<K, V> & { identity: KeyIdentity }> {
+    signal?.throwIfAborted()
+    const request = this.requestFactory.entrySet(filter)
+    await this.waitForStream(signal)
+    signal?.throwIfAborted()
+    const call = this.client.entrySet(request, this.session.callOptions())
+    let stopped = false
+    const discard = () => {
+      stopped = true
+      abort?.[Symbol.dispose]()
+      call.destroy()
+      // A readable may still yield buffered rows after a terminal gRPC error.
+      while (call.readableLength > 0) call.read()
+    }
+    const stop = () => {
+      if (stopped) return
+      discard()
+      // Destroying a Node readable alone does not cancel grpc-js. Cancellation
+      // can emit a final error after the iterator has detached its listeners.
+      call.once('error', () => {})
+      call.cancel()
+    }
+    call.once('error', discard)
+    const abort = signal && addAbortListener(signal, stop)
+    try {
+      // Pull directly from the object-mode readable. Only its high-water mark
+      // bounds prefetch, with no second queue of decoded rows.
+      for await (const row of call.iterator({ destroyOnReturn: false })) {
+        signal?.throwIfAborted()
+        const { key, value } = this.decodeEntry(row)
+        const identity = this.keySpace.fromBytes(row.getKey_asU8(), key)
+        yield { key, value, identity }
+      }
+      signal?.throwIfAborted()
+      stopped = true
+    } catch (error) {
+      signal?.throwIfAborted()
+      throw error
+    } finally {
+      abort?.[Symbol.dispose]()
+      call.off('error', discard)
+      stop()
+    }
+  }
+
+  /** grpc-js waitForReady cannot be cancelled. A late callback must never start an RPC. */
+  private waitForStream (signal?: AbortSignal): Promise<void> {
+    const ready = this.promisify<void>(resolve => resolve())
+    if (!signal) return ready
+    return new Promise<void>((resolve, reject) => {
+      const abort = addAbortListener(signal, () => reject(signal.reason))
+      ready.finally(() => abort[Symbol.dispose]()).then(resolve, reject)
+    })
+  }
+
+  /** Decode both fields while a malformed filtered row can still fail the RPC. */
+  private decodeEntry (row: Entry): MapEntry<K, V> {
+    const entry = new NamedCacheEntry<K, V>(row.getKey_asU8(), row.getValue_asU8(), this.serializer)
+    if (entry.key == null) throw new Error('Missing key in gRPC entry')
+    void entry.value
+    return entry
   }
 
   /**

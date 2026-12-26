@@ -78,6 +78,11 @@ for (const storage of ['pof', 'java']) {
       assert.notEqual(cache, json)
       assert.equal(json.getSerializer().format, 'json')
       assert.equal(other.getCache(name).getSerializer().format, 'json')
+      const key = cache.keySpace.fromKey('a')
+      assert.equal(session.getMap(name).keySpace.fromKey('a'), key)
+      for (const handle of [sibling, json, other.getCache(name, 'pof')]) {
+        assert.notEqual(handle.keySpace.fromKey('a'), key)
+      }
       await cache.set('a', 'from POF')
       assert.equal(await json.get('a'), 'from POF')
       await json.release()
@@ -85,6 +90,7 @@ for (const storage of ['pof', 'java']) {
       assert.equal(await cache.get('a'), 'from POF')
       const replacement = session.getMap(name, 'json')
       assert.notEqual(json, replacement)
+      assert.notEqual(replacement.keySpace.fromKey('a'), json.keySpace.fromKey('a'))
       await replacement.set('a', 'from JSON')
       assert.equal(await cache.get('a'), 'from JSON')
       const destroyed = once(replacement, event.MapLifecycleEvent.DESTROYED)

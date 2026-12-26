@@ -1,0 +1,76 @@
+/*
+ * Copyright (c) 2026, Oracle and/or its affiliates.
+ *
+ * Licensed under the Universal Permissive License v 1.0 as shown at
+ * https://oss.oracle.com/licenses/upl.
+ */
+
+import { isProxy } from 'node:util/types'
+import type { util } from './util'
+
+/** @internal A lossless, immutable Map key. Native Map compares the whole string on hash collisions. */
+export type KeyIdentity = string & { readonly keyIdentity: unique symbol }
+
+/**
+ * @internal Session owns one cache handle per name and format. A new handle gets a
+ * fresh namespace even if the previous cache was released and reopened.
+ */
+export class KeySpace {
+  private static nextId = BigInt(0)
+  private readonly prefix = (++KeySpace.nextId).toString() + ':'
+
+  constructor (private readonly serializer: util.Serializer) {}
+
+  fromKey (key: unknown): KeyIdentity {
+    return this.identity(this.encode(key))
+  }
+
+  /** Reject keys whose original bytes cannot be reproduced from a response or event. */
+  fromBytes (bytes: Uint8Array, key: unknown = this.serializer.deserialize(bytes)): KeyIdentity {
+    const encoded = this.encode(key)
+    if (!encoded.equals(bytes)) throw new TypeError('Key does not round-trip to the original wire bytes')
+    return this.identity(encoded)
+  }
+
+  private identity (bytes: Buffer): KeyIdentity {
+    return (this.prefix + bytes.toString('base64')) as KeyIdentity
+  }
+
+  private encode (key: unknown): Buffer {
+    if (key == null) throw new TypeError('Missing key')
+    if (this.serializer.format === 'json') {
+      validateJsonKey(key, new Set())
+    } else if (this.serializer.format !== 'pof') {
+      throw new TypeError('Unsupported key format ' + this.serializer.format)
+    }
+    // PofContext enforces registered types, field order and numeric widths.
+    return this.serializer.serialize(key)
+  }
+}
+
+// Only admit lossless JSON data. In particular, do not sort properties, invoke
+// getters/toJSON, silently omit fields, or alias binary data with a plain object.
+function validateJsonKey (value: unknown, parents: Set<object>): void {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean' || typeof value === 'bigint') return
+  if (typeof value === 'number' && Number.isFinite(value) && !Object.is(value, -0) &&
+      (!Number.isInteger(value) || Number.isSafeInteger(value))) return
+  if (typeof value !== 'object' || isProxy(value) || parents.has(value)) throw new TypeError('Unsupported JSON key')
+
+  const array = Array.isArray(value)
+  if (Object.getPrototypeOf(value) !== (array ? Array.prototype : Object.prototype)) {
+    throw new TypeError('Unsupported JSON key prototype')
+  }
+  const keys = Reflect.ownKeys(value)
+  if (array && keys.length !== value.length + 1) throw new TypeError('Unsupported JSON key array')
+  parents.add(value)
+  for (const [index, name] of keys.entries()) {
+    if (array && name === 'length') continue
+    const field = Object.getOwnPropertyDescriptor(value, name)!
+    if (typeof name !== 'string' || !field.enumerable || !('value' in field) ||
+        name === '@class' || name === 'hasOwnProperty' || (array && name !== String(index))) {
+      throw new TypeError('Unsupported JSON key property')
+    }
+    validateJsonKey(field.value, parents)
+  }
+  parents.delete(value)
+}

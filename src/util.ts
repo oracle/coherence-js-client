@@ -1739,14 +1739,18 @@ export namespace util {
      */
     protected _replace(key: any, value: any): any {
       if (value && typeof value === 'object') {
-        Object.entries(value).forEach(entry => {
-          let [key, v] = entry
+        const fields = Object.entries(value)
+        let result = value
+        for (const [name, v] of fields) {
           for (const handler of JSONSerializer.typeHandlers.values()) {
             if (handler.handles(v)) {
-              value[key] = handler.replace(v)
+              // Keys and filters may be frozen or reused in later requests.
+              if (result === value) result = Array.isArray(value) ? value.slice() : Object.fromEntries(fields)
+              result[name] = handler.replace(v)
             }
           }
-        })
+        }
+        return result
       }
       return value
     }
