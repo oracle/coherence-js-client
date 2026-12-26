@@ -43,7 +43,7 @@ describe('Internal wire key identity', () => {
   it('rejects lossy, cyclic and non-reproducible keys without reading getters', () => {
     const cycle = {}
     cycle.self = cycle
-    for (const key of [undefined, null, NaN, Infinity, -0, 2 ** 53, { id: undefined }, [1, , 2],
+    for (const key of [undefined, null, Number.NaN, Infinity, -0, 2 ** 53, { id: undefined }, [1, , 2],
       cycle, new Proxy({}, {}), new Date(), Buffer.of(1), Uint8Array.of(1), new Map(), { [Symbol()]: 'hidden' },
       { get id () { throw new Error('getter invoked') } }, { '@class': 'math.BigInt', value: '1' }]) {
       assert.throws(() => keys.fromKey(key), TypeError)
@@ -75,16 +75,21 @@ describe('Internal wire key identity', () => {
   })
 
   it('uses registered POF field indexes for the Java composite-key vector', () => {
-    class Key {}
+    class Key {
+      constructor (tenant, id) {
+        this.tenant = tenant
+        this.id = id
+      }
+    }
     const space = new KeySpace(new PofContext([{
       typeId: 10001, version: 0, ctor: Key,
       properties: [{ index: 1, name: 'id', type: 'Long' }, { index: 0, name: 'tenant', type: 'String' }]
     }]))
     const id = 9007199254740993n
-    const key = Object.freeze(Object.assign(new Key(), { tenant: 'west', id }))
+    const key = Object.freeze(new Key('west', id))
     const identity = space.fromBytes(Buffer.from('15919c0100004e04776573740142818080808080802040', 'hex'))
     assert.equal(space.fromKey(key), identity)
-    assert.equal(space.fromKey(Object.assign(new Key(), { id, tenant: 'west' })), identity)
-    assert.notEqual(space.fromKey(Object.assign(new Key(), { id: id - 1n, tenant: 'west' })), identity)
+    assert.equal(space.fromKey(Object.assign(Object.create(Key.prototype), { id, tenant: 'west' })), identity)
+    assert.notEqual(space.fromKey(new Key('west', id - 1n)), identity)
   })
 })

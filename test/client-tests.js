@@ -223,10 +223,12 @@ describe('NamedCacheClient IT Test Suite', function () {
         for (const expected of [val234, val345, val456]) {
           assert.deepEqual(snapshot.get(cache.keySpace.fromKey({ ...expected })), expected)
         }
+        let seen = 0
         for await (const entry of cache.streamEntries(Filters.always())) {
           assert.deepEqual(entry.key, entry.value)
-          break
+          if (++seen === 2) break
         }
+        assert.equal(seen, 2)
         assert.equal(await cache.size, 4)
       })
 

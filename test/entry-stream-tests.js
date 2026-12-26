@@ -19,6 +19,10 @@ describe('Internal filtered entry stream', () => {
   const serializer = new util.JSONSerializer()
   const row = (key, value) => new Entry().setKey(serializer.serialize(key)).setValue(serializer.serialize(value))
 
+  function enqueue (call, ...rows) {
+    for (const entry of rows) call.push(entry)
+  }
+
   function setup (read = () => {}) {
     const call = new Readable({ objectMode: true, highWaterMark: 3, read })
     const requests = []
@@ -77,13 +81,13 @@ describe('Internal filtered entry stream', () => {
 
   it('cancels on break and drops prefetched entries', async () => {
     const { cache, call, cancellations } = setup()
-    call.push(row(false, 0))
-    call.push(row(0, ''))
+    enqueue(call, row(false, 0), row(0, ''), row(1, 'unread'))
+    const seen = []
     for await (const { key, value } of cache.streamEntries(Filters.always())) {
-      assert.equal(key, false)
-      assert.equal(value, 0)
-      break
+      seen.push([key, value])
+      if (key === 0) break
     }
+    assert.deepEqual(seen, [[false, 0], [0, '']])
     assert.equal(cancellations(), 1)
     assert.equal(call.destroyed, true)
     assert.equal(call.readableLength, 0)
@@ -123,8 +127,7 @@ describe('Internal filtered entry stream', () => {
       const rows = cache.streamEntries(Filters.always(), controller.signal)
       const first = rows.next()
       if (paused) {
-        call.push(row('', null))
-        call.push(row(1, 2))
+        enqueue(call, row('', null), row(1, 2))
         assert.equal((await first).value.value, null)
       }
       await tick()
@@ -145,8 +148,7 @@ describe('Internal filtered entry stream', () => {
     call.push(row(1, 2))
     assert.equal((await rows.next()).value.value, 2)
     const failure = new Error('stream interrupted')
-    call.push(row(2, 3))
-    call.push(null)
+    enqueue(call, row(2, 3), null)
     call.emit('error', failure)
     assert.equal(getEventListeners(signal, 'abort').length, 0)
     await assert.rejects(rows.next(), failure)
@@ -158,8 +160,7 @@ describe('Internal filtered entry stream', () => {
     for (const [bad, expected] of [[new Entry(), /Missing key/], [row(1, 2).setKey(invalid), SyntaxError],
       [row(1, 2).setValue(invalid), SyntaxError], [row(1, 2).setKey(Buffer.from('\x151.0')), /round-trip/]]) {
       const { cache, call, cancellations } = setup()
-      call.push(bad)
-      call.push(row('ignored', false))
+      enqueue(call, bad, row('ignored', false))
       const rows = cache.streamEntries(Filters.always())
       await assert.rejects(rows.next(), expected)
       assert.equal(cancellations(), 1)
