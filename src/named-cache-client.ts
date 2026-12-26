@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2020, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -18,6 +18,7 @@ import {
   Entry,
   Entry as GrpcEntry,
   EntryResult,
+  OptionalValue,
 } from './grpc/messages_pb'
 import { NamedCacheServiceClient } from './grpc/services_grpc_pb'
 import { processor } from './processors'
@@ -1173,39 +1174,40 @@ export class NamedCacheClient<K = any, V = any>
    * @inheritDoc
    */
   getAll (keys: Iterable<K>): Promise<Map<K, V>> {
-    const self = this
-    const call = self.client.getAll(self.requestFactory.getAll(keys), this.session.callOptions())
-    return this.doInvokeAll(call)
+    return this.promisify((resolve, reject) => {
+      const call = this.client.getAll(this.requestFactory.getAll(keys), this.session.callOptions())
+      this.doInvokeAll<V>(call).then(resolve, reject)
+    })
   }
 
   /**
    * @inheritDoc
    */
   getOrDefault (key: K, defaultValue: V | null): Promise<V | null> {
-    const self = this
-    return this.promisify((resolve, reject) => {
-      self.client.get(self.requestFactory.get(key), new Metadata(), this.session.callOptions(), (err, resp) => {
-        if (resp && resp.getPresent()) {
-          // @ts-ignore
-          self.resolveValue(resolve, reject, err, () => resp ? self.toValue(resp.getValue_asU8()) : resp)
+    return this.promisify<OptionalValue>((resolve, reject) => {
+      this.client.get(this.requestFactory.get(key), new Metadata(), this.session.callOptions(), (err, resp) => {
+        if (err || !resp) {
+          reject(err ?? new Error('Missing gRPC get response'))
         } else {
-          resolve(defaultValue)
+          resolve(resp)
         }
       })
-    })
+    }).then(resp => resp.getPresent() ? this.toValue<V>(resp.getValue_asU8()) : defaultValue)
   }
 
   /**
    * @inheritDoc
    */
-  set (key: K, value: V, ttl?: number): Promise<V> {
-    const self = this
-    return this.promisify((resolve, reject) => {
-      self.client.put(self.requestFactory.put(key, value, ttl), new Metadata(), this.session.callOptions(), (err, resp) => {
-        // @ts-ignore
-        self.resolveValue(resolve, reject, err, () => resp ? self.toValue(resp.getValue_asU8()) : resp)
+  set (key: K, value: V, ttl?: number): Promise<V | null> {
+    return this.promisify<BytesValue>((resolve, reject) => {
+      this.client.put(this.requestFactory.put(key, value, ttl), new Metadata(), this.session.callOptions(), (err, resp) => {
+        if (err || !resp) {
+          reject(err ?? new Error('Missing gRPC put response'))
+        } else {
+          resolve(resp)
+        }
       })
-    })
+    }).then(resp => this.toValue<V>(resp.getValue_asU8()))
   }
 
   /**
@@ -1378,13 +1380,13 @@ export class NamedCacheClient<K = any, V = any>
     const self = this
     return new Promise((resolve, reject) => {
       if (!self.active) {
-        let message: string = 'Cache [' + this.cacheName + '] has been ' + (this.released ? 'release.' : 'destroyed.')
-        reject(new Error(message))
-        }
+        const message = 'Cache [' + this.cacheName + '] has been ' + (this.released ? 'released.' : 'destroyed.')
+        return reject(new Error(message))
+      }
 
       self.client.waitForReady(self.readyTimeout(), error => {
         if (error) {
-          reject(error)
+          return reject(error)
         }
         // wrap reject with custom logic for handling unsupported gRPC operations
         let rejectWrapper: (reason?: any) => void = (reason?: any) => {
@@ -1396,7 +1398,11 @@ export class NamedCacheClient<K = any, V = any>
             reject(reason)
           }
         }
-        logic(resolve, rejectWrapper)
+        try {
+          logic(resolve, rejectWrapper)
+        } catch (error) {
+          reject(error)
+        }
       })
     })
   }
@@ -1477,7 +1483,11 @@ export class NamedCacheClient<K = any, V = any>
     if (err) {
       reject(err)
     } else {
-      return fn ? resolve(fn()) : resolve()
+      try {
+        return fn ? resolve(fn()) : resolve()
+      } catch (error) {
+        reject(error)
+      }
     }
   }
 
@@ -1502,14 +1512,21 @@ export class NamedCacheClient<K = any, V = any>
    * @return a `Promise` eventually resolving to Map containing the results of
    *         performing the invokeAll operation
    */
-  protected doInvokeAll<T = any> (call: EventEmitter): Promise<Map<K, T>> {
+  protected doInvokeAll<T = any> (call: EventEmitter & { cancel?(): void }): Promise<Map<K, T>> {
     const serializer = this.getSerializer()
     const result: Map<K, T> = new HashMap<K, T>()
     return new Promise((resolve, reject) => {
-      call.on(RequestStateEvent.DATA, function (e: Entry) {
-        const key = serializer.deserialize(e.getKey_asU8())
-        const value = serializer.deserialize(e.getValue_asU8())
-        result.set(key, value)
+      call.on(RequestStateEvent.DATA, function onEntry (e: Entry) {
+        try {
+          const key = serializer.deserialize(e.getKey_asU8())
+          if (key == null) throw new Error('Missing key in gRPC entry')
+          const value = serializer.deserialize(e.getValue_asU8())
+          result.set(key, value)
+        } catch (error) {
+          call.removeListener(RequestStateEvent.DATA, onEntry)
+          reject(error)
+          call.cancel?.()
+        }
       })
       call.on(RequestStateEvent.COMPLETE, () => {
         resolve(result)

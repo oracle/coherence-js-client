@@ -65,20 +65,24 @@ using `25.03` if intentionally using `java.math.BigInteger` or `java.math.BigDec
 
 #### Establishing a Session
 
-The Coherence uses the concept of a `Session` to manage a set of related Coherence resources,
-such as maps and/or caches. When using the JavaScript Client for Oracle Coherence, a `Session` connects to a specific
-gRPC endpoint and uses a specific serialization format to marshal requests and responses.
-This means that different sessions using different serializers may connect to the same server endpoint. Typically,
-for efficiency the client and server would be configured to use matching serialization formats to avoid
-deserialization of data on the server, but this does not have to be the case. If the server is using a different
-serializer for the server-side caches, it must be able to deserialize the client's requests, so there must be
-a serializer configured on the server to match that used by the client.
+A `Session` manages maps and caches on a gRPC endpoint. It defaults to JSON.
+Use `new Session({ format: 'pof' })` to opt into native Portable Object Format (POF).
+An explicit format on `getCache(name, 'json')` or `getMap(name, 'pof')` overrides the session
+default. The proxy must support that serializer. Matching the storage format can avoid server-side
+conversion for some operations. Serialization errors fail the operation without retrying as JSON.
 
-> NOTE: Currently, the JavaScript Client for Oracle Coherence only supports JSON serialization
+The initial POF path supports single and bulk reads and writes, previous values and string-key
+listeners. Use JavaScript `number` for signed 32-bit integers, `bigint` for signed 64-bit integers,
+and fractional numbers for doubles. Strings, booleans, `Buffer` (Binary) and `Uint8Array` (byte array)
+are also supported. Filters, processors, aggregators and general object graphs still require JSON.
 
 A `Session` is constructed using an `Options` instance, or a generic object with the same keys and values.
 
 The currently supported properties are:
+* `format` - the session default, either `'json'` or `'pof'`.
+* `pofTypes` - an array of session-local portable type bindings. Each binding supplies `typeId`, `version`,
+  a no-argument `ctor` and indexed `properties` matching the Java schema. See the [Account example](test/pof/account.js).
+  The session takes an immutable copy. Unknown properties and mismatched versions fail on read.
 * `address` - the address of the Coherence gRPC proxy.  This defaults to `localhost:1408`.
 * `requestTimeoutInMillis` - the gRPC request timeout in milliseconds.  This defaults to `60000`.
 * `callOptions` - per-request gRPC call options.

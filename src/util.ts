@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2025, Oracle and/or its affiliates.
+ * Copyright (c) 2022, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -1296,7 +1296,7 @@ export namespace util {
       const request = new PutRequest()
       this.initRequest(request)
       request.setKey(this._serializer.serialize(key))
-      if (value) {
+      if (value !== undefined) {
         request.setValue(this._serializer.serialize(value))
       }
       if (ttl) {
@@ -1317,7 +1317,7 @@ export namespace util {
       map.forEach((value, key) => {
         const e = new Entry();
         e.setKey(this._serializer.serialize(key))
-        if (value) {
+        if (value !== undefined) {
           e.setValue(this._serializer.serialize(value))
         }
         request.addEntry(e)
