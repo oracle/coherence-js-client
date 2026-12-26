@@ -26,6 +26,7 @@ import { PofKeyMap } from './pof-key-map'
 import { processor } from './processors'
 import { Session } from './session'
 import { util } from './util'
+import { ViewGeneration, ViewOptions } from './view-generation'
 import AbstractDoubleAggregator = aggregator.AbstractDoubleAggregator
 import EntryAggregator = aggregator.EntryAggregator
 import PriorityAggregator = aggregator.PriorityAggregator
@@ -1052,8 +1053,18 @@ export class NamedCacheClient<K = any, V = any>
     })
   }
 
+  /** @internal One acknowledged subscription and snapshot generation. */
+  async bootstrapView (predicate: Filter, options?: ViewOptions): Promise<ViewGeneration<K, V>> {
+    return new ViewGeneration(this, this.serializer, this.internalEmitter, predicate, options).start()
+  }
+
+  /** @internal Remove a retired view even if the listener stream was lost. */
+  async detachView (listener: event.MapListener<K, V>, selectors: filter.Filter[]): Promise<void> {
+    await this.mapEventsHandler.detachView(listener, selectors)
+  }
+
   /** @internal Pull a filtered snapshot without materializing a LocalSet. */
-  async * streamEntries (filter: Filter, signal?: AbortSignal): AsyncGenerator<MapEntry<K, V> & { identity: KeyIdentity }> {
+  async * streamEntries (filter: Filter, signal?: AbortSignal): AsyncGenerator<MapEntry<K, V> & { identity: KeyIdentity, valueBytes: Uint8Array }> {
     signal?.throwIfAborted()
     const request = this.requestFactory.entrySet(filter)
     await this.waitForStream(signal)
@@ -1084,7 +1095,7 @@ export class NamedCacheClient<K = any, V = any>
         signal?.throwIfAborted()
         const { key, value } = this.decodeEntry(row)
         const identity = this.keySpace.fromBytes(row.getKey_asU8(), key)
-        yield { key, value, identity }
+        yield { key, value, identity, valueBytes: row.getValue_asU8() }
       }
       signal?.throwIfAborted()
       stopped = true

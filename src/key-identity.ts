@@ -5,6 +5,7 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
+import { isUtf8 } from 'node:buffer'
 import { isProxy } from 'node:util/types'
 import type { util } from './util'
 
@@ -25,11 +26,20 @@ export class KeySpace {
     return this.wireIdentity(this.encode(key))
   }
 
-  /** Reject keys whose original bytes cannot be reproduced from a response or event. */
+  /** JSON peers can spell the same string with escapes or UTF-8. Keep
+   * numeric widths, compound keys and POF subject to exact wire identity. */
   fromBytes (bytes: Uint8Array, key: unknown = this.serializer.deserialize(bytes)): KeyIdentity {
     const encoded = this.encode(key)
-    if (!encoded.equals(bytes)) throw new TypeError('Key does not round-trip to the original wire bytes')
+    if (!encoded.equals(bytes) && !(this.serializer.format === 'json' && typeof key === 'string' &&
+        bytes[0] === encoded[0] && isUtf8(bytes) && this.serializer.deserialize(bytes) === key)) {
+      throw new TypeError('Key does not round-trip to the original wire bytes')
+    }
     return this.wireIdentity(encoded)
+  }
+
+  decode<K> (identity: KeyIdentity): K {
+    if (!identity.startsWith(this.prefix)) throw new TypeError('Key belongs to another cache')
+    return this.serializer.deserialize(Buffer.from(identity.slice(this.prefix.length), 'base64'))
   }
 
   /** Lookup only. Populate the index with validated fromKey/fromBytes identities. */

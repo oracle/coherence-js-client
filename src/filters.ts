@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2020, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -285,23 +285,13 @@ export namespace filter {
   }
 
   /**
-   * Filter which limits the scope of another filter according to the key
-   * association information.
+   * Restrict an outermost query to the given keys. Use the original
+   * predicate for listener subscriptions.
    *
-   * @remarks
-   * *Note 1:* This filter must be the outermost filter and cannot be used
-   * as a part of any composite filter (AndFilter, OrFilter, etc.)
-   * *Note 2:* This filter is intended to be processed only on the client
-   * side of the partitioned cache service.
-   *
-   * Example:
+   * @example
    * ```ts
-   * var filter = Filter.less('age', 40).associatedWith(10);
-   * map.values(filter).then(values => {
-   *   for (const entry of values) {
-   *     console.log(JSON.stringify(entry, null, 4));
-   *   }
-   * });
+   * const selected = Filters.less('age', 40).forKeys(new Set(['a', 'b']))
+   * const entries = await map.entries(selected)
    * ```
    */
   export class InKeySetFilter<K = any>
@@ -324,9 +314,14 @@ export namespace filter {
      * @param keys    the set of keys to limit the filter evaluation to
      */
     constructor (filter: Filter, keys: Set<K>) {
-      super('InKeySetFilter')
+      super(filterName('InKeySetFilter'))
       this.filter = filter
-      this.keys = keys
+      this.keys = new Set(keys)
+    }
+
+    /** JSON requires an array. The POF writer uses the Set directly. */
+    toJSON () {
+      return { '@class': this['@class'], filter: this.filter, keys: Array.from(this.keys) }
     }
   }
 
