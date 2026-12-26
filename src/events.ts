@@ -12,10 +12,8 @@ import {MapEventResponse, MapListenerRequest, MapListenerResponse} from './grpc/
 import {NamedCacheServiceClient} from './grpc/services_grpc_pb'
 import {NamedCache, NamedMap} from './named-cache-client'
 import {util} from './util'
-import {KeySpace} from './key-identity'
-import {PofKeyMap} from './pof-key-map'
-import {ConnectivityState} from "@grpc/grpc-js/build/src/connectivity-state";
-import {Session} from "./session";
+import {ListenerStream} from './listener-stream'
+import type {Session} from './session'
 
 export namespace event {
 
@@ -215,743 +213,241 @@ export namespace event {
     }
   }
 
-  type SubscriptionCallback = (uid: string, cookie: any, err?: Error | undefined) => void;
+  /** Gaps invalidate local state. READY follows the last recovery acknowledgement.
+   * It does not imply that events missed during the gap were replayed. */
+  export enum ListenerLifecycleEvent {
+    RESET = 'listener_reset',
+    READY = 'listener_ready'
+  }
 
-  /**
-   * MapEventsManager handles registration, de-registration of callbacks, and
-   * notification of {@link MapEvent}s to callbacks. Since multiple
-   * callbacks can be registered for a single key / filter, this class
-   * relies on another internal class called ListenerGroup which maintains the
-   * collection of callbacks.
-   *
-   * There are two maps that are maintained:
-   *
-   * 1. A Map of string keys mapped to a ListenerGroup, which is used to identify the
-   * group of callbacks for a single key. We stringify the key since Javascript
-   * is not the same as Java's equals().
-   *
-   * 2. A Map of filter => ListenerGroup that is used to identify the group of
-   * callbacks for a MapEventFilter.
-   *
-   * When a filter is subscribed, the server responds with a unique filterID.
-   * This filterID is what is specified is a MapEvent. So, this class maintains
-   * a third Map of filterID to ListenerGroup for efficiently identifying the
-   * ListenerGroup for a filterID.
-   *
-   * This class also lazily creates the "events" stream (a bidi stream). When
-   * the first callback is registered, this class calls the "events()" method
-   * on the NamedCacheClient and obtains the duplex stream. Similarly, it
-   * closes the stream when the last callback is unregistered.
-   *
-   * @internal
-   */
+  type Group<K, V> = {
+    target: util.ListenerTarget
+    listeners: Map<MapListener<K, V>, boolean>
+    lite: boolean
+    filterId: number
+  }
+
+  // Node wraps once handlers in rawListeners. Invoke each wrapper independently
+  // so a throwing or rejected callback cannot block another subscription.
+  function notify (listener: EventEmitter, type: string, value: unknown): void {
+    const warn = (error: unknown) => process.emitWarning(error instanceof Error ? error : String(error))
+    for (const handler of listener.rawListeners(type)) {
+      try {
+        const result = handler.call(listener, value)
+        if (result) Promise.resolve(result).catch(warn)
+      } catch (error) {
+        warn(error)
+      }
+    }
+  }
+
+  /** @internal One v0 stream per cache handle. Committed memberships survive
+   * reconnects. Routes belong only to the active stream, including provisional
+   * registrations that may receive events before their subscription ACK. */
   export class MapEventsManager<K, V> {
-    /**
-     * A singleton for a resolved Promise.
-     */
-    private static RESOLVED = Promise.resolve()
+    private readonly reqFactory: util.RequestFactory<K, V>
+    private readonly groups = new Map<string, Group<K, V>>()
+    private readonly routes = new Map<string, Group<K, V>>()
+    private current?: ListenerStream
+    private retry?: NodeJS.Timeout
+    private retryDelay = 100
+    private closed = false
+    private generation = 0
 
-    /**
-     * A singleton MapEventFilter for an Always filter.
-     */
-    private static DEFAULT_FILTER = new filter.MapEventFilter(filter.MapEventFilter.ALL, filter.AlwaysFilter.INSTANCE)
-
-    /**
-     * The map name for which events are received.
-     */
-    protected mapName: string
-
-    /**
-     * The gRPC service client.
-     */
-    protected client: NamedCacheServiceClient
-
-    /**
-     * The `NamedMap` used as the *source* of the events.
-     */
-    protected namedMap: NamedMap<K, V>
-
-    /**
-     * Request factory.
-     */
-    protected reqFactory: util.RequestFactory<K, V>
-
-    /**
-     * A Promise for lazily creating the duplex stream. The streamPromise
-     * will resolve to a ClientDuplexStream<MapListenerRequest, MapListenerResponse>
-     * that will be used by this class to send subscriptions and to receive all events.
-     */
-    private streamPromise: Promise<ClientDuplexStream<MapListenerRequest, MapListenerResponse> | null> | null = null
-
-    /**
-     * Used to track if a cancel call was due to this object
-     * initiating a channel close.
-     */
-    private markedForClose = false
-
-    /**
-     * A Map containing the outstanding subscriptions. When the corresponding
-     * MapListenerResponse is received (for a SubscriptionRequest) then the
-     * registered callback is invoked.
-     */
-    private pendingSubscriptions = new Map<string, SubscriptionCallback>()
-
-    /**
-     * The Map of keys => set of listeners (ListenerGroup).
-     */
-    private keyMap: Map<K, ListenerGroup<K, V>>
-
-    /**
-     * The Map of MapEventFilter => set of listeners (ListenerGroup).
-     */
-    private filterMap: Map<filter.Filter, ListenerGroup<K, V>>
-
-    /**
-     * A Map of filter ID =>  ListenerGroup.
-     */
-    private filterId2ListenerGroup: Map<number, ListenerGroup<K, V>>
-
-    /**
-     * The serializer to apply when ser/deser map events.
-     */
-    private readonly serializer: util.Serializer
-
-    /**
-     * The {@link EventEmitter}.
-     */
-    private emitter: EventEmitter
-
-    /**
-     * The `Session` associated with this event stream.
-     *
-     * @private
-     */
-    private session: Session;
-
-    /**
-     * Callback for session reconnect events.
-     * @private
-     */
-    private readonly onReconnect: () => void
-
-    /**
-     * Callback for session disconnect events.
-     * @private
-     */
-    private readonly onDisconnect: () => void
-
-    /**
-     * Constructs a new `MapEventsManager`
-     *
-     * @param namedMap    the {@link NamedMap} to manage events for
-     * @param session     the associated {@link Session}
-     * @param client      the `gRPC` interface for making requests
-     * @param serializer  the {@link util.Serializer} used by this map
-     * @param emitter     the `EventEmitter` to use
-     */
-    constructor (namedMap: NamedMap<K, V>, session: Session, client: NamedCacheServiceClient, serializer: util.Serializer, emitter: EventEmitter) {
-      this.mapName = namedMap.name
-      this.client = client
-      this.namedMap = namedMap
-      this.serializer = serializer
-      this.emitter = emitter
-      this.session = session;
-
-      // Initialize internal data structures.
-      const space = 'keySpace' in namedMap && namedMap.keySpace instanceof KeySpace ? namedMap.keySpace : new KeySpace(serializer)
-      this.keyMap = serializer.format === 'pof' ? new PofKeyMap(space) : new Map()
-      this.filterMap = new Map()
-      this.filterId2ListenerGroup = new Map()
-      this.reqFactory = new util.RequestFactory(this.mapName, session.scope, serializer)
-      this.streamPromise = this.ensureStream()
-
-      this.onDisconnect = async () => {
-        let st: ClientDuplexStream<MapListenerRequest, MapListenerResponse> | null = null;
-        try {
-          st = await this.streamPromise
-        } catch (err: any) {
-          // ignore
-        }
-        if (st !== null) {
-          st.cancel()
-        }
-        this.streamPromise = null;
-      }
+    constructor (private readonly namedMap: NamedMap<K, V>, private readonly session: Session,
+                 private readonly client: NamedCacheServiceClient, private readonly serializer: util.Serializer,
+                 private readonly emitter: EventEmitter) {
+      this.reqFactory = new util.RequestFactory(namedMap.name, session.scope, serializer)
       session.on(SessionLifecycleEvent.DISCONNECTED, this.onDisconnect)
-
-      this.onReconnect = () => {
-        this.keyMap.forEach(async value =>  {
-          await value.doSubscribe(value.registeredIsLite)
-        })
-        this.filterMap.forEach(async value => {
-          await value.doSubscribe(value.registeredIsLite)
-        })
-      }
       session.on(SessionLifecycleEvent.RECONNECTED, this.onReconnect)
+      this.open()
     }
 
-    /**
-     * Create a BiDi stream lazily.
-     */
-    ensureStream (): Promise<ClientDuplexStream<MapListenerRequest, MapListenerResponse> | null> {
-      const self = this
-      if (self.streamPromise == null) {
-        self.streamPromise = new Promise((resolve) => {
-          self.client.waitForReady(Date.now() + this.session.options.readyTimeoutInMillis, (err) => {
-            if (err) {
-              this.streamPromise = this.ensureStream()
-              resolve(null)
-            }
-            const bidiStream = self.client.events()
+    private readonly onDisconnect = () => this.current?.fail(new Error('Listener stream disconnected'))
+    private readonly onReconnect = () => { if (!this.closed) this.open() }
 
-            bidiStream.on('data', (resp) => self.handleResponse(resp))
-            bidiStream.on('error', (err) => self.onError(err))
+    private open (): ListenerStream {
+      if (this.closed) throw new Error('Listener manager closed')
+      if (this.current) return this.current
+      clearTimeout(this.retry)
+      const { readyTimeoutInMillis, requestTimeoutInMillis } = this.session.options
+      this.generation++
+      this.current = new ListenerStream(this.client, readyTimeoutInMillis, requestTimeoutInMillis,
+        this.reqFactory.mapEventSubscribe(), response => this.handleResponse(response),
+        stream => this.restore(stream), error => this.lost(error))
+      return this.current
+    }
 
-            // Create a SubscribeRequest (with RequestType.INIT)
-            const request = self.reqFactory.mapEventSubscribe()
-            const initUid = request.getUid()
+    async ensureStream (): Promise<ClientDuplexStream<MapListenerRequest, MapListenerResponse>> {
+      return this.open().ready
+    }
 
-            // If we received a successful subscribed response,
-            // the connection is initialized. So resolve it.
-            resolve(bidiStream)
+    private lost (error: Error): void {
+      this.current = undefined
+      this.routes.clear()
+      if (this.closed) return
+      // A stream can fail on a healthy channel without a session reconnect.
+      this.retry = setTimeout(this.onReconnect, this.retryDelay)
+      this.retry.unref()
+      this.retryDelay = Math.min(this.retryDelay * 2, 5000)
+      this.emitter.emit(ListenerLifecycleEvent.RESET, error)
+      this.signal(this.groups.values(), ListenerLifecycleEvent.RESET)
+    }
 
-            // Setup pending subscriptions map so that when the
-            // subscribe response comes back, or an error occurs
-            // we can resolve or reject the connection.
-            self.pendingSubscriptions.set(initUid, (uid, resp, err) => {
-              self.pendingSubscriptions.delete(uid)
-              if (err) {
-                this.streamPromise = this.ensureStream()
-                resolve(null)
-              } else {
-                // If we received a successful subscribed response,
-                // the connection is initialized. So resolve it.
-                resolve(bidiStream)
-              }
-            })
-
-            // Now that we have set up the pending subscriptions map,
-            // write the init request.
-            bidiStream.write(request)
-          })
-        })
+    private async restore (stream: ListenerStream): Promise<void> {
+      for (const group of this.groups.values()) {
+        await this.subscribe(stream, group)
       }
-
-      return self.streamPromise
+      stream.check()
+      this.retryDelay = 100
+      this.signal(this.groups.values(), ListenerLifecycleEvent.READY)
     }
 
-    /**
-     * Process incoming `gRPC` `MapListenerResponse`s.
-     *
-     * @param resp  the `gRPC` `MapListenerResponse` to process
-     */
-    handleResponse (resp: MapListenerResponse) {
-      switch (resp.getResponseTypeCase()) {
-        case MapListenerResponse.ResponseTypeCase.SUBSCRIBED:
-        case MapListenerResponse.ResponseTypeCase.UNSUBSCRIBED:
-          const uid = resp.hasSubscribed()
-            ? resp.getSubscribed()?.getUid()
-            : resp.getUnsubscribed()?.getUid()
+    private signal (groups: Iterable<Group<K, V>>, type: ListenerLifecycleEvent): void {
+      const listeners = new Set<MapListener<K, V>>()
+      for (const group of groups) {
+        for (const listener of group.listeners.keys()) listeners.add(listener)
+      }
+      for (const listener of listeners) notify(listener, type, this.generation)
+    }
 
-          if (uid) {
-            const callback = this.pendingSubscriptions.get(uid)
-            this.pendingSubscriptions.delete(uid)
-            if (callback) {
-              callback(uid, resp)
-            }
-          }
-          break
-
-        case MapListenerResponse.ResponseTypeCase.DESTROYED:
-          if (resp.hasDestroyed() && resp.getDestroyed()?.getCache() == this.mapName) {
-            this.emitter.emit(MapLifecycleEvent.DESTROYED, this.mapName)
-          }
-          break
-
-        case MapListenerResponse.ResponseTypeCase.TRUNCATED:
-          if (resp.hasTruncated() && resp.getTruncated()?.getCache() == this.mapName) {
-            this.emitter.emit(MapLifecycleEvent.TRUNCATED, this.mapName)
-          }
-          break
-
-        case MapListenerResponse.ResponseTypeCase.EVENT:
-          if (resp.hasEvent()) {
-            const event = resp.getEvent()
-            if (event) {
-              const mapEvent = new MapEvent(this.namedMap, event, this.serializer)
-
-              for (const id of event.getFilteridsList()) {
-                const group = this.filterId2ListenerGroup.get(id)
-
-                if (group) {
-                  group.notifyListeners(mapEvent)
-                }
-              }
-
-              const keyGroup = this.keyMap instanceof PofKeyMap
-                ? this.keyMap.getByBytes(event.getKey_asU8())
-                : this.keyMap.get(mapEvent.key)
-              if (keyGroup) {
-                keyGroup.notifyListeners(mapEvent)
-              }
-            }
-          }
-          break
+    handleResponse (response: MapListenerResponse): void {
+      const change = response.getEvent()
+      const name = this.namedMap.name
+      if (change) {
+        this.dispatch(change)
+      } else if (response.getDestroyed()?.getCache() === name) {
+        this.emitter.emit(MapLifecycleEvent.DESTROYED, name)
+      } else if (response.getTruncated()?.getCache() === name) {
+        this.emitter.emit(MapLifecycleEvent.TRUNCATED, name)
+      } else {
+        this.current?.acknowledge(response)
       }
     }
 
-    /**
-     * Registers the specified listener to listen for events matching the provided key.
-     *
-     * @param listener    the {@link MapListener}
-     * @param key         the map key to listen to
-     * @param isLite      `true` if the event should only include the key, or `false`
-     *                    if the event should include old and new values as well as the key
-     */
-    async registerKeyListener (listener: event.MapListener<K, V>, key: K, isLite: boolean = false): Promise<void> {
-      let group = this.keyMap.get(key)
-      if (!group) {
-        // Reconnects and removal must use the original key even if the caller mutates it.
-        if (this.keyMap instanceof PofKeyMap) {
-          const bytes = this.serializer.serialize(key)
-          const copy = this.serializer.deserialize(bytes)
-          group = new KeyListenerGroup(this, copy)
-          this.keyMap.setFromBytes(bytes, copy, group)
-        } else {
-          group = new KeyListenerGroup(this, key)
-          this.keyMap.set(key, group)
+    private dispatch (change: MapEventResponse): void {
+      const type = [undefined, MapEventType.INSERT, MapEventType.UPDATE, MapEventType.DELETE][change.getId()]
+      if (!type || !change.getKey_asU8().length) {
+        this.current?.fail(new Error('Invalid map event'))
+        return
+      }
+      const targets = change.getFilteridsList().map(id => 'filter:' + id)
+      targets.push('key:' + Buffer.from(change.getKey_asU8()).toString('base64'))
+      for (const target of targets) {
+        const group = this.routes.get(target)
+        if (!group) continue
+        for (const listener of group.listeners.keys()) {
+          notify(listener, type, new MapEvent(this.namedMap, change, this.serializer))
         }
       }
-
-      return group.addListener(listener, isLite)
     }
 
-    /**
-     * Removes the registration of the listener for the provided key.
-     *
-     * @param listener    the {@link MapListener}
-     * @param key         the key associated with the listener
-     */
-    async removeKeyListener (listener: event.MapListener<K, V>, key: K): Promise<void> {
-      const group = this.keyMap.get(key)
-      if (group) {
-        return group.removeListener(listener)
-      }
-
-      return MapEventsManager.RESOLVED
+    async registerKeyListener (listener: MapListener<K, V>, key: K, lite = false, signal?: AbortSignal): Promise<void> {
+      return this.change(listener, this.reqFactory.listenerTarget(key), lite, signal)
     }
 
-    /**
-     * Registers the specified listener to listen for events matching the provided filter.
-     *
-     * @param listener    the {@link MapListener}
-     * @param mapFilter   the {@link filter} associated with the listener
-     * @param isLite      `true` if the event should only include the key, or `false`
-     *                    if the event should include old and new values as well as the key
-     */
-    registerFilterListener (listener: event.MapListener<K, V>, mapFilter: Filter | null, isLite: boolean = false): Promise<void> {
+    async removeKeyListener (listener: MapListener<K, V>, key: K, signal?: AbortSignal): Promise<void> {
+      return this.change(listener, this.reqFactory.listenerTarget(key), undefined, signal)
+    }
+
+    private eventFilter (predicate: Filter | null): filter.MapEventFilter<K, V> {
       if (this.serializer.format === 'pof') {
-        return Promise.reject(new TypeError('POF filter listeners are unsupported. Supply a key'))
+        throw new TypeError('POF filter listeners are unsupported. Supply a key')
       }
-      const filter = mapFilter == null ? MapEventsManager.DEFAULT_FILTER : mapFilter
-
-      let group = this.filterMap.get(filter)
-      if (!group) {
-        group = new FilterListenerGroup<K, V>(this, filter)
-        this.filterMap.set(filter, group)
-      }
-
-      return group.addListener(listener, isLite)
+      return predicate instanceof filter.MapEventFilter
+        ? predicate
+        : new filter.MapEventFilter(filter.MapEventFilter.ALL, predicate ?? filter.AlwaysFilter.INSTANCE)
     }
 
-    /**
-     * Removes the registration of the listener for the provided filter.
-     *
-     * @param listener    the {@link MapListener}
-     * @param mapFilter   the {@link filter.MapEventFilter} associated with the listener
-     */
-    removeFilterListener (listener: event.MapListener<K, V>, mapFilter: filter.MapEventFilter<K, V> | null): Promise<void> {
-      const filter = mapFilter == null ? MapEventsManager.DEFAULT_FILTER : mapFilter
-
-      const group = this.filterMap.get(filter)
-      if (!group) {
-        return MapEventsManager.RESOLVED
-      }
-
-      return group.removeListener(listener)
+    async registerFilterListener (listener: MapListener<K, V>, predicate: Filter | null, lite = false, signal?: AbortSignal): Promise<void> {
+      return this.change(listener, this.reqFactory.listenerTarget(this.eventFilter(predicate)), lite, signal)
     }
 
-    /**
-     * Write the provided `gRPC` `MapListenerRequest`.
-     *
-     * @param request the `gRPC` `MapListenerRequest`
-     *
-     */
-    writeRequest (request: MapListenerRequest): Promise<void> {
-      const self = this
-      return this.ensureStream()
-        .then((stream: ClientDuplexStream<MapListenerRequest, MapListenerResponse> | null) => {
-          return new Promise<void>((resolve) => {
-            if (!stream) {
-              resolve()
-            } else {
-              self.pendingSubscriptions.set(request.getUid(), (uid, resp, err) => {
-                self.pendingSubscriptions.delete(uid)
-                if (err) {
-                  this.streamPromise = this.ensureStream()
-                }
-                resolve()
-              })
-              stream.write(request)
-            }
-          })
+    async removeFilterListener (listener: MapListener<K, V>, predicate: Filter | null, signal?: AbortSignal): Promise<void> {
+      return this.change(listener, this.reqFactory.listenerTarget(this.eventFilter(predicate)), undefined, signal)
+    }
+
+    // The v0 proxy maintains one record per equal filter. Share the exact wire
+    // selector and request full events as long as any member needs values.
+    private change (listener: MapListener<K, V>, target: util.ListenerTarget, lite?: boolean, signal?: AbortSignal): Promise<void> {
+      const id = target.kind + ':' + target.bytes.toString('base64')
+      const stream = this.open()
+      return stream.run(async () => {
+        const prior = this.groups.get(id)
+        if (prior?.listeners.get(listener) === lite) return
+        const listeners = new Map(prior?.listeners)
+        if (lite === undefined) listeners.delete(listener)
+        else listeners.set(listener, lite)
+        const next = { target, listeners, lite: !Array.from(listeners.values()).includes(false), filterId: 0 }
+        if (prior && listeners.size && prior.lite === next.lite) {
+          prior.listeners = listeners
+          return
+        }
+        await this.replace(stream, id, prior, next)
+      }, signal)
+    }
+
+    private async replace (stream: ListenerStream, id: string, prior: Group<K, V> | undefined, next: Group<K, V>): Promise<void> {
+      if (prior) {
+        const remove = this.reqFactory.listenerRequest(prior.target, false, prior.lite, prior.filterId)
+        await stream.send(remove, error => {
+          if (!error) this.routes.delete(this.route(prior))
         })
+        stream.check()
+        if (!next.listeners.size) {
+          this.groups.delete(id)
+          return
+        }
+        this.signal([prior], ListenerLifecycleEvent.RESET)
+      }
+      try {
+        await this.subscribe(stream, next)
+        stream.check()
+        this.groups.set(id, next)
+        if (prior) this.signal([next], ListenerLifecycleEvent.READY)
+      } catch (error) {
+        // If the proxy rejected a mode change after removing the old route,
+        // restore the previously acknowledged membership before returning.
+        if (prior && this.current === stream) await this.rollback(stream, prior)
+        throw error
+      }
     }
 
-    /**
-     * Close this event stream.
-     */
+    private async rollback (stream: ListenerStream, prior: Group<K, V>): Promise<void> {
+      try {
+        await this.subscribe(stream, prior)
+        stream.check()
+        this.signal([prior], ListenerLifecycleEvent.READY)
+      } catch (error) {
+        stream.fail(error as Error)
+      }
+    }
+
+    private route (group: Group<K, V>): string {
+      return group.target.kind === 'filter' ? 'filter:' + group.filterId : 'key:' + group.target.bytes.toString('base64')
+    }
+
+    private async subscribe (stream: ListenerStream, group: Group<K, V>): Promise<void> {
+      stream.check()
+      const request = this.reqFactory.listenerRequest(group.target, true, group.lite)
+      group.filterId = request.getFilterid()
+      const route = this.route(group)
+      this.routes.set(route, group)
+      // grpc-js may deliver another event in the same turn as a rejection.
+      await stream.send(request, error => {
+        if (error) this.routes.delete(route)
+      })
+      stream.check()
+    }
+
     async closeEventStream (): Promise<void> {
-      const self = this
-      if (!self.markedForClose && self.streamPromise != null) {
-        self.markedForClose = true
-        let bidiStream: ClientDuplexStream<MapListenerRequest, MapListenerResponse> | null = null;
-        try {
-          bidiStream = await self.streamPromise;
-        } catch (err: any) {
-        }
-
-        self.session.removeListener(SessionLifecycleEvent.CONNECTED, self.onReconnect)
-        self.session.removeListener(SessionLifecycleEvent.RECONNECTED, self.onReconnect)
-        self.session.removeListener(SessionLifecycleEvent.DISCONNECTED, self.onDisconnect)
-
-        await new Promise<void>((resolve) => {
-          // Add an event handler for 'error' as calling cancel() on
-          // the bidi stream will result in a CANCELLED status.
-          if (bidiStream) {
-            bidiStream.on('error', (err) => {
-              if (err.toString().indexOf('CANCELLED')) {
-                self.streamPromise = null
-                resolve()
-              }
-            })
-            bidiStream.end()
-          }
-          resolve()
-        })
-      }
-      return Promise.resolve()
-    }
-
-    /**
-     * Remove key from key group.
-     *
-     * @param key the key to remove
-     */
-    keyGroupUnsubscribed (key: K): void {
-      this.keyMap.delete(key)
-    }
-
-    /**
-     * Add the filter ID and the group to the ID -> group mapping.
-     *
-     * @param filterId  the filter ID
-     * @param group     the listener group
-     */
-    filterGroupSubscribed (filterId: number, group: ListenerGroup<K, V>): void {
-      this.filterId2ListenerGroup.set(filterId, group)
-    }
-
-    /**
-     * Unsubscribe the filter ID and filter from their associated maps.
-     *
-     * @param filterId  the filter ID
-     * @param filter    the filter
-     */
-    filterGroupUnsubscribed (filterId: number, filter: filter.MapEventFilter<K, V>): void {
-      this.filterId2ListenerGroup.delete(filterId)
-      this.filterMap.delete(filter)
-    }
-
-    /**
-     * Handles stream errors.
-     *
-     * @param err  the stream error
-     */
-    private onError(err: Error) {
-      if (!this.markedForClose) {
-        if (this.client.getChannel().getConnectivityState(false) == ConnectivityState.READY) {
-          // stream cancellation, but channel still okay
-          this.streamPromise = null;
-          this.keyMap.forEach(async value => {
-            await value.doSubscribe(value.registeredIsLite)
-          })
-          this.filterMap.forEach(async value => {
-            await value.doSubscribe(value.registeredIsLite)
-          })
-        }
-      }
-    }
-  }
-
-  /**
-   * Manages a collection of MapEventListeners. Handles sending out
-   * MapListenerRequest subscriptions / un-subscriptions.  Also, handles
-   * notification of all the registered listeners.
-   */
-  abstract class ListenerGroup<K, V> {
-    /**
-     * Internal: A singleton resolved Promise.
-     */
-    private static RESOLVED = Promise.resolve()
-
-    /**
-     * The key or the filter for which this group of callbacks will
-     * receive events.
-     */
-    keyOrFilter: K | filter.Filter
-
-    /**
-     * The current value of isLite that is registered with the cache.
-     * If a new listener is added to the group that requires isLite == false
-     * but if the registeredIsLite is true, then a re-registration occurs.
-     *
-     * Similarly, if a listener is removed whose isLite == false but if all the
-     * remaining listeners are interested in only isLite == true, then a
-     * re-registration occurs.
-     */
-    registeredIsLite: boolean = true
-
-    /**
-     * A map of all callbacks in this group. Each callback has a isLite
-     * flag.
-     */
-    listeners: Map<event.MapListener<K, V>, { isLite: boolean }> = new Map()
-
-    /**
-     * Number of callbacks who are registered with isLite == false.
-     * If this transitions from zero to non-zero (or vice versa), then
-     * a re-registration happens is the current registeredIsLite is true.
-     */
-    isLiteFalseCount: number = 0
-
-    /**
-     * Reference to MapEventsManager.
-     */
-    helper: MapEventsManager<K, V>
-
-    /**
-     * Constructs a new `ListenerGroup`.
-     *
-     * @param helper       the {@link MapEventsManager}
-     * @param keyOrFilter  the key or filter for this group of listeners
-     */
-    protected constructor (helper: MapEventsManager<K, V>, keyOrFilter: K | filter.Filter) {
-      this.helper = helper
-      this.keyOrFilter = keyOrFilter
-    }
-
-    /**
-     * Add a callback to this group. This causes a subscription message
-     * to be sent through the stream if (a) either this is the first
-     * callback, or (b) the isLite param is false but all the previous
-     * callback have isLite == true.
-     *
-     * @param listener    the {@link MapListener}
-     * @param isLite      `true` if the event should only include the key, or `false`
-     *                    if the event should include old and new values as well as the key
-     */
-    async addListener (listener: event.MapListener<K, V>, isLite: boolean): Promise<void> {
-      // Check if this callback is already registered.
-      const prevStatus = this.listeners.get(listener)
-
-      if (prevStatus?.isLite === isLite) {
-        // This listener is registered with the same isLite status.
-        // So, nothing to do.
-        return ListenerGroup.RESOLVED
-      }
-
-      this.listeners.set(listener, { isLite })
-      if (!isLite) {
-        this.isLiteFalseCount++
-      }
-
-      const size = this.listeners.size
-
-      // We need registration request only if the current
-      // set of listeners are all using isLite == true, but
-      // the new listener is requesting isLite = false. So we need to
-      // send a new registration request with the new isLite flag.
-      const requireRegistrationRequest = size === 1 || this.registeredIsLite && !isLite
-      const self = this
-
-      if (requireRegistrationRequest) {
-        this.registeredIsLite = isLite
-        if (size && size > 1) {
-          // A change in isLite; So need to do re-registration
-          await self.doUnsubscribe()
-        }
-        await self.doSubscribe(isLite)
-      }
-
-      return ListenerGroup.RESOLVED
-    }
-
-    /**
-     * Remove the specified callback from this group.
-     *
-     @param listener  the {@link MapListener}
-     */
-    async removeListener (listener: event.MapListener<K, V>): Promise<void> {
-      // note: handlers should never be undefined, but the compiler forces optional chaining
-      const prevStatus = this.listeners.get(listener)
-
-      if (!prevStatus || this.listeners.size === 0) {
-        // This listener was never registered.
-        return ListenerGroup.RESOLVED
-      }
-
-      this.listeners.delete(listener)
-
-      if (this.listeners.size == 0) {
-        // This was the last callback.
-        return await this.doUnsubscribe()
-      }
-
-      if (!prevStatus.isLite) {
-        // We removed a isLite == false callback.
-        this.isLiteFalseCount--
-
-        if (this.isLiteFalseCount == 0) {
-          await this.doUnsubscribe()
-          await this.doSubscribe(true /* isLite is true */)
-        }
-      }
-
-      return ListenerGroup.RESOLVED
-    }
-
-    /**
-     * Send a `gRPC` `MapListenerRequest` to subscribe the key or filter.
-     *
-     * @param isLite `true` if the event should only include the key, or `false`
-     *               if the event should include old and new values as well as the key
-     */
-    async doSubscribe (isLite: boolean): Promise<void> {
-      // @ts-ignore
-      const request = this.helper.reqFactory.mapListenerRequest(true, this.keyOrFilter, isLite)
-      await this.helper.writeRequest(request)
-      this.postSubscribe(request)
-    }
-
-    /**
-     * Send a `gRPC` `MapListenerRequest` to unsubscribe the key or filter.
-     */
-    async doUnsubscribe (): Promise<void> {
-      // @ts-ignore
-      const request = this.helper.reqFactory.mapListenerRequest(false, this.keyOrFilter)
-      await this.helper.writeRequest(request)
-
-      this.postUnsubscribe(request)
-    }
-
-    /**
-     * Notify all relevant listeners with the provided event.
-     *
-     * @param mapEvent the {@link MapEvent}
-     */
-    notifyListeners (mapEvent: MapEvent): void {
-      for (const listener of this.listeners.keys()) {
-        switch (mapEvent.id) {
-          case MapEvent.ENTRY_DELETED:
-            listener.emit(MapEventType.DELETE, mapEvent)
-            break
-          case MapEvent.ENTRY_INSERTED:
-            listener.emit(MapEventType.INSERT, mapEvent)
-            break
-          case MapEvent.ENTRY_UPDATED:
-            listener.emit(MapEventType.UPDATE, mapEvent)
-            break
-        }
-      }
-    }
-
-    /**
-     * Custom actions that implementations may need to make after a subscription has been completed.
-     *
-     * @param request the `gRPC` `MapListenerRequest` that was used to subscribe
-     */
-    abstract postSubscribe (request: MapListenerRequest): void;
-
-    /**
-     * Custom actions that implementations may need to make after an unsubscription has been completed.
-     *
-     * @param request the `gRPC` `MapListenerRequest` that was used to unsubscribe
-     */
-    abstract postUnsubscribe (request: MapListenerRequest): void;
-  }
-
-  /**
-   * A {@link ListenerGroup} for key-based listeners.
-   * @internal
-   */
-  class KeyListenerGroup<K, V>
-    extends ListenerGroup<K, V> {
-
-    /**
-     * Constructs a new `KeyListenerGroup`.
-     *
-     * @param helper  the {@link MapEventsManager}
-     * @param key     they group key
-     */
-    constructor (helper: MapEventsManager<K, V>, key: K) {
-      super(helper, key)
-    }
-
-    /**
-     * @inheritDoc
-     */
-    postSubscribe (request: MapListenerRequest): void {
-    }
-
-    /**
-     * @inheritDoc
-     */
-    postUnsubscribe (request: MapListenerRequest): void {
-      // @ts-ignore
-      const key = this.helper.serializer.deserialize(request.getKey())
-      this.helper.keyGroupUnsubscribed(key)
-    }
-  }
-
-  /**
-   * A {@link ListenerGroup} for filter-based listeners.
-   * @internal
-   */
-  class FilterListenerGroup<K, V>
-    extends ListenerGroup<K, V> {
-    /**
-     * Constructs a new `KeyListenerGroup`.
-     *
-     * @param helper  the {@link MapEventsManager}
-     * @param filter  the group filter
-     */
-    constructor (helper: MapEventsManager<K, V>, filter: Filter) {
-      super(helper, filter)
-    }
-
-    /**
-     * @inheritDoc
-     */
-    postSubscribe (request: MapListenerRequest): void {
-      this.helper.filterGroupSubscribed(request.getFilterid(), this)
-    }
-
-    /**
-     * @inheritDoc
-     */
-    postUnsubscribe (request: MapListenerRequest): void {
-      this.helper.filterGroupUnsubscribed(request.getFilterid(), this.keyOrFilter as filter.MapEventFilter<K, V>)
+      if (this.closed) return
+      this.closed = true
+      clearTimeout(this.retry)
+      this.session.removeListener(SessionLifecycleEvent.RECONNECTED, this.onReconnect)
+      this.session.removeListener(SessionLifecycleEvent.DISCONNECTED, this.onDisconnect)
+      this.current?.fail(new Error('Listener manager closed'))
+      this.groups.clear()
     }
   }
 
