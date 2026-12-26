@@ -7,9 +7,10 @@
 
 const assert = require('node:assert/strict')
 const { describe, it } = require('mocha')
-const { util, filter, Filters, Extractors, Processors, Aggregators, SafeComparator } = require('../lib')
+const { util, event, filter, Filters, Extractors, Processors, Aggregators, SafeComparator } = require('../lib')
 const { NamedCacheClient } = require('../lib/named-cache-client')
 const { PofContext } = require('../lib/pof-context')
+const { MapEventResponse } = require('../lib/grpc/messages_pb')
 const { PofSerializer } = require('../lib/pof')
 const { Account, accountType } = require('./pof/account')
 
@@ -99,6 +100,17 @@ describe('Native POF request controls', () => {
       '158f0100004129018601000034004001410a4040')
     assert.throws(() => wire(event), /Unsupported POF filter/)
     assert.throws(() => factory.mapListenerRequest(true, Filters.event(gt, 64)), /mask/)
+  })
+
+  it('accepts both absent v0 fields and a framed POF null in full updates', () => {
+    for (const bytes of [Buffer.alloc(0), Buffer.from('1564', 'hex')]) {
+      const response = new MapEventResponse().setId(2).setKey(serializer.serialize('a'))
+        .setOldvalue(bytes).setNewvalue(bytes)
+      const update = new event.MapEvent({ name: 'events' }, response, serializer)
+      assert.equal(update.key, 'a')
+      assert.equal(update.oldValue, null)
+      assert.equal(update.newValue, null)
+    }
   })
 
   it('refuses unrecognized subtypes, aliases and unsupported nested controls', () => {

@@ -5,59 +5,61 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
-// Wire check for MapEventFilter. Public listener recovery is tracked separately in #204.
+// Public v0 MapEventFilter checks against the Java S3 scenarios.
 const assert = require('node:assert/strict')
 const { randomUUID } = require('node:crypto')
+const { EventEmitter, once, on } = require('node:events')
 const { readFileSync } = require('node:fs')
 const { describe, it, beforeEach, afterEach } = require('mocha')
-const { Session, Filters, Extractors } = require('../../lib')
+const { Session, Filters, Extractors, event } = require('../../lib')
 const readManifest = require('./manifest')
 
 const { masks, events } = readManifest(readFileSync(process.env.S1_MANIFEST)).view
 const predicate = Filters.greater(Extractors.identity(), 10)
 
-// An independent v0 stream with one outstanding operation. No client-side predicate
-// evaluation or event replay. Fail if the next message is not the expected ACK/event.
+const { READY, RESET } = event.ListenerLifecycleEvent
+const select = action => Filters.event(predicate, masks[action])
+
+// Buffer delivery before each write resolves. The tagged listener verifies
+// the actual route chosen by the v0 client, including both filter IDs.
 async function listen (cache, actions, run) {
-  const factory = cache.getRequestFactory()
-  const stream = cache.client.events({ deadline: Date.now() + 10000 })
-  const messages = stream[Symbol.asyncIterator]()
-  const ids = {}
-  async function next () {
-    const { done, value } = await messages.next()
-    assert.equal(done, false)
-    assert.equal(value.hasError(), false, JSON.stringify(value.toObject()))
-    return value
-  }
-  async function subscribe (request) {
-    stream.write(request)
-    assert.equal((await next()).getSubscribed()?.getUid(), request.getUid())
-  }
+  const delivered = new EventEmitter()
+  const messages = on(delivered, 'event', { signal: AbortSignal.timeout(12000) })
+  const listeners = new Map()
   async function expect (key, action, oldValue, newValue) {
-    const event = (await next()).getEvent()
-    assert.ok(event)
-    assert.deepEqual(event.getFilteridsList(), [ids[action]])
-    assert.equal(factory.serializer.deserialize(event.getKey_asU8()), key)
-    assert.equal(event.getId(), oldValue === null ? 1 : newValue === null ? 3 : 2)
+    const { value: [route, change] } = await messages.next()
+    assert.equal(route, action)
+    assert.equal(change.key, key)
+    assert.equal(change.id, oldValue === null ? 1 : newValue === null ? 3 : 2)
     if (action === 'upsert') {
-      assert.equal(factory.serializer.deserialize(event.getNewvalue_asU8()), newValue)
-      if (oldValue !== null) assert.equal(factory.serializer.deserialize(event.getOldvalue_asU8()), oldValue)
+      assert.equal(change.newValue, newValue)
+      assert.equal(change.oldValue, oldValue)
     } else if (actions.length === 1) {
-      assert.equal(event.getOldvalue_asU8().length, 0)
-      assert.equal(event.getNewvalue_asU8().length, 0)
+      assert.equal(change.oldValue, null)
+      assert.equal(change.newValue, null)
     }
   }
   try {
-    await subscribe(factory.mapEventSubscribe())
     for (const action of actions) {
-      const request = factory.mapListenerRequest(true, Filters.event(predicate, masks[action]), action === 'remove')
-      ids[action] = request.getFilterid()
-      await subscribe(request)
+      const listener = new event.MapListener()
+      for (const type of Object.values(event.MapEventType)) {
+        listener.on(type, change => delivered.emit('event', action, change))
+      }
+      await cache.addMapListener(listener, select(action), action === 'remove')
+      listeners.set(action, listener)
     }
-    await run(expect)
+    await run(expect, listeners)
   } finally {
-    stream.cancel()
+    await messages.return()
+    for (const [action, listener] of listeners) {
+      await cache.removeMapListener(listener, select(action))
+    }
   }
+}
+
+async function snapshot (cache) {
+  const entries = await cache.entries(predicate)
+  return new Map([...entries].map(e => [e.key, e.value]))
 }
 
 for (const storage of ['pof', 'java']) {
@@ -89,6 +91,55 @@ for (const storage of ['pof', 'java']) {
           await source.delete('k')
           await expect('k', 'remove', 31, null)
         }
+      })
+    })
+
+    it('repairs missed writes by a filtered snapshot after each gap and recreates an empty cache', async () => {
+      const name = cache.name
+      await listen(cache, ['remove', 'upsert'], async (expect, listeners) => {
+        await source.set('a', 12)
+        await expect('a', 'upsert', null, 12)
+        const initial = await snapshot(cache)
+        await source.set('a', 17)
+        await expect('a', 'upsert', 12, 17)
+        assert.notDeepEqual(await snapshot(cache), initial)
+        const upserts = listeners.get('upsert')
+        for (let cycle = 0; cycle < 3; ++cycle) {
+          // Hold only the reader's reconnect until both writes have completed.
+          const stream = await cache.mapEventsHandler.ensureStream()
+          const reset = once(upserts, RESET)
+          const ready = once(upserts, READY)
+          const wait = cache.client.waitForReady
+          let resume
+          const gate = new Promise(resolve => { resume = resolve })
+          cache.client.waitForReady = (...args) => gate.then(() => wait.apply(cache.client, args))
+          try {
+            stream.cancel()
+            await reset
+            await source.setAll(new Map([['b', 24], ['a', 8]]))
+          } finally {
+            cache.client.waitForReady = wait
+            resume()
+          }
+          await ready
+          assert.deepEqual(await snapshot(cache), new Map([['b', 24]]))
+          await source.set('b', 33)
+          await expect('b', 'upsert', 24, 33)
+          assert.deepEqual(await snapshot(cache), new Map([['b', 33]]))
+        }
+      })
+      await cache.truncate()
+      await cache.set('a', 16)
+      const destroyed = once(source, event.MapLifecycleEvent.DESTROYED)
+      await cache.destroy()
+      await destroyed
+      cache = subscriber.getCache(name)
+      source = writer.getCache(name)
+      await listen(cache, ['remove', 'upsert'], async expect => {
+        assert.deepEqual(await snapshot(cache), new Map())
+        await source.set('a', 22)
+        await expect('a', 'upsert', null, 22)
+        assert.deepEqual(await snapshot(cache), new Map([['a', 22]]))
       })
     })
 

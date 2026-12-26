@@ -89,7 +89,9 @@ const values = await scores.values(high, new SafeComparator())
 The [POF control list](test/pof/README.md#supported-controls) covers comparisons,
 composite filters, property extraction, indexes, natural ordering and Count.
 Use `bigint` operands for Long fields. Unsupported controls reject the request locally.
-Public filter listeners still require JSON.
+POF supports key, all-entry and filtered map listeners. Use `Filters.event(predicate, mask)`
+to specify transitions explicitly. For an ordinary predicate, the client requests all
+matching event types. Lite subscriptions can share a full payload with other listeners.
 
 Use stable, immutable keys. POF bulk results and listeners match the entire serialized key,
 so independently constructed keys with identical bytes match. Numeric widths and property
