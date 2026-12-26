@@ -926,7 +926,7 @@ export class Processors {
    *
    * @see extractor.ExtractorProcessor
    */
-  static extract<K = any, V = any, R = any> (extractorOrFieldName?: string): processor.EntryProcessor<K, V, R> {
+  static extract<K = any, V = any, R = any> (extractorOrFieldName?: string | extractor.ValueExtractor): processor.EntryProcessor<K, V, R> {
     return new processor.ExtractorProcessor(extractorOrFieldName)
   }
 

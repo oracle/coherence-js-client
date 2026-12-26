@@ -6,6 +6,7 @@
  */
 
 import { defaultPofLimits, PofSerializer, PofValue } from './pof'
+import { ControlKind, PofControls } from './pof-controls'
 import type { util } from './util'
 
 /** Indexed PortableObject property. A numeric type is the ID of a nested registered object. */
@@ -153,11 +154,19 @@ export class PofContext implements util.Serializer {
   }
 
   serialize (value: unknown): Buffer {
-    if (value === null || typeof value !== 'object') return this.codec.serialize(scalar(value))
-    if (value instanceof Uint8Array) {
-      return this.codec.serialize({ type: Buffer.isBuffer(value) ? 'Binary' : 'byte[]', value })
-    }
-    return this.codec.serialize(this.record(value, { ancestors: new Set(), remaining: defaultPofLimits.maxElements }))
+    return this.codec.serialize(this.data(value, { ancestors: new Set(), remaining: defaultPofLimits.maxElements }))
+  }
+
+  serializeControl (kind: ControlKind, value: unknown): Buffer {
+    const budget: GraphBudget = { ancestors: new Set(), remaining: defaultPofLimits.maxElements }
+    const controls = new PofControls(item => this.data(item, budget))
+    return this.codec.serialize(controls.encode(kind, value))
+  }
+
+  private data (value: unknown, budget: GraphBudget): PofValue {
+    if (value === null || typeof value !== 'object') return scalar(value)
+    if (value instanceof Uint8Array) return { type: Buffer.isBuffer(value) ? 'Binary' : 'byte[]', value }
+    return this.record(value, budget)
   }
 
   private record (value: object, budget: GraphBudget, expected?: number): UserType {

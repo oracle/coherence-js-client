@@ -38,6 +38,7 @@ import {
   ValuesRequest
 } from './grpc/messages_pb'
 import { MapEntry, NamedCacheClient } from './named-cache-client'
+import type { ControlKind } from './pof-controls'
 import { processor } from './processors'
 import Decimal from "decimal.js";
 
@@ -239,16 +240,16 @@ export namespace util {
     /**
      * Element storage.
      */
-    private map: HashMap<T, boolean>
+    private readonly map: Map<T, boolean>
 
     /**
      * Constructs a new `LocalSet`.
      *
-     * @param size
+     * @param sizeOrIndex  initial bucket count or an index preserving server order or POF key identity
      * @param iterable
      */
-    constructor (size: number = 32, iterable?: Iterable<T>) {
-      this.map = new HashMap<T, boolean>(size)
+    constructor (sizeOrIndex: number | Map<T, boolean> = 32, iterable?: Iterable<T>) {
+      this.map = typeof sizeOrIndex === 'number' ? new HashMap<T, boolean>(sizeOrIndex) : sizeOrIndex
       if (iterable) {
         for (const element of iterable) {
           this.map.set(element, true)
@@ -301,16 +302,14 @@ export namespace util {
      * @inheritDoc
      */
     [Symbol.iterator] (): IterableIterator<T> {
-      // @ts-ignore
-      return new KeyIterator(this.map.buckets)
+      return this.map.keys()
     }
 
     /**
      * @inheritDoc
      */
     [Symbol.asyncIterator] (): IterableIterator<T> {
-      // @ts-ignore  --  bypass protection to access map buckets
-      return new KeyIterator(this.map.buckets)
+      return this.map.keys()
     }
   }
 
@@ -1093,6 +1092,12 @@ export namespace util {
       return this._serializer
     }
 
+    private control (kind: ControlKind, value: unknown): Buffer {
+      return this._serializer.serializeControl
+        ? this._serializer.serializeControl(kind, value)
+        : this._serializer.serialize(value)
+    }
+
     /**
      * Creates an aggregation request.
      * This can either be called with a single argument like `aggregate(EntryAggregator)` or like
@@ -1103,9 +1108,9 @@ export namespace util {
       this.initRequest(request)
       if (aggregator) {
         // Two args invocation
-        request.setAggregator(this._serializer.serialize(aggregator))
+        request.setAggregator(this.control('aggregator', aggregator))
         if (kfa instanceof filter.Filter) {
-          request.setFilter(this._serializer.serialize(kfa))
+          request.setFilter(this.control('filter', kfa))
         } else {
           for (const key of (kfa as Iterable<K>)) {
             request.addKeys(this._serializer.serialize(key))
@@ -1113,7 +1118,7 @@ export namespace util {
         }
       } else {
         // One arg invocation
-        request.setAggregator(this._serializer.serialize(kfa))
+        request.setAggregator(this.control('aggregator', kfa))
       }
 
       return request
@@ -1126,12 +1131,12 @@ export namespace util {
       const request = new AddIndexRequest()
 
       this.initRequest(request)
-      request.setExtractor(this._serializer.serialize(extractor))
+      request.setExtractor(this.control('extractor', extractor))
       if (sorted) {
         request.setSorted(sorted)
       }
       if (comparator) {
-        request.setComparator(this._serializer.serialize(comparator))
+        request.setComparator(this.control('comparator', comparator))
       }
 
       return request
@@ -1145,7 +1150,7 @@ export namespace util {
       const request = new RemoveIndexRequest()
 
       this.initRequest(request)
-      request.setExtractor(this._serializer.serialize(extractor))
+      request.setExtractor(this.control('extractor', extractor))
 
       return request
     }
@@ -1239,10 +1244,10 @@ export namespace util {
       const request = new EntrySetRequest()
       this.initRequest(request)
       if (filter) {
-        request.setFilter(this._serializer.serialize(filter))
+        request.setFilter(this.control('filter', filter))
       }
       if (comparator) {
-        request.setComparator(this._serializer.serialize(comparator))
+        request.setComparator(this.control('comparator', comparator))
       }
 
       return request
@@ -1255,7 +1260,7 @@ export namespace util {
       const request = new InvokeRequest()
       this.initRequest(request)
       request.setKey(this._serializer.serialize(key))
-      request.setProcessor(this._serializer.serialize(processor))
+      request.setProcessor(this.control('processor', processor))
 
       return request
     }
@@ -1271,9 +1276,9 @@ export namespace util {
           request.addKeys(this._serializer.serialize(key))
         }
       } else {
-        request.setFilter(this._serializer.serialize(keysOrFilter))
+        request.setFilter(this.control('filter', keysOrFilter))
       }
-      request.setProcessor(this._serializer.serialize(processor))
+      request.setProcessor(this.control('processor', processor))
       return request
     }
 
@@ -1284,7 +1289,7 @@ export namespace util {
       const request = new KeySetRequest()
       this.initRequest(request)
       if (filter) {
-        request.setFilter(this._serializer.serialize(filter))
+        request.setFilter(this.control('filter', filter))
       }
       return request
     }
@@ -1470,7 +1475,7 @@ export namespace util {
       if (filterType) {
         request.setType(MapListenerRequest.RequestType.FILTER)
         request.setFilterid(++this.nextFilterId)
-        request.setFilter(this._serializer.serialize(keyOrFilter))
+        request.setFilter(this.control('event', keyOrFilter))
       } else {
         request.setType(MapListenerRequest.RequestType.KEY)
         request.setKey(this._serializer.serialize(keyOrFilter))
@@ -1511,10 +1516,10 @@ export namespace util {
       const request = new ValuesRequest()
       this.initRequest(request)
       if (filter) {
-        request.setFilter(this._serializer.serialize(filter))
+        request.setFilter(this.control('filter', filter))
       }
       if (comparator) {
-        request.setComparator(this._serializer.serialize(comparator))
+        request.setComparator(this.control('comparator', comparator))
       }
 
       return request
@@ -1563,6 +1568,9 @@ export namespace util {
      * @returns the `Buffer`` containing the serialized data.
      */
     serialize (obj: any): Buffer;
+
+    /** Optional wire encoding for typed request fields distinct from application data. */
+    serializeControl? (kind: ControlKind, value: unknown): Buffer;
 
     /**
      * Deserializes and returns a new Javascript object.

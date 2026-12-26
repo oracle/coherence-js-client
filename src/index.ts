@@ -6,6 +6,7 @@
  */
 
 export * from './extractors'
+export * from './comparators'
 export * from './session'
 export type { PofType, PofProperty } from './pof-context'
 export * from './events'
