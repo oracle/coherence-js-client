@@ -71,10 +71,12 @@ An explicit format on `getCache(name, 'json')` or `getMap(name, 'pof')` override
 default. The proxy must support that serializer. Matching the storage format can avoid server-side
 conversion for some operations. Serialization errors fail the operation without retrying as JSON.
 
-The initial POF path supports single and bulk reads and writes, previous values and string-key
-listeners. Use JavaScript `number` for signed 32-bit integers, `bigint` for signed 64-bit integers,
+The initial POF path supports single and bulk reads and writes, previous values and listeners
+for non-empty string keys. Use JavaScript `number` for signed 32-bit integers, `bigint` for signed 64-bit integers,
 and fractional numbers for doubles. Strings, booleans, `Buffer` (Binary) and `Uint8Array` (byte array)
 are also supported. Filters, processors, aggregators and general object graphs still require JSON.
+The initial POF bindings reject dates and decimals to avoid losing precision. For bulk lookup, use
+primitive keys. The returned map compares object keys by JavaScript identity.
 
 A `Session` is constructed using an `Options` instance, or a generic object with the same keys and values.
 

@@ -59,6 +59,7 @@ describe('Native POF session', () => {
     for (const change of [{ ctor: class Other {} }, { typeId: 10003 }]) {
       assert.throws(() => new Session({ pofTypes: [accountType, { ...accountType, ...change }] }), /Duplicate/)
     }
+    assert.throws(() => new Session({ pofTypes: [{ ...accountType, properties: new Array(2) }] }), /property/)
     for (const change of [{ index: 1 }, { index: -1 }, { name: 'currency' }, { name: '__proto__' }, { type: 'x' }]) {
       const properties = [{ ...accountType.properties[0], ...change }, ...accountType.properties.slice(1)]
       assert.throws(() => new Session({ pofTypes: [{ ...accountType, properties }] }), /property/)
@@ -103,13 +104,20 @@ describe('Native POF session', () => {
   })
 
   it('rejects unknown properties, versions and field types instead of losing data', () => {
-    const context = new PofContext([accountType])
+    let constructed = 0
+    class CheckedAccount {
+      constructor () { constructed++ }
+    }
+    const context = new PofContext([{ ...accountType, ctor: CheckedAccount }])
     const wire = new PofSerializer()
     const node = wire.deserialize(frame)
     const decode = change => context.deserialize(wire.serialize({ ...node, ...change }))
     assert.throws(() => decode({ version: 3 }), /version/)
     assert.throws(() => decode({ fields: [...node.fields, [3, { type: 'null' }]] }), /property/)
     assert.throws(() => decode({ fields: [[1, { type: 'Integer', value: 42 }]] }), /balance/)
+    assert.equal(constructed, 0)
+    assert.ok(decode({}) instanceof CheckedAccount)
+    assert.equal(constructed, 1)
   })
 
   it('propagates the format to v0 calls and listener INIT, with framed keys and values', () => {

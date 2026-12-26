@@ -108,7 +108,9 @@ export class PofContext implements util.Serializer {
     }
     const indexes = new Set<number>()
     const names = new Set<string>()
-    const fields = properties.map(({ index: id, name, type }) => {
+    const fields = Array.from(properties, field => {
+      if (!field) throw new TypeError('Invalid POF property')
+      const { index: id, name, type } = field
       if (!validIndex(id) || indexes.has(id) || typeof name !== 'string' || !name || names.has(name) ||
           ['__proto__', 'prototype', 'constructor'].includes(name) ||
           !['String', 'Integer', 'Long', 'Boolean'].includes(type)) {
@@ -151,16 +153,19 @@ export class PofContext implements util.Serializer {
       case 'UserType': {
         const binding = this.byId.get(node.typeId)
         if (!binding) throw new TypeError('Unregistered POF type ID ' + node.typeId)
-        const fields = new Map(node.fields)
-        // Do not silently discard unknown fields on a read-modify-write.
+        // Validate the entire record before running application constructors or setters.
         if (node.version !== binding.version) throw new Error('Unsupported POF data version ' + node.version)
-        const value = new binding.ctor()
-        for (const field of binding.properties) {
+        const fields = new Map(node.fields)
+        const values = binding.properties.map(field => {
           const item = readProperty(field, fields.get(field.index))
-          if (!Reflect.set(value, field.name, item)) throw new TypeError('Cannot set POF property ' + field.name)
           fields.delete(field.index)
-        }
+          return item
+        })
         if (fields.size) throw new Error('Unknown POF property')
+        const value = new binding.ctor()
+        binding.properties.forEach((field, i) => {
+          if (!Reflect.set(value, field.name, values[i])) throw new TypeError('Cannot set POF property ' + field.name)
+        })
         return value
       }
       default: throw new TypeError('Unsupported POF application type ' + node.type)

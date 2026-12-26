@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 /*
  * Copyright (c) 2026, Oracle and/or its affiliates.
  *
@@ -44,7 +45,7 @@ async function run (host, port, cacheName, operation) {
     }
   })
   const session = new Session({
-    address: host + ':' + port, format: 'pof', pofTypes: [accountType],
+    address: host + ':' + port, tls: { enabled: false }, format: 'pof', pofTypes: [accountType],
     readyTimeoutInMillis: 10000, callOptions: () => ({ deadline: Date.now() + 15000, interceptors: [capture] })
   })
   const cache = session.getCache(cacheName)

@@ -847,6 +847,8 @@ export class Session
   private setupEventHandlers (cache: NamedCacheClient) {
     const self = this
     cache.on(event.MapLifecycleEvent.DESTROYED, (cacheName: string) => {
+      // A second format's delayed destroy event must not evict a newly opened handle.
+      if (self.caches.get(Session.makeCacheKey(cacheName, cache.getSerializer().format)) !== cache) return
       // Destroy affects all formats of this cache. Cache names can themselves contain ':'.
       let removed = false
       for (const [key, handle] of self.caches) {

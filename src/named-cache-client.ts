@@ -1512,28 +1512,34 @@ export class NamedCacheClient<K = any, V = any>
    * @return a `Promise` eventually resolving to Map containing the results of
    *         performing the invokeAll operation
    */
-  protected doInvokeAll<T = any> (call: EventEmitter & { cancel?(): void }): Promise<Map<K, T>> {
+  protected doInvokeAll<T = any> (call: EventEmitter): Promise<Map<K, T>> {
     const serializer = this.getSerializer()
     const result: Map<K, T> = new HashMap<K, T>()
+    return this.collectStream(call, result, (e: Entry) => {
+      const key = serializer.deserialize(e.getKey_asU8())
+      if (key == null) {
+        throw new Error('Missing key in gRPC entry')
+      }
+      const value = serializer.deserialize(e.getValue_asU8())
+      result.set(key, value)
+    })
+  }
+
+  /** Reject the entire read if a streamed row fails to decode. */
+  private collectStream<T, R> (call: EventEmitter & { cancel?(): void }, result: R, add: (row: T) => void): Promise<R> {
     return new Promise((resolve, reject) => {
-      call.on(RequestStateEvent.DATA, function onEntry (e: Entry) {
+      const onData = (row: T) => {
         try {
-          const key = serializer.deserialize(e.getKey_asU8())
-          if (key == null) throw new Error('Missing key in gRPC entry')
-          const value = serializer.deserialize(e.getValue_asU8())
-          result.set(key, value)
+          add(row)
         } catch (error) {
-          call.removeListener(RequestStateEvent.DATA, onEntry)
+          call.removeListener(RequestStateEvent.DATA, onData)
           reject(error)
           call.cancel?.()
         }
-      })
-      call.on(RequestStateEvent.COMPLETE, () => {
-        resolve(result)
-      })
-      call.on(RequestStateEvent.ERROR, (e) => {
-        reject(e)
-      })
+      }
+      call.on(RequestStateEvent.ERROR, reject)
+      call.on(RequestStateEvent.COMPLETE, () => resolve(result))
+      call.on(RequestStateEvent.DATA, onData)
     })
   }
 }

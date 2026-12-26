@@ -93,6 +93,14 @@ for (const storage of ['pof', 'java']) {
       assert.deepEqual(session.activeCaches, [sibling])
     })
 
+    it('rejects unsupported listener registrations before recording any subscription', async () => {
+      const listener = new event.MapListener()
+      for (const key of [undefined, '', 1, new Account('Ada', 42n, 'EUR')]) {
+        await assert.rejects(cache.addMapListener(listener, key), /non-empty string key/)
+        await assert.rejects(cache.addMapListener(listener, key), /non-empty string key/)
+      }
+    })
+
     it('returns portable key-listener payloads from a separate client', async () => {
       const listener = new event.MapListener()
       const source = other.getMap(name, 'pof')

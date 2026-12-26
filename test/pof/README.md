@@ -31,6 +31,8 @@ independent sessions, numerically distinct keys, decoding failures, lifecycle an
 For each service, use **one new cache** for the whole sequence. Run the five commands
 in order, from the client root or by absolute path. Each invocation creates a new client session.
 The server harness can sample and reset its counters between invocations.
+The executable driver also runs directly with the Java [S2 fixture](https://github.com/oracle/coherence/issues/217#issuecomment-8088339056).
+With Node on `PATH`, pass `--driver js:v0:/absolute/path/to/test/pof/live.js` to its `run.py`.
 
 ```sh
 set -e
