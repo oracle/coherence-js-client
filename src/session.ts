@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020, 2025, Oracle and/or its affiliates.
+ * Copyright (c) 2020, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -20,6 +20,7 @@ import {event} from './events'
 
 import {NamedCache, NamedCacheClient, NamedMap} from './named-cache-client'
 import {util} from './util'
+import {PofContext, PofType} from './pof-context'
 import {ConnectivityState} from "@grpc/grpc-js/build/src/connectivity-state"
 import {registerResolver} from "@grpc/grpc-js/build/src/resolver"
 import {Endpoint} from "@grpc/grpc-js/build/src/subchannel-address"
@@ -63,9 +64,10 @@ export class Options {
   private _readyTimeoutInMillis: number
 
   /**
-   * The serialization format.  Currently, this is always `json`.
+   * Default format for cache and map handles.
    */
-  private readonly _format: string
+  private _format: string
+  private _pofTypes: readonly PofType[] = []
 
   /**
    * The `gRPC` `ChannelOptions`.
@@ -216,14 +218,22 @@ export class Options {
     this._channelOptions = value
   }
 
-  /**
-   * The serialization format used by this session.  This library currently supports JSON serialization only, thus
-   * this always returns 'json'.
-   *
-   * @return 'json'
-   */
+  /** Default cache format. JSON is used unless POF is explicitly selected. */
   get format (): string {
     return this._format
+  }
+
+  set format (format: string) {
+    if (!this.locked) this._format = format
+  }
+
+  /** Portable type bindings, copied and frozen when constructing a session. */
+  get pofTypes (): readonly PofType[] {
+    return this._pofTypes
+  }
+
+  set pofTypes (types: readonly PofType[]) {
+    if (!this.locked) this._pofTypes = types
   }
 
   /**
@@ -517,6 +527,7 @@ export class Session
    * Promise that will resolve once the session has been closed.
    */
   private readonly sessionClosedPromise: Promise<boolean>
+  private readonly pof: PofContext
 
   /**
    * Construct a new `Session` based on the provided {@link Options}.
@@ -535,6 +546,10 @@ export class Session
     } else {
       this._sessionOptions = new Options()
     }
+
+    this.pof = new PofContext(this.options.pofTypes)
+    this.options.pofTypes = this.pof.types
+    this.serializer(this.options.format) // validate before opening a channel
 
     // If TLS is enabled then create an SSL channel credentials object.
     if (this.options.tls.enabled) {
@@ -740,7 +755,7 @@ export class Session
    * @param name    the cache name
    * @param format  the serialization format for keys and values stored within the cache
    */
-  getCache<K, V> (name: string, format: string = Session.DEFAULT_FORMAT): NamedCache<K, V> {
+  getCache<K, V> (name: string, format: string = this.options.format): NamedCache<K, V> {
     if (this.markedForClose) {
       throw new Error('Session is closing')
     }
@@ -749,7 +764,7 @@ export class Session
     }
 
     const cacheKey = Session.makeCacheKey(name, format)
-    const serializer = util.SerializerRegistry.instance().serializer(format)
+    const serializer = this.serializer(format)
 
     let namedCache = this.caches.get(cacheKey)
     if (!namedCache) {
@@ -767,7 +782,7 @@ export class Session
    * @param name    the cache name
    * @param format  the serialization format for keys and values stored within the cache
    */
-  getMap<K, V> (name: string, format: string = Session.DEFAULT_FORMAT): NamedMap<K, V> {
+  getMap<K, V> (name: string, format: string = this.options.format): NamedMap<K, V> {
     return this.getCache(name, format) as NamedMap<K, V>
   }
 
@@ -807,6 +822,10 @@ export class Session
     return this.sessionClosedPromise
   }
 
+  private serializer (format: string): util.Serializer {
+    return format === this.pof.format ? this.pof : util.SerializerRegistry.instance().serializer(format)
+  }
+
   /**
    * Create a composite key based on the provided cache name and serialization format.
    *
@@ -820,19 +839,6 @@ export class Session
   }
 
   /**
-   * Returns `true` if the key contains the given cache name.
-   *
-   * @param key        the internal cache key
-   * @param cacheName  the name of the cache
-   *
-   * @return `true` if the key contains the given cache name
-   * @private
-   */
-  private static isKeyForCacheName (key: string, cacheName: string): boolean {
-    return key.startsWith(cacheName + ':')
-  }
-
-  /**
    * Attach event handlers to the given cache.
    *
    * @param cache  the cache to attach event handlers to
@@ -841,14 +847,17 @@ export class Session
   private setupEventHandlers (cache: NamedCacheClient) {
     const self = this
     cache.on(event.MapLifecycleEvent.DESTROYED, (cacheName: string) => {
-      // Our keys in caches Map are of the form cacheName:format.
-      // We will destroy all caches whose key starts with 'cacheName:'
-      for (const key of self.caches.keys()) {
-        if (Session.isKeyForCacheName(key, cacheName)) {
+      // A second format's delayed destroy event must not evict a newly opened handle.
+      if (self.caches.get(Session.makeCacheKey(cacheName, cache.getSerializer().format)) !== cache) return
+      // Destroy affects all formats of this cache. Cache names can themselves contain ':'.
+      let removed = false
+      for (const [key, handle] of self.caches) {
+        if (handle.name === cacheName) {
           self.caches.delete(key)
-          self.emit(event.MapLifecycleEvent.DESTROYED, cacheName)
+          removed = true
         }
       }
+      if (removed) self.emit(event.MapLifecycleEvent.DESTROYED, cacheName)
     })
 
     cache.on(event.MapLifecycleEvent.RELEASED, (cacheName: string, format: string) => {

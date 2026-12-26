@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2020, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -1185,14 +1185,16 @@ export class NamedCacheClient<K = any, V = any>
   /**
    * @inheritDoc
    */
-  set (key: K, value: V, ttl?: number): Promise<V> {
-    const self = this
-    return this.promisify((resolve, reject) => {
-      self.client.put(self.requestFactory.put(key, value, ttl), new Metadata(), this.session.callOptions(), (err, resp) => {
-        // @ts-ignore
-        self.resolveValue(resolve, reject, err, () => resp ? self.toValue(resp.getValue_asU8()) : resp)
+  set (key: K, value: V, ttl?: number): Promise<V | null> {
+    return this.promisify<BytesValue>((resolve, reject) => {
+      this.client.put(this.requestFactory.put(key, value, ttl), new Metadata(), this.session.callOptions(), (err, resp) => {
+        if (err || !resp) {
+          reject(err ?? new Error('Missing gRPC put response'))
+        } else {
+          resolve(resp)
+        }
       })
-    })
+    }).then(resp => this.toValue<V>(resp.getValue_asU8()))
   }
 
   /**
@@ -1468,7 +1470,11 @@ export class NamedCacheClient<K = any, V = any>
     if (err) {
       reject(err)
     } else {
-      return fn ? resolve(fn()) : resolve()
+      try {
+        return fn ? resolve(fn()) : resolve()
+      } catch (error) {
+        reject(error)
+      }
     }
   }
 

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2020, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -504,6 +504,11 @@ export namespace event {
      *                    if the event should include old and new values as well as the key
      */
     registerKeyListener (listener: event.MapListener<K, V>, key: K, isLite: boolean = false): Promise<void> {
+      // POF object keys need canonical identity for event routing. Reject before
+      // retaining a listener that cannot be dispatched or resubscribed.
+      if (this.serializer.format === 'pof' && (typeof key !== 'string' || !key.length)) {
+        return Promise.reject(new TypeError('POF listeners require a non-empty string key'))
+      }
       let group = this.keyMap.get(key)
       if (!group) {
         group = new KeyListenerGroup(this, key)
@@ -537,6 +542,9 @@ export namespace event {
      *                    if the event should include old and new values as well as the key
      */
     registerFilterListener (listener: event.MapListener<K, V>, mapFilter: Filter | null, isLite: boolean = false): Promise<void> {
+      if (this.serializer.format === 'pof') {
+        return Promise.reject(new TypeError('POF filter listeners are unsupported. Supply a non-empty string key'))
+      }
       const filter = mapFilter == null ? MapEventsManager.DEFAULT_FILTER : mapFilter
 
       let group = this.filterMap.get(filter)
