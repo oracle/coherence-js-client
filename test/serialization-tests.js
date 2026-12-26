@@ -30,6 +30,26 @@ describe('Serialization Unit/Integration Test Suite', () => {
     }
 
     describe("Serialization Unit Tests", () => {
+        it('decodes falsy entry keys and values only once', () => {
+            const serializer = new util.JSONSerializer()
+            for (const value of [0, false, '', null]) {
+                const bytes = serializer.serialize(value)
+                let reads = 0
+                const entry = new util.NamedCacheEntry(serializer.serialize(false), bytes, {
+                    deserialize (data) {
+                        reads++
+                        return serializer.deserialize(data)
+                    }
+                })
+                assert.equal(reads, 0)
+                assert.equal(entry.key, false)
+                assert.equal(entry.key, false)
+                assert.equal(entry.value, value)
+                assert.equal(entry.value, value)
+                assert.equal(reads, 2)
+            }
+        })
+
         describe('When deserializing', () => {
             it('should be possible to deserialize a large decimal number from simple payload', () => {
                 let serializer = new util.JSONSerializer()

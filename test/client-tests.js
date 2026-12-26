@@ -325,6 +325,25 @@ describe('NamedCacheClient IT Test Suite', function () {
     })
 
     describe('setAll()', () => {
+      it('round-trips falsy mappings through bulk, filtered and conditional operations', async () => {
+        await cache.clear()
+        const entries = new Map([[0, false], [false, ''], ['', 0]])
+        await cache.setAll(entries)
+        const result = await cache.getAll([...entries.keys(), 'missing'])
+        assert.equal(result.size, entries.size)
+        assert.equal(result.has('missing'), false)
+        for (const [key, value] of entries) {
+          assert.equal(result.get(key), value)
+          assert.equal(await cache.getOrDefault(key, 'missing'), value)
+          assert.equal(await cache.hasEntry(key, value), true)
+        }
+        await test.compareElements([...entries.keys()], await cache.keys(Filters.always()))
+        await test.compareElements([...entries.values()], await cache.values(Filters.always()))
+        assert.equal(await cache.replaceMapping(false, '', 0), true)
+        assert.equal(await cache.removeMapping(false, 0), true)
+        assert.equal(await cache.getOrDefault(false, false), false)
+      })
+
       it('should be to store a map of entries', async () => {
         await cache.clear();
         await cache.setAll(new Map().set(val123, val123).set(val234, val234))
