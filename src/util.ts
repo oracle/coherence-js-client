@@ -226,7 +226,7 @@ export namespace util {
      * @hidden
      */
     private getBucket (key: any) {
-      return Math.abs(HashMap.hash(key.toString()) % this.buckets.length)
+      return Math.abs(HashMap.hash(String(key)) % this.buckets.length)
     }
   }
 
@@ -972,7 +972,7 @@ export namespace util {
      * @inheritDoc
      */
     get key (): K {
-      if (!this._key) {
+      if (this._key === undefined) {
         this._key = this.serializer.deserialize(this.keyBytes)
       }
       return this._key
@@ -1017,7 +1017,7 @@ export namespace util {
      * @inheritDoc
      */
     get value (): V {
-      if (!this._value) {
+      if (this._value === undefined) {
         this._value = this.serializer.deserialize(this.valueBytes)
       }
       return this._value
@@ -1167,7 +1167,7 @@ export namespace util {
       const request = new ContainsEntryRequest()
       this.initRequest(request)
       request.setKey(this._serializer.serialize(key))
-      if (value) {
+      if (value !== undefined) {
         request.setValue(this._serializer.serialize(value))
       }
 
@@ -1191,7 +1191,7 @@ export namespace util {
     containsValue (value: V): ContainsValueRequest {
       const request = new ContainsValueRequest()
       this.initRequest(request)
-      if (value) {
+      if (value !== undefined) {
         request.setValue(this._serializer.serialize(value))
       }
 
@@ -1296,7 +1296,7 @@ export namespace util {
       const request = new PutRequest()
       this.initRequest(request)
       request.setKey(this._serializer.serialize(key))
-      if (value) {
+      if (value !== undefined) {
         request.setValue(this._serializer.serialize(value))
       }
       if (ttl) {
@@ -1317,7 +1317,7 @@ export namespace util {
       map.forEach((value, key) => {
         const e = new Entry();
         e.setKey(this._serializer.serialize(key))
-        if (value) {
+        if (value !== undefined) {
           e.setValue(this._serializer.serialize(value))
         }
         request.addEntry(e)
@@ -1344,7 +1344,7 @@ export namespace util {
       const request = new PutIfAbsentRequest()
       this.initRequest(request)
       request.setKey(this._serializer.serialize(key))
-      if (value) {
+      if (value !== undefined) {
         request.setValue(this._serializer.serialize(value))
       }
       if (ttl) {
@@ -1382,7 +1382,7 @@ export namespace util {
       const request = new RemoveMappingRequest()
       this.initRequest(request)
       request.setKey(this._serializer.serialize(key))
-      if (value) {
+      if (value !== undefined) {
         request.setValue(this._serializer.serialize(value))
       }
 
@@ -1396,7 +1396,7 @@ export namespace util {
       const request = new ReplaceRequest()
       this.initRequest(request)
       request.setKey(this._serializer.serialize(key))
-      if (value) {
+      if (value !== undefined) {
         request.setValue(this._serializer.serialize(value))
       }
 
@@ -1410,10 +1410,10 @@ export namespace util {
       const request = new ReplaceMappingRequest()
       this.initRequest(request)
       request.setKey(this._serializer.serialize(key))
-      if (value) {
+      if (value !== undefined) {
         request.setPreviousvalue(this._serializer.serialize(value))
       }
-      if (value) {
+      if (newValue !== undefined) {
         request.setNewvalue(this._serializer.serialize(newValue))
       }
 

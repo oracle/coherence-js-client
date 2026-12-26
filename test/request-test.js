@@ -45,6 +45,35 @@ describe('The RequestFactory', function () {
     }
   }
 
+  it('preserves falsy keys and values in unary and bulk requests', () => {
+    const entries = new Map([[0, false], [false, ''], ['', 0]])
+    for (const [key, value] of entries) {
+      for (const method of ['containsEntry', 'put', 'putIfAbsent', 'replace', 'removeMapping']) {
+        const request = reqFactory[method](key, value)
+        assert.equal(serializer.deserialize(request.getKey_asU8()), key, method)
+        assert.equal(serializer.deserialize(request.getValue_asU8()), value, method)
+      }
+      assert.equal(serializer.deserialize(reqFactory.containsValue(value).getValue_asU8()), value)
+    }
+    const put = reqFactory.putAll(entries).getEntryList()
+    assert.deepEqual(put.map(e => [serializer.deserialize(e.getKey_asU8()),
+      serializer.deserialize(e.getValue_asU8())]), [...entries])
+    const get = reqFactory.getAll(entries.keys()).getKeyList_asU8()
+    assert.deepEqual(get.map(k => serializer.deserialize(k)), [...entries.keys()])
+  })
+
+  it('encodes both conditional replacements independently, including explicit null', () => {
+    for (const [oldValue, newValue] of [[false, 0], [0, ''], ['', false], [null, false], [true, null]]) {
+      const request = reqFactory.replaceMapping(0, oldValue, newValue)
+      assert.deepEqual(request.getPreviousvalue_asU8(), serializer.serialize(oldValue))
+      assert.deepEqual(request.getNewvalue_asU8(), serializer.serialize(newValue))
+    }
+    assert.deepEqual(reqFactory.replaceMapping(0, undefined, false).getNewvalue_asU8(), serializer.serialize(false))
+    assert.equal(reqFactory.replaceMapping(0, true, undefined).getNewvalue_asU8().length, 0)
+    assert.equal(reqFactory.put(0, undefined).getValue_asU8().length, 0)
+    assert.deepEqual(reqFactory.put(0, null).getValue_asU8(), serializer.serialize(null))
+  })
+
   it('should be able to create a clear request', () => {
     const request = reqFactory.clear()
     assert.equal(request.getCache(), 'States')

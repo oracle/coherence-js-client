@@ -16,8 +16,8 @@ import { filter, Filters } from './filters'
 
 import {
   Entry,
-  Entry as GrpcEntry,
   EntryResult,
+  OptionalValue,
 } from './grpc/messages_pb'
 import { NamedCacheServiceClient } from './grpc/services_grpc_pb'
 import { processor } from './processors'
@@ -424,6 +424,12 @@ export interface NamedMap<K, V> {
   on (eventName: MapLifecycleEvent.RELEASED | MapLifecycleEvent.TRUNCATED | MapLifecycleEvent.DESTROYED, handler: (cacheName: string) => void): void
 
   /**
+   * Listen to all entries, optionally omitting old and new values.
+   * To listen to a boolean key, pass the key and an explicit third `isLite` argument.
+   */
+  addMapListener (listener: event.MapListener<K, V>, isLite: boolean): Promise<void>
+
+  /**
    * Add a {@link event.MapListener} that will receive events (inserts,
    * updates, deletes) that occur against the map, with the key, old-value
    * and new-value included.
@@ -437,7 +443,7 @@ export interface NamedMap<K, V> {
    * @param isLite       optionally pass `true` to indicate that the MapEvent objects do not have to include the
    *                     old or new values in order to allow optimizations
    */
-  addMapListener (listener: event.MapListener<K, V>, keyOrFilter?: K | Filter, isLite?: boolean): Promise<void>
+  addMapListener (listener: event.MapListener<K, V>, keyOrFilter?: K | Filter | null, isLite?: boolean): Promise<void>
 
   /**
    * Remove a standard map listener that previously signed up for all
@@ -986,33 +992,24 @@ export class NamedCacheClient<K = any, V = any>
   /**
    * @inheritDoc
    */
-  addMapListener (listener: event.MapListener<K, V>, keyOrFilterOrLite?: Filter | K | boolean, isLite?: boolean): Promise<void> {
-    let lite = false
-
-    if (isLite !== undefined) {
-      // three args invocation
-      lite = isLite
+  addMapListener (listener: event.MapListener<K, V>, keyOrFilterOrLite?: Filter | K | boolean | null, isLite: boolean = false): Promise<void> {
+    if (arguments.length === 2 && typeof keyOrFilterOrLite === 'boolean') {
+      return this.mapEventsHandler.registerFilterListener(listener, null, keyOrFilterOrLite)
     }
-    if (keyOrFilterOrLite) {
-      if (keyOrFilterOrLite instanceof Filter) {
-        return this.mapEventsHandler.registerFilterListener(listener, keyOrFilterOrLite, lite)
-      } else if (typeof keyOrFilterOrLite === 'boolean') {
-        // Two arg invocation.
-        return this.mapEventsHandler.registerFilterListener(listener, null, lite)
-      } else {
-        return this.mapEventsHandler.registerKeyListener(listener, keyOrFilterOrLite, lite)
-      }
+    if (keyOrFilterOrLite == null) {
+      return this.mapEventsHandler.registerFilterListener(listener, null, isLite)
     }
-
-    // One arg invocation.
-    return this.mapEventsHandler.registerFilterListener(listener, null, lite)
+    if (keyOrFilterOrLite instanceof Filter) {
+      return this.mapEventsHandler.registerFilterListener(listener, keyOrFilterOrLite, isLite)
+    }
+    return this.mapEventsHandler.registerKeyListener(listener, keyOrFilterOrLite as K, isLite)
   }
 
   /**
    * @inheritDoc
    */
   removeMapListener (listener: event.MapListener<K, V>, keyOrFilter?: MapEventFilter<K, V> | K | null): Promise<void> {
-    if (keyOrFilter) {
+    if (keyOrFilter != null) {
       return (keyOrFilter instanceof MapEventFilter)
         ? this.mapEventsHandler.removeFilterListener(listener, keyOrFilter)
         : this.mapEventsHandler.removeKeyListener(listener, keyOrFilter)
@@ -1044,17 +1041,17 @@ export class NamedCacheClient<K = any, V = any>
 
     const set = new LocalSet<MapEntry<K, V>>()
     const request = this.requestFactory.entrySet(filter, comp)
-    const call = self.client.entrySet(request, this.session.callOptions())
-
     return this.promisify((resolve, reject) => {
-      call.on(RequestStateEvent.DATA, function (e: GrpcEntry) {
-        const entry = new NamedCacheEntry<K, V>(e.getKey_asU8(), e.getValue_asU8(), self.getRequestFactory().serializer)
+      const call = self.client.entrySet(request, this.session.callOptions())
+      this.collectStream(call, set, (e: Entry) => {
+        const entry = new NamedCacheEntry<K, V>(e.getKey_asU8(), e.getValue_asU8(), self.serializer)
+        // Filtered reads materialize the whole set. Decode both fields while the RPC can still fail.
+        if (entry.key == null) {
+          throw new Error('Missing key in gRPC entry')
+        }
+        void entry.value
         set.add(entry)
-      })
-      call.on(RequestStateEvent.COMPLETE, () => resolve(set))
-      call.on(RequestStateEvent.ERROR, (e) => {
-        reject(e)
-      })
+      }).then(resolve, reject)
     })
   }
 
@@ -1069,19 +1066,15 @@ export class NamedCacheClient<K = any, V = any>
 
     const set = new LocalSet<K>()
     const request = this.requestFactory.keySet(filter)
-    const call = self.client.keySet(request, this.session.callOptions())
-
     return this.promisify((resolve, reject) => {
-      call.on(RequestStateEvent.DATA, function (r: BytesValue) {
-        const k = self.getRequestFactory().serializer.deserialize(r.getValue_asU8())
-        if (k) {
-          set.add(k)
+      const call = self.client.keySet(request, this.session.callOptions())
+      this.collectStream(call, set, (row: BytesValue) => {
+        const key = self.serializer.deserialize(row.getValue_asU8())
+        if (key == null) {
+          throw new Error('Missing key in gRPC key set')
         }
-      })
-      call.on(RequestStateEvent.COMPLETE, () => resolve(set))
-      call.on(RequestStateEvent.ERROR, (e) => {
-        reject(e)
-      })
+        set.add(key)
+      }).then(resolve, reject)
     })
   }
 
@@ -1109,16 +1102,11 @@ export class NamedCacheClient<K = any, V = any>
 
     const set = new LocalSet<V>()
     const request = this.requestFactory.values(filter, comparator)
-    const call = self.client.values(request, this.session.callOptions())
-
     return this.promisify((resolve, reject) => {
-      call.on(RequestStateEvent.DATA, function (b: BytesValue) {
-        set.add(self.getRequestFactory().serializer.deserialize(b.getValue_asU8()))
-      })
-      call.on(RequestStateEvent.COMPLETE, () => resolve(set))
-      call.on(RequestStateEvent.ERROR, (e) => {
-        reject(e)
-      })
+      const call = self.client.values(request, this.session.callOptions())
+      this.collectStream(call, set, (row: BytesValue) => {
+        set.add(self.serializer.deserialize(row.getValue_asU8()))
+      }).then(resolve, reject)
     })
   }
 
@@ -1173,26 +1161,25 @@ export class NamedCacheClient<K = any, V = any>
    * @inheritDoc
    */
   getAll (keys: Iterable<K>): Promise<Map<K, V>> {
-    const self = this
-    const call = self.client.getAll(self.requestFactory.getAll(keys), this.session.callOptions())
-    return this.doInvokeAll(call)
+    return this.promisify((resolve, reject) => {
+      const call = this.client.getAll(this.requestFactory.getAll(keys), this.session.callOptions())
+      this.doInvokeAll<V>(call).then(resolve, reject)
+    })
   }
 
   /**
    * @inheritDoc
    */
   getOrDefault (key: K, defaultValue: V | null): Promise<V | null> {
-    const self = this
-    return this.promisify((resolve, reject) => {
-      self.client.get(self.requestFactory.get(key), new Metadata(), this.session.callOptions(), (err, resp) => {
-        if (resp && resp.getPresent()) {
-          // @ts-ignore
-          self.resolveValue(resolve, reject, err, () => resp ? self.toValue(resp.getValue_asU8()) : resp)
+    return this.promisify<OptionalValue>((resolve, reject) => {
+      this.client.get(this.requestFactory.get(key), new Metadata(), this.session.callOptions(), (err, resp) => {
+        if (err || !resp) {
+          reject(err ?? new Error('Missing gRPC get response'))
         } else {
-          resolve(defaultValue)
+          resolve(resp)
         }
       })
-    })
+    }).then(resp => resp.getPresent() ? this.toValue<V>(resp.getValue_asU8()) : defaultValue)
   }
 
   /**
@@ -1378,13 +1365,13 @@ export class NamedCacheClient<K = any, V = any>
     const self = this
     return new Promise((resolve, reject) => {
       if (!self.active) {
-        let message: string = 'Cache [' + this.cacheName + '] has been ' + (this.released ? 'release.' : 'destroyed.')
-        reject(new Error(message))
-        }
+        const message = 'Cache [' + this.cacheName + '] has been ' + (this.released ? 'released.' : 'destroyed.')
+        return reject(new Error(message))
+      }
 
       self.client.waitForReady(self.readyTimeout(), error => {
         if (error) {
-          reject(error)
+          return reject(error)
         }
         // wrap reject with custom logic for handling unsupported gRPC operations
         let rejectWrapper: (reason?: any) => void = (reason?: any) => {
@@ -1396,7 +1383,11 @@ export class NamedCacheClient<K = any, V = any>
             reject(reason)
           }
         }
-        logic(resolve, rejectWrapper)
+        try {
+          logic(resolve, rejectWrapper)
+        } catch (error) {
+          reject(error)
+        }
       })
     })
   }
@@ -1505,18 +1496,31 @@ export class NamedCacheClient<K = any, V = any>
   protected doInvokeAll<T = any> (call: EventEmitter): Promise<Map<K, T>> {
     const serializer = this.getSerializer()
     const result: Map<K, T> = new HashMap<K, T>()
+    return this.collectStream(call, result, (e: Entry) => {
+      const key = serializer.deserialize(e.getKey_asU8())
+      if (key == null) {
+        throw new Error('Missing key in gRPC entry')
+      }
+      const value = serializer.deserialize(e.getValue_asU8())
+      result.set(key, value)
+    })
+  }
+
+  /** Reject the entire read if a streamed row fails to decode. */
+  private collectStream<T, R> (call: EventEmitter & { cancel?(): void }, result: R, add: (row: T) => void): Promise<R> {
     return new Promise((resolve, reject) => {
-      call.on(RequestStateEvent.DATA, function (e: Entry) {
-        const key = serializer.deserialize(e.getKey_asU8())
-        const value = serializer.deserialize(e.getValue_asU8())
-        result.set(key, value)
-      })
-      call.on(RequestStateEvent.COMPLETE, () => {
-        resolve(result)
-      })
-      call.on(RequestStateEvent.ERROR, (e) => {
-        reject(e)
-      })
+      const onData = (row: T) => {
+        try {
+          add(row)
+        } catch (error) {
+          call.removeListener(RequestStateEvent.DATA, onData)
+          reject(error)
+          call.cancel?.()
+        }
+      }
+      call.on(RequestStateEvent.ERROR, reject)
+      call.on(RequestStateEvent.COMPLETE, () => resolve(result))
+      call.on(RequestStateEvent.DATA, onData)
     })
   }
 }

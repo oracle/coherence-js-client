@@ -6,7 +6,8 @@
  */
 
 const { MapEventResponse } = require('../lib/grpc/messages_pb')
-const { event, Filters, Session, filter } = require('../lib')
+const { event, Filters, Session, filter, util } = require('../lib')
+const { NamedCacheClient } = require('../lib/named-cache-client')
 const assert = require('assert').strict
 const { describe, it } = require('mocha')
 
@@ -14,6 +15,57 @@ const MapListener = event.MapListener
 const MapLifecycleEvent = event.MapLifecycleEvent
 const MapEventType = event.MapEventType
 const MapEvent = event.MapEvent
+
+describe('Map listener arguments and payloads', () => {
+  it('routes falsy keys independently of the two-argument lite flag', async () => {
+    const calls = []
+    const cache = Object.create(NamedCacheClient.prototype)
+    cache.mapEventsHandler = {
+      registerFilterListener: (_, filter, lite) => calls.push(['all', filter, lite]),
+      registerKeyListener: (_, key, lite) => calls.push(['key', key, lite]),
+      removeKeyListener: (_, key) => calls.push(['remove', key])
+    }
+    const listener = new MapListener()
+    await cache.addMapListener(listener, true)
+    await cache.addMapListener(listener, false)
+    await cache.addMapListener(listener, 0)
+    await cache.addMapListener(listener, '', true)
+    await cache.addMapListener(listener, false, false)
+    await cache.addMapListener(listener, true, true)
+    for (const key of [0, '', false, true]) {
+      await cache.removeMapListener(listener, key)
+    }
+    assert.deepEqual(calls, [
+      ['all', null, true], ['all', null, false],
+      ['key', 0, false], ['key', '', true], ['key', false, false], ['key', true, true],
+      ['remove', 0], ['remove', ''], ['remove', false], ['remove', true]
+    ])
+  })
+
+  it('lazily decodes falsy event fields once and rejects a missing key', () => {
+    const serializer = new util.JSONSerializer()
+    for (const key of [false, 0, '']) {
+      let reads = 0
+      const response = new MapEventResponse().setKey(serializer.serialize(key))
+        .setOldvalue(serializer.serialize(false)).setNewvalue(serializer.serialize(''))
+      const e = new MapEvent({}, response, {
+        deserialize (bytes) {
+          reads++
+          return serializer.deserialize(bytes)
+        }
+      })
+      assert.equal(reads, 0)
+      for (let i = 0; i < 2; i++) {
+        assert.equal(e.key, key)
+        assert.equal(e.oldValue, false)
+        assert.equal(e.newValue, '')
+      }
+      assert.equal(reads, 3)
+    }
+    const missing = new MapEvent({}, new MapEventResponse(), serializer)
+    assert.throws(() => missing.key, /deserialize key/)
+  })
+})
 
 describe('Map Events IT Test Suite', function () {
   const session = new Session()
@@ -24,6 +76,24 @@ describe('Map Events IT Test Suite', function () {
 
   after(async () => {
     await session.close()
+  })
+
+  it('delivers full and lite events for falsy keys', async () => {
+    const cache = session.getCache('falsy-key-events')
+    await cache.clear()
+    for (const [key, value, lite] of [[false, 0, false], [0, '', false], ['', false, true]]) {
+      const listener = new MapListener()
+      const inserted = new Promise(resolve => listener.once(MapEventType.INSERT, resolve))
+      await cache.addMapListener(listener, key, lite)
+      try {
+        await cache.set(key, value)
+        const change = await inserted
+        assert.equal(change.key, key)
+        assert.equal(change.newValue, lite ? null : value)
+      } finally {
+        await cache.removeMapListener(listener, key)
+      }
+    }
   })
 
   async function runBasicEventTest (expectedEvents /* object */, filterMask /* number */) {
@@ -395,7 +465,7 @@ describe('Map Events IT Test Suite', function () {
           return undefined
         }, format: 'Lossy'
       })
-      assert.throws(() => e.getKey())
+      assert.throws(() => e.key, /unable to deserialize key using format: Lossy/)
     })
   })
 

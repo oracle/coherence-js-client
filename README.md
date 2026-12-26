@@ -391,6 +391,11 @@ await map.invokeAll(Processors.increment('age', 1));
 await map.removeMapListener(listener, filter)
 ```
 
+With two arguments, `map.addMapListener(listener, true)` requests lite events for all entries.
+For a boolean key, pass the lite flag as a third argument. For example,
+`map.addMapListener(listener, false, false)` requests full events for the key `false`.
+Remove that key listener with `map.removeMapListener(listener, false)`.
+
 ### Cut/Paste Example
 Here's an example that can be pasted into a new node project that is using this library:
 

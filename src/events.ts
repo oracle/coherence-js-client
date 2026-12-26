@@ -156,10 +156,10 @@ export namespace event {
      * @return the key for the entry generating the event
      */
     get key (): K {
-      if (!this._key) {
+      if (this._key === undefined) {
         this._key = this.serializer.deserialize(this.keyBytes)
       }
-      if (!this._key) {
+      if (this._key == null) {
         throw new Error('unable to deserialize key using format: ' + this.serializer.format)
       }
       return this._key
@@ -176,7 +176,7 @@ export namespace event {
      * @return the new value, if any, for the entry generating the event
      */
     get newValue (): V | undefined {
-      if (!this._newValue && this.newValueBytes) {
+      if (this._newValue === undefined && this.newValueBytes) {
         this._newValue = this.serializer.deserialize(this.newValueBytes)
       }
       return this._newValue
@@ -193,7 +193,7 @@ export namespace event {
      * @return the old value, if any, for the entry generating the event
      */
     get oldValue (): V | undefined {
-      if (!this._oldValue && this.oldValueBytes) {
+      if (this._oldValue === undefined && this.oldValueBytes) {
         this._oldValue = this.serializer.deserialize(this.oldValueBytes)
       }
       return this._oldValue
