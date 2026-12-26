@@ -76,7 +76,24 @@ Use JavaScript `number` for signed 32-bit integers, `bigint` for signed 64-bit i
 and fractional numbers for doubles. Strings, booleans, `Buffer` (Binary) and `Uint8Array`
 (byte array) are also supported. The POF bindings reject dates and decimals to avoid losing precision.
 
-For example, on a POF cache of Integer scores, use the identity extractor to count
+Use `cache.encoded()` to exchange framed POF values. Keys still use the session's typed
+bindings. A `PofFrame` owns its bytes and checks a complete POF root without constructing
+application objects. An ordinary `Buffer` passed to `cache.set` remains Binary.
+
+```js
+const { PofFrame } = require('@oracle/coherence')
+const frames = scores.encoded()
+const previous = await frames.set('Ada', new PofFrame(Buffer.from('154101', 'hex'))) // Integer 1
+const current = await frames.get('Ada')
+if (current !== null) console.log(current.toBuffer()) // independent copy
+```
+
+A miss returns `null`. A framed POF null (`1564`) remains a frame. `set` returns the previous frame
+or `null` for an empty response. `getAll` omits missing keys and `setAll` takes a Map of frames.
+Access requires POF format. The server can still convert values for a different storage serializer.
+See the [split-member checks](test/pof/README.md#measuring-binary-pass-through).
+
+On a POF cache of Integer scores, use the identity extractor to count
 scores above 10 and retrieve them in ascending order.
 
 ```js

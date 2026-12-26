@@ -1,0 +1,84 @@
+# Copyright (c) 2026 Oracle and/or its affiliates.
+# Licensed under the Universal Permissive License v 1.0 as shown at
+# https://oss.oracle.com/licenses/upl.
+
+"""Run the JS v0 driver with the shared S2 split-member counters."""
+
+import argparse
+import hashlib
+import json
+import os
+import uuid
+import xml.etree.ElementTree as ET
+from pathlib import Path
+import sys
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+
+
+def add_key(s2, temp):
+    # Extend only the temporary S2 registry with S1's key. Keep S2's instrumented Account.
+    config = Path(temp) / "grpc/client/interop/conversion/pof-config.xml"
+    mapping = ET.parse(config)
+    registry = ET.parse(s2.MAIN / "resources/grpc/client/interop/pof-config-v2.xml")
+    key = registry.find(".//{*}user-type[{*}type-id='10001']")
+    if key is None:
+        raise ValueError("Missing S1 CompositeKey")
+    mapping.find("{*}user-type-list").append(key)
+    ET.register_namespace("", "http://xmlns.oracle.com/coherence/coherence-pof-config")
+    ET.register_namespace("xsi", "http://www.w3.org/2001/XMLSchema-instance")
+    config.chmod(0o600)
+    mapping.write(config, encoding="utf-8")
+
+
+def exchange(s2, members, manifest):
+    storage, _, port = members
+    name = "pof-peer-" + uuid.uuid4().hex
+    vectors = {v["id"]: v["framedHex"] for v in manifest["vectors"]}
+    keys = [("integer", "integer-one", 43), ("long", "long-one", 42),
+            ("boolean", "boolean-true", 44), ("composite", "composite-key", 43)]
+    for key, vector, _ in keys:
+        result = storage.request(f"exchange {name} {key} - 42", "KEY")
+        if result.split()[0] != vectors[vector]:
+            raise AssertionError(f"Unexpected {key} frame: {result}")
+        print(key, result, file=sys.stderr)
+    print(s2.run_operation(["node", HERE / "frame-live.js", s2.HOST, port, name]), file=sys.stderr)
+    for key, _, balance in keys:
+        storage.request(f"exchange {name} {key} {balance} remove", "KEY")
+        storage.request(f"exchange {name} {key} - get", "KEY")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("fixtures", type=Path, help="grpc-client-tck/fixtures directory")
+    parser.add_argument("classpath", type=Path, help="CE dependency classpath file")
+    args = parser.parse_args()
+    sys.path.insert(0, str(args.fixtures.resolve() / "live"))
+    import run as s2
+
+    raw = (args.fixtures / "pof/manifest.json").read_bytes()
+    if hashlib.sha256(raw).hexdigest() != "dfff94c06b9dc453cb5e7ffbdc80435aeb95841a749d1aa83bb58c6ebdda3c19":
+        raise ValueError("Expected pinned S1 1.1.0")
+    deps = args.classpath.read_text().strip()
+    core, = [Path(p).name for p in deps.split(os.pathsep)
+             if Path(p).name.startswith("coherence-") and Path(p).name[10:11].isdigit()]
+    with tempfile.TemporaryDirectory() as temp:
+        cp = s2.compile_fixture(deps, temp, [
+            s2.MAIN / "java/grpc/client/interop/PortableFixtures.java", HERE / "KeyPeer.java",
+        ])
+        add_key(s2, temp)
+        with s2.cluster(cp, "grpc.client.interop.KeyPeer") as members:
+            exchange(s2, members, json.loads(raw))
+            port = members[2]
+            for mode in ("typed", "encoded", "json"):
+                def invoke(name, op):
+                    return s2.run_operation(["node", HERE / "live.js", s2.HOST, port, name, op, mode])
+
+                wire = "json" if mode == "json" else "pof"
+                for service in (["pof"] if mode == "json" else ["pof", "java"]):
+                    s2.measure(members, "js-" + mode, "v0", wire, service, invoke, core)
+
+
+if __name__ == "__main__":
+    main()
