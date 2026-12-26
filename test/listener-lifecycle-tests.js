@@ -1,0 +1,466 @@
+/*
+ * Copyright (c) 2026, Oracle and/or its affiliates.
+ *
+ * Licensed under the Universal Permissive License v 1.0 as shown at
+ * https://oss.oracle.com/licenses/upl.
+ */
+
+const assert = require('node:assert/strict')
+const { EventEmitter, getEventListeners } = require('node:events')
+const { setImmediate: tick } = require('node:timers/promises')
+const { afterEach, describe, it } = require('mocha')
+const { event, Filters, util } = require('../lib')
+const { NamedCacheClient } = require('../lib/named-cache-client')
+const { MapListenerRequest, MapListenerResponse, MapListenerSubscribedResponse,
+  MapListenerUnsubscribedResponse, MapListenerErrorResponse, MapEventResponse } = require('../lib/grpc/messages_pb')
+
+const { RESET, READY } = event.ListenerLifecycleEvent
+const { DISCONNECTED, RECONNECTED } = event.SessionLifecycleEvent
+const { UPDATE } = event.MapEventType
+const json = new util.JSONSerializer()
+const selector = () => Filters.event(Filters.always(), 0x29)
+const listener = () => new event.MapListener()
+
+class Stream extends EventEmitter {
+  writes = []
+  cancelled = 0
+  write (request, callback) {
+    this.writes.push(request)
+    this.onWrite?.(request, callback)
+  }
+
+  cancel () {
+    this.cancelled++
+    setImmediate(() => this.emit('error', new Error('cancelled')))
+  }
+
+  get last () { return this.writes.at(-1) }
+
+  ack (request = this.last, uid = request.getUid(), subscribe = request.getSubscribe()) {
+    const response = new MapListenerResponse()
+    if (subscribe) response.setSubscribed(new MapListenerSubscribedResponse().setUid(uid))
+    else response.setUnsubscribed(new MapListenerUnsubscribedResponse().setUid(uid))
+    this.emit('data', response)
+  }
+
+  deny (request = this.last) {
+    const error = new MapListenerErrorResponse().setMessage('denied').setUid(request.getUid())
+    this.emit('data', new MapListenerResponse().setError(error))
+  }
+
+  update (request = this.last, key = 'key') {
+    const change = new MapEventResponse().setId(2).setKey(json.serialize(key))
+      .setOldvalue(json.serialize(1)).setNewvalue(json.serialize(2))
+    if (request.getFilterid()) change.setFilteridsList([request.getFilterid()])
+    this.emit('data', new MapListenerResponse().setEvent(change))
+  }
+}
+
+describe('Acknowledged v0 listener lifecycle', () => {
+  let manager, session, streams, cache
+  async function setup (timeout = 1000, waitForReady = (_, ready) => ready()) {
+    streams = []
+    session = Object.assign(new EventEmitter(), {
+      options: { readyTimeoutInMillis: timeout, requestTimeoutInMillis: timeout },
+      scope: '', callOptions: () => ({})
+    })
+    const client = { waitForReady, events () {
+      const stream = new Stream()
+      streams.push(stream)
+      return stream
+    } }
+    cache = Object.assign(Object.create(NamedCacheClient.prototype), {
+      cacheName: 'events', session, client, serializer: json, internalEmitter: new EventEmitter(),
+      requestFactory: new util.RequestFactory('events', '', json)
+    })
+    EventEmitter.call(cache)
+    cache.setupEventHandlers()
+    manager = new event.MapEventsManager(cache, session, client, json, cache.internalEmitter)
+    cache.mapEventsHandler = manager
+    await tick()
+    return streams[0]
+  }
+
+  afterEach(async () => {
+    await manager.closeEventStream()
+    for (const type of [DISCONNECTED, RECONNECTED]) assert.equal(session.listenerCount(type), 0)
+    assert.equal(manager.routes.size, 0)
+    assert.equal(manager.groups.size, 0)
+  })
+
+  async function subscribed (stream, user, target = selector(), lite = false) {
+    const done = cache.addMapListener(user, target, lite)
+    await tick()
+    stream.ack()
+    await done
+    return stream.last
+  }
+
+  it('matches ACK type and UID, routes pre-ACK events and retires the original filter ID', async () => {
+    const stream = await setup()
+    const user = listener()
+    let events = 0
+    user.on(UPDATE, () => ++events)
+    let settled = false
+    const added = cache.addMapListener(user, selector()).then(() => { settled = true })
+    const init = stream.last
+    assert.equal(init.getType(), MapListenerRequest.RequestType.INIT)
+    stream.ack(init, 'other')
+    stream.ack(init, init.getUid(), false)
+    await tick()
+    assert.equal(stream.writes.length, 1)
+    stream.onWrite = request => stream.update(request)
+    stream.ack()
+    await tick()
+    stream.onWrite = undefined
+    const registration = stream.last
+    assert.equal(events, 1)
+    stream.ack(init)
+    stream.deny(init)
+    stream.ack(registration, registration.getUid(), false)
+    await tick()
+    assert.equal(settled, false)
+    stream.ack()
+    stream.ack()
+    await added
+    const removed = cache.removeMapListener(user, selector()).then(() => { settled = false })
+    await tick()
+    assert.equal(stream.last.getFilterid(), registration.getFilterid())
+    assert.equal(stream.last.getSubscribe(), false)
+    stream.ack(registration)
+    stream.ack(stream.last, 'wrong', false)
+    await tick()
+    assert.equal(settled, true)
+    stream.update(registration)
+    stream.ack()
+    stream.update(registration)
+    await removed
+    stream.update(registration)
+    assert.equal(events, 2)
+    assert.equal(manager.routes.size, 0)
+    assert.equal(manager.groups.size, 0)
+  })
+
+  it('rejects INIT and queued registrations without publishing a route', async () => {
+    const stream = await setup()
+    const calls = [manager.ensureStream(), cache.addMapListener(listener(), selector()), cache.addMapListener(listener(), 'key')]
+    stream.deny()
+    await Promise.all(calls.map(call => assert.rejects(call, /denied/)))
+    assert.equal(stream.writes.length, 1)
+    assert.equal(stream.cancelled, 1)
+    assert.equal(manager.groups.size, 0)
+    assert.equal(manager.routes.size, 0)
+  })
+
+  it('rolls back denied subscribe and preserves a member on denied unsubscribe', async () => {
+    const stream = await setup()
+    stream.ack()
+    let received = 0
+    const user = listener().on(UPDATE, () => received++)
+    const adding = cache.addMapListener(user, selector())
+    await tick()
+    const denied = stream.last
+    stream.deny()
+    stream.update(denied)
+    await assert.rejects(adding, /denied/)
+    stream.update(denied)
+    assert.equal(received, 0)
+    const first = await subscribed(stream, user)
+    const removing = cache.removeMapListener(user, selector())
+    await tick()
+    stream.deny()
+    await assert.rejects(removing, /denied/)
+    stream.update(first)
+    assert.equal(received, 1)
+    assert.equal(manager.routes.size, 1)
+    assert.equal(manager.groups.size, 1)
+  })
+
+  it('shares two equal views and a public listener, upgrades and downgrades on ACK', async () => {
+    const stream = await setup()
+    stream.ack()
+    const history = []
+    const a = listener().on(RESET, () => history.push('reset')).on(READY, () => history.push('ready'))
+      .on(UPDATE, () => history.push('a'))
+    const b = listener().on(UPDATE, () => history.push('b'))
+    const user = listener().on(UPDATE, () => history.push('public'))
+    const first = await subscribed(stream, a, selector(), true)
+    await cache.addMapListener(b, selector(), true)
+    assert.equal(stream.writes.length, 2)
+    const add = cache.addMapListener(user, selector())
+    await tick()
+    assert.equal(stream.last.getSubscribe(), false)
+    assert.equal(stream.last.getFilterid(), first.getFilterid())
+    stream.ack()
+    await tick()
+    const full = stream.last
+    assert.equal(full.getLite(), false)
+    assert.notEqual(full.getFilterid(), first.getFilterid())
+    stream.update(first)
+    stream.update(full)
+    stream.ack()
+    await add
+    assert.deepEqual(history, ['reset', 'a', 'b', 'public', 'ready'])
+    const remove = cache.removeMapListener(user, selector())
+    await tick()
+    stream.ack()
+    await tick()
+    assert.equal(stream.last.getLite(), true)
+    stream.ack()
+    await remove
+    await cache.removeMapListener(a, selector())
+    stream.update()
+    assert.deepEqual(history.slice(5), ['reset', 'ready', 'b'])
+    assert.equal(manager.routes.size, 1)
+    assert.equal(manager.groups.size, 1)
+  })
+
+  it('restores the previous payload and users before rejecting a failed mode switch', async () => {
+    const stream = await setup()
+    stream.ack()
+    let count = 0
+    const original = listener().on(UPDATE, () => ++count)
+    await subscribed(stream, original, 'key', true)
+    const changing = cache.addMapListener(listener().on(UPDATE, () => { count += 10 }), 'key', false)
+    await tick()
+    stream.ack()
+    await tick()
+    stream.deny()
+    await tick()
+    assert.equal(stream.last.getSubscribe(), true)
+    assert.equal(stream.last.getLite(), true)
+    stream.ack()
+    await assert.rejects(changing, /denied/)
+    stream.update()
+    assert.equal(count, 1)
+    assert.equal(manager.groups.size, 1)
+  })
+
+  it('cancels only the queued operation and retires an uncertain in-flight stream', async () => {
+    const stream = await setup()
+    stream.ack()
+    const first = new AbortController()
+    const second = new AbortController()
+    const active = cache.addMapListener(listener(), selector(), true, first.signal)
+    const queued = cache.addMapListener(listener(), selector(), true, second.signal)
+    await tick()
+    second.abort()
+    await assert.rejects(queued, { name: 'AbortError' })
+    assert.equal(stream.cancelled, 0)
+    first.abort()
+    await assert.rejects(active, { name: 'AbortError' })
+    await tick()
+    assert.equal(stream.cancelled, 1)
+    for (const { signal } of [first, second]) assert.equal(getEventListeners(signal, 'abort').length, 0)
+    assert.equal(manager.groups.size, 0)
+    assert.equal(manager.routes.size, 0)
+  })
+
+  for (const terminal of ['end', 'close', 'error']) {
+    it('rejects pending and queued calls on ' + terminal, async () => {
+      const stream = await setup()
+      stream.ack()
+      const calls = [cache.addMapListener(listener(), 0), cache.addMapListener(listener(), '')]
+      await tick()
+      stream.emit(terminal, new Error('stream error'))
+      await Promise.all(calls.map(p => assert.rejects(p, /stream/)))
+      assert.equal(manager.routes.size, 0)
+      assert.equal(manager.groups.size, 0)
+    })
+  }
+
+  it('times out a missing ACK and ignores its late arrival', async () => {
+    const stream = await setup(30)
+    stream.ack()
+    const user = listener()
+    await assert.rejects(cache.addMapListener(user, selector()), /timed out/)
+    stream.ack()
+    assert.equal(stream.cancelled, 1)
+    assert.equal(manager.groups.size, 0)
+    assert.equal(manager.routes.size, 0)
+  })
+
+  it('rejects unacknowledged INIT on close even before the channel is ready', async () => {
+    let ready
+    await setup(1000, (_, callback) => { ready = callback })
+    const queued = cache.addMapListener(listener(), selector())
+    await cache.release()
+    await assert.rejects(queued, /closed/)
+    ready()
+    await tick()
+    assert.equal(streams.length, 0)
+  })
+
+  it('recovers from stream-only loss and waits for every new ACK, ignoring old generations', async () => {
+    let stream = await setup()
+    stream.ack()
+    let resets = 0
+    let recovered = 0
+    let events = 0
+    const user = listener().on(RESET, () => ++resets).on(READY, () => ++recovered).on(UPDATE, () => ++events)
+    await subscribed(stream, user, selector(), true)
+    await subscribed(stream, user, 'other')
+    for (let i = 0; i < 4; ++i) {
+      const stale = stream
+      if (i === 0) stale.emit('end')
+      else {
+        session.emit(DISCONNECTED)
+        session.emit(RECONNECTED)
+      }
+      const ready = manager.ensureStream()
+      await tick()
+      stream = streams.at(-1)
+      assert.notEqual(stale, stream)
+      assert.equal(stale.cancelled, 1)
+      for (const type of ['data', 'end', 'close']) assert.equal(stale.listenerCount(type), 0)
+      assert.equal(resets, i + 1)
+      stream.ack()
+      await tick()
+      const restored = stream.last
+      assert.equal(restored.getLite(), true)
+      stale.update(restored)
+      stale.ack(restored)
+      stream.update(restored)
+      stream.ack()
+      await tick()
+      assert.equal(recovered, i)
+      assert.equal(stream.last.getLite(), false)
+      assert.equal(events, i + 1)
+      stream.ack()
+      await ready
+      assert.equal(recovered, i + 1)
+      assert.equal(manager.routes.size, 2)
+      assert.equal(session.listenerCount(RECONNECTED), 1)
+    }
+  })
+
+  it('isolates throwing and rejecting callbacks from another consumer', async () => {
+    const stream = await setup()
+    stream.ack()
+    const warnings = []
+    const emit = process.emitWarning
+    const faulty = listener().on(UPDATE, () => { throw new Error('user') })
+      .on(UPDATE, async () => { throw new Error('async user') })
+    let updates = 0
+    await subscribed(stream, faulty)
+    await cache.addMapListener(listener().once(UPDATE, () => ++updates), selector())
+    try {
+      process.emitWarning = e => warnings.push(e.message)
+      stream.update()
+      stream.update()
+      await tick()
+    } finally {
+      process.emitWarning = emit
+    }
+    assert.equal(updates, 1)
+    assert.deepEqual(warnings.toSorted((a, b) => a.localeCompare(b)), ['async user', 'async user', 'user', 'user'])
+  })
+
+  it('waits for INIT before truncate and releases waiters on a transport gap', async () => {
+    const stream = await setup()
+    let calls = 0
+    cache.client.truncate = () => { ++calls }
+    const pending = cache.truncate()
+    await tick()
+    assert.equal(calls, 0)
+    stream.ack()
+    await tick()
+    assert.equal(calls, 1)
+    stream.emit('end')
+    await assert.rejects(pending, /stream ended/)
+    assert.equal(cache.internalEmitter.listenerCount(RESET), 0)
+    assert.equal(cache.internalEmitter.listenerCount(event.MapLifecycleEvent.TRUNCATED), 1)
+  })
+
+  it('rejects channel failure, failed writes and a missing INIT ACK', async () => {
+    await setup(30, (_deadline, ready) => ready(new Error('unreachable')))
+    await assert.rejects(manager.ensureStream(), /unreachable/)
+    await manager.closeEventStream()
+    const stalled = await setup(30)
+    await assert.rejects(manager.ensureStream(), /timed out/)
+    assert.equal(stalled.cancelled, 1)
+    await manager.closeEventStream()
+    const stream = await setup()
+    stream.ack()
+    stream.onWrite = (_, callback) => callback(new Error('write failed'))
+    await assert.rejects(cache.addMapListener(listener(), 'a'), /write failed/)
+    assert.equal(stream.cancelled, 1)
+    assert.equal(manager.routes.size, 0)
+  })
+
+  it('cancels an unacknowledged removal and restores the retained key on the next generation', async () => {
+    const stream = await setup()
+    stream.ack()
+    let count = 0
+    const user = listener().on(UPDATE, () => ++count)
+    await subscribed(stream, user, 'key')
+    const controller = new AbortController()
+    const remove = cache.removeMapListener(user, 'key', controller.signal)
+    await tick()
+    controller.abort()
+    await assert.rejects(remove, { name: 'AbortError' })
+    const ready = manager.ensureStream()
+    await tick()
+    const next = streams.at(-1)
+    next.ack()
+    await tick()
+    next.ack()
+    await ready
+    stream.ack()
+    stream.update()
+    next.update()
+    assert.equal(count, 1)
+    assert.equal(manager.groups.size, 1)
+  })
+
+  it('does not declare a partially restored stream ready, and retries the whole set', async () => {
+    const stream = await setup()
+    stream.ack()
+    let recovered = 0
+    const user = listener().on(READY, () => recovered++)
+    await subscribed(stream, user, 'a')
+    await subscribed(stream, user, 'b')
+    stream.emit('end')
+    const failed = manager.ensureStream()
+    await tick()
+    const partial = streams.at(-1)
+    partial.ack()
+    await tick()
+    partial.ack()
+    await tick()
+    partial.deny()
+    await assert.rejects(failed, /denied/)
+    assert.equal(recovered, 0)
+    assert.equal(manager.routes.size, 0)
+    const ready = manager.ensureStream()
+    await tick()
+    const next = streams.at(-1)
+    for (let i = 0; i < 3; i++) {
+      next.ack()
+      await tick()
+    }
+    await ready
+    assert.equal(recovered, 1)
+    assert.equal(manager.routes.size, 2)
+  })
+
+  it('queues closing one equal subscription during bootstrap without removing the others', async () => {
+    const stream = await setup()
+    stream.ack()
+    const a = listener()
+    const b = listener()
+    const added = cache.addMapListener(a, selector())
+    const retained = cache.addMapListener(b, selector())
+    const removed = cache.removeMapListener(a, selector())
+    await tick()
+    stream.ack()
+    await Promise.all([added, retained, removed])
+    assert.equal(stream.writes.length, 2)
+    assert.deepEqual([...manager.routes.values()][0].listeners, new Map([[b, false]]))
+    await cache.release()
+    stream.emit('end')
+    session.emit(RECONNECTED)
+    await tick()
+    assert.equal(streams.length, 1)
+  })
+})

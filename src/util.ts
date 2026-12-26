@@ -1033,6 +1033,9 @@ export namespace util {
     '@class': string;
   }
 
+  /** @internal */
+  export type ListenerTarget = { kind: 'filter' | 'key', bytes: Buffer }
+
   /**
    * A class to facilitate Request objects creation.
    * @hidden
@@ -1462,26 +1465,33 @@ export namespace util {
      * Creates a new `MapListenerRequest`.
      */
     mapListenerRequest (isSubscribe: boolean, keyOrFilter: filter.MapEventFilter<K, V> | K | null, isLite?: boolean): MapListenerRequest {
-      const request = new MapListenerRequest()
-      const filterType = keyOrFilter instanceof filter.MapEventFilter
+      return this.listenerRequest(this.listenerTarget(keyOrFilter), isSubscribe, isLite)
+    }
 
+    /** @internal Snapshot the serialized selector for matching, removal and recovery. */
+    listenerTarget (selector: filter.MapEventFilter<K, V> | K | null): ListenerTarget {
+      return selector instanceof filter.MapEventFilter
+        ? { kind: 'filter', bytes: this.control('event', selector) }
+        : { kind: 'key', bytes: this._serializer.serialize(selector) }
+    }
+
+    /** @internal Each subscribe allocates a fresh ID. Removal carries the original ID. */
+    listenerRequest (target: ListenerTarget, subscribe: boolean, lite = false, originalId?: number): MapListenerRequest {
+      const request = new MapListenerRequest()
       this.initRequest(request)
-      request.setUid(this.generateNextRequestId(filterType ? 'filter' : 'key'))
-      request.setSubscribe(isSubscribe)
-      if (isLite) {
-        request.setLite(isLite)
-      }
+      request.setUid(this.generateNextRequestId(target.kind))
+      request.setSubscribe(subscribe)
+      request.setLite(lite)
       request.setPriming(false)
-      if (filterType) {
+      if (target.kind === 'filter') {
         request.setType(MapListenerRequest.RequestType.FILTER)
-        request.setFilterid(++this.nextFilterId)
-        request.setFilter(this.control('event', keyOrFilter))
+        request.setFilterid(originalId ?? ++this.nextFilterId)
+        request.setFilter(target.bytes)
       } else {
         request.setType(MapListenerRequest.RequestType.KEY)
-        request.setKey(this._serializer.serialize(keyOrFilter))
+        request.setKey(target.bytes)
       }
       request.setTrigger(new Uint8Array())
-
       return request
     }
 

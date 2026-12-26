@@ -33,7 +33,6 @@ import MapLifecycleEvent = event.MapLifecycleEvent
 import RequestStateEvent = event.RequestStateEvent
 import ValueExtractor = extractor.ValueExtractor
 import Filter = filter.Filter
-import MapEventFilter = filter.MapEventFilter
 import EntryProcessor = processor.EntryProcessor
 import Comparator = util.Comparator
 import EntrySet = util.EntrySet
@@ -46,6 +45,8 @@ import RemoteSet = util.RemoteSet
 import RequestFactory = util.RequestFactory
 import Serializer = util.Serializer
 import ValueSet = util.ValueSet
+
+type ListenerSelector<K> = K | Filter | null
 
 /**
  * A Map-based data-structure that manages entries across one or more processes.
@@ -444,8 +445,9 @@ export interface NamedMap<K, V> {
    *                     `null` is equivalent to a filter that always returns `true`
    * @param isLite       optionally pass `true` to indicate that the MapEvent objects do not have to include the
    *                     old or new values in order to allow optimizations
+   * @param signal       cancel a pending listener change
    */
-  addMapListener (listener: event.MapListener<K, V>, keyOrFilter?: K | Filter | null, isLite?: boolean): Promise<void>
+  addMapListener (listener: event.MapListener<K, V>, keyOrFilter?: ListenerSelector<K>, isLite?: boolean, signal?: AbortSignal): Promise<void>
 
   /**
    * Remove a standard map listener that previously signed up for all
@@ -453,8 +455,9 @@ export interface NamedMap<K, V> {
    *
    * @param listener     the {@link event.MapListener} to receive events
    * @param keyOrFilter  the key or filter passed to a previous addMapListener invocation
+   * @param signal       cancel a pending removal
    */
-  removeMapListener (listener: event.MapListener<K, V>, keyOrFilter?: K | MapEventFilter<K, V>): Promise<void>;
+  removeMapListener (listener: event.MapListener<K, V>, keyOrFilter?: ListenerSelector<K>, signal?: AbortSignal): Promise<void>;
 
   /**
    * Add an index to this map.
@@ -982,29 +985,29 @@ export class NamedCacheClient<K = any, V = any>
   /**
    * @inheritDoc
    */
-  addMapListener (listener: event.MapListener<K, V>, keyOrFilterOrLite?: Filter | K | boolean | null, isLite: boolean = false): Promise<void> {
+  addMapListener (listener: event.MapListener<K, V>, keyOrFilterOrLite?: ListenerSelector<K> | boolean, isLite: boolean = false, signal?: AbortSignal): Promise<void> {
     if (arguments.length === 2 && typeof keyOrFilterOrLite === 'boolean') {
       return this.mapEventsHandler.registerFilterListener(listener, null, keyOrFilterOrLite)
     }
     if (keyOrFilterOrLite == null) {
-      return this.mapEventsHandler.registerFilterListener(listener, null, isLite)
+      return this.mapEventsHandler.registerFilterListener(listener, null, isLite, signal)
     }
     if (keyOrFilterOrLite instanceof Filter) {
-      return this.mapEventsHandler.registerFilterListener(listener, keyOrFilterOrLite, isLite)
+      return this.mapEventsHandler.registerFilterListener(listener, keyOrFilterOrLite, isLite, signal)
     }
-    return this.mapEventsHandler.registerKeyListener(listener, keyOrFilterOrLite as K, isLite)
+    return this.mapEventsHandler.registerKeyListener(listener, keyOrFilterOrLite as K, isLite, signal)
   }
 
   /**
    * @inheritDoc
    */
-  removeMapListener (listener: event.MapListener<K, V>, keyOrFilter?: MapEventFilter<K, V> | K | null): Promise<void> {
+  removeMapListener (listener: event.MapListener<K, V>, keyOrFilter?: ListenerSelector<K>, signal?: AbortSignal): Promise<void> {
     if (keyOrFilter != null) {
-      return (keyOrFilter instanceof MapEventFilter)
-        ? this.mapEventsHandler.removeFilterListener(listener, keyOrFilter)
-        : this.mapEventsHandler.removeKeyListener(listener, keyOrFilter)
+      return (keyOrFilter instanceof Filter)
+        ? this.mapEventsHandler.removeFilterListener(listener, keyOrFilter, signal)
+        : this.mapEventsHandler.removeKeyListener(listener, keyOrFilter, signal)
     }
-    return this.mapEventsHandler.removeFilterListener(listener, null)
+    return this.mapEventsHandler.removeFilterListener(listener, null, signal)
   }
 
   /**
@@ -1331,76 +1334,52 @@ export class NamedCacheClient<K = any, V = any>
   /**
    * @inheritDoc
    */
-  destroy (): Promise<void> {
-    const self = this
-
-    if (this.active) {
-      return this.promisify((resolve, reject) => {
-        // Note that this listener will be after the default listeners
-        // that were registered in the constructor. So once this receives
-        // the event, we can be sure that *all other* listeners have
-        // be notified!!
-        self.internalEmitter.once(MapLifecycleEvent.DESTROYED, () => resolve())
-
-        // Now that we have registered our 'once & only once' listener, we
-        // can now send out the 'truncate' request. The handleResponse()
-        // method will generate the appropriate event on the internalEmitter
-        // for which our 'once & only once' listener is registered.
-        const request = self.requestFactory.destroy()
-        self.client.destroy(request, new Metadata(), self.session.callOptions(), async (err: ServiceError | null) => {
-          if (err) {
-            reject(err)
-          }
-        })
-      })
-    }
-
-    return Promise.resolve()
-  }
-
-  /**
-   * @inheritDoc
-   */
-  release (): Promise<void> {
-    const self = this
-    return this.promisify((resolve) => {
-      // Note that this listener will be after the default listeners
-      // that were registered in the constructor. So once this receives
-      // the event, we can be sure that *all other* listeners have
-      // be notified!!
-      self.internalEmitter.once(MapLifecycleEvent.RELEASED, () => resolve())
-
-      // Now that we have registered our 'once & only once' listener, we
-      // can emit the MapLifecycleEvent.RELEASED event on the internalEmitter
-      // for which our 'once & only once' listener is registered.
-      self.internalEmitter.emit(MapLifecycleEvent.RELEASED, self.cacheName)
+  async destroy (): Promise<void> {
+    if (!this.active) return
+    return this.lifecycle(MapLifecycleEvent.DESTROYED, done => {
+      this.client.destroy(this.requestFactory.destroy(), new Metadata(), this.session.callOptions(), done)
     })
   }
 
-  /**
-   * @inheritDoc
-   */
-  truncate (): Promise<void> {
-    const self = this
-    return this.promisify((resolve, reject) => {
-      // Note that this listener will be after the default listeners
-      // that were registered in the constructor. So once this receives
-      // the event, we can be sure that *all other* listeners have
-      // be notified!!
-      self.internalEmitter.once(MapLifecycleEvent.TRUNCATED, () => {
-        resolve()
-      })
+  /** Release is local and must also cancel a listener waiting for connectivity. */
+  async release (): Promise<void> {
+    if (this.active) this.internalEmitter.emit(MapLifecycleEvent.RELEASED, this.cacheName)
+  }
 
-      // Now that we have registered our 'once & only once' listener, we
-      // can now send out the 'truncate' request. The handleResponse()
-      // method will generate the appropriate event on the internalEmitter
-      // for which our 'once & only once' listener is registered.
-      const request = this.requestFactory.truncate()
-      this.client.truncate(request, new Metadata(), this.session.callOptions(), (err, resp) => {
-        if (err || !resp) {
-          reject(err)
-        }
-      })
+  /** @inheritDoc */
+  truncate (): Promise<void> {
+    return this.lifecycle(MapLifecycleEvent.TRUNCATED, done => {
+      this.client.truncate(this.requestFactory.truncate(), new Metadata(), this.session.callOptions(), done)
+    })
+  }
+
+  // The v0 response is a cache event on the same stream. Never send before INIT
+  // or leave a waiter behind when the stream or unary request fails.
+  private async lifecycle (type: MapLifecycleEvent, send: (done: (error: ServiceError | null) => void) => void): Promise<void> {
+    await this.mapEventsHandler.ensureStream()
+    return new Promise<void>((resolve, reject) => {
+      const events = this.internalEmitter
+      const timeout = this.session.options.requestTimeoutInMillis
+      const timer = Number.isFinite(timeout) ? setTimeout(() => fail(new Error(type + ' timed out')), timeout) : undefined
+      const cleanup = () => {
+        clearTimeout(timer)
+        events.off(type, complete)
+        events.off(event.ListenerLifecycleEvent.RESET, fail)
+        events.off(MapLifecycleEvent.RELEASED, closed)
+        events.off(MapLifecycleEvent.DESTROYED, closed)
+      }
+      const complete = () => { cleanup(); resolve() }
+      const fail = (error: unknown) => { cleanup(); reject(error) }
+      const closed = () => fail(new Error('Cache closed during ' + type))
+      events.once(type, complete)
+      events.once(event.ListenerLifecycleEvent.RESET, fail)
+      events.once(MapLifecycleEvent.RELEASED, closed)
+      if (type !== MapLifecycleEvent.DESTROYED) events.once(MapLifecycleEvent.DESTROYED, closed)
+      try {
+        send(error => { if (error) fail(error) })
+      } catch (error) {
+        fail(error)
+      }
     })
   }
 

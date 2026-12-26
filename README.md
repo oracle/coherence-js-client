@@ -427,6 +427,25 @@ For a boolean key, pass the lite flag as a third argument. For example,
 `map.addMapListener(listener, false, false)` requests full events for the key `false`.
 Remove that key listener with `map.removeMapListener(listener, false)`.
 
+Await `addMapListener` before relying on a subscription. The promise resolves once
+the proxy acknowledges registration, or immediately if an existing registration
+already supplies the requested payload. A listener can receive events while the
+acknowledgement is still in flight. Keep keys and filters stable until removal.
+Subscriptions with identical serialized selectors share one server registration.
+Lite listeners can receive values while a full listener is present.
+
+Listener changes use the session's readiness and request timeouts. To cancel
+a pending change, pass an `AbortSignal` as the fourth argument to `addMapListener`
+or the third argument to `removeMapListener`. A failed change preserves previously
+acknowledged listeners. A thrown or rejected event callback produces a Node warning
+and other callbacks can still run.
+
+After a stream gap or a lite/full resubscription, discard stale local data on
+`event.ListenerLifecycleEvent.RESET` and refresh it from the server on
+`event.ListenerLifecycleEvent.READY`. Both events are emitted on the affected
+`MapListener` with the stream generation. Recovery waits for acknowledgements.
+It cannot replay missed events.
+
 ### Cut/Paste Example
 Here's an example that can be pasted into a new node project that is using this library:
 
