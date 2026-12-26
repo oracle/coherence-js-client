@@ -59,27 +59,24 @@ function property (field: PofProperty, value: unknown): PofValue | undefined {
   return node
 }
 
+const fieldDefaults = { Boolean: false, Integer: 0, Long: BigInt(0), String: null }
+
 function readProperty (field: PofProperty, node?: PofValue): unknown {
-  if (!node) {
-    switch (field.type) {
-      case 'Boolean': return false
-      case 'Integer': return 0
-      case 'Long': return BigInt(0)
-      case 'String': return null
-    }
-  }
+  if (!node) return fieldDefaults[field.type]
   if (node.type === field.type) return node.value
   if (node.type === 'null' && field.type === 'String') return null
-  if (node.type === 'Compact') {
-    const value = node.value
-    if (field.type === 'Boolean' && typeof value === 'boolean') return value
-    if (field.type === 'String' && value === '') return value
-    if (typeof value === 'number' && Number.isInteger(value)) {
-      if (field.type === 'Integer') return value
-      if (field.type === 'Long') return BigInt(value)
-    }
-  }
+  if (node.type === 'Compact') return readCompact(field, node.value)
   throw new TypeError('Unexpected POF type for ' + field.name)
+}
+
+function readCompact (field: PofProperty, value: unknown): unknown {
+  if (field.type === 'Boolean' && typeof value === 'boolean') return value
+  if (field.type === 'String' && value === '') return value
+  if (typeof value === 'number' && Number.isInteger(value)) {
+    if (field.type === 'Integer') return value
+    if (field.type === 'Long') return BigInt(value)
+  }
+  throw new TypeError('Unexpected compact POF value for ' + field.name)
 }
 
 /** @internal Converts between application objects and the bounded native wire codec. */

@@ -6,13 +6,14 @@
  */
 
 // Run after npm run compile. The Java pack is an external, pinned input.
-// node test/pof/verify.js /path/to/manifest.json > /tmp/js-pof.json
+// node test/pof/verify.js < /path/to/manifest.json > /tmp/js-pof.json
 const assert = require('node:assert/strict')
 const { createHash } = require('node:crypto')
 const { readFileSync } = require('node:fs')
 const { PofSerializer } = require('../../lib/pof')
 
-const bytes = readFileSync(process.argv[2])
+if (process.stdin.isTTY) throw new Error('Supply the S1 manifest on standard input')
+const bytes = readFileSync(0)
 assert.equal(createHash('sha256').update(bytes).digest('hex'),
   'e34da3f1a87982cd6c6d6d7353791baed09fe8e7cf2709a1e7b6e715157bdc07')
 const manifest = JSON.parse(bytes.toString('utf8'))

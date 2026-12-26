@@ -6,7 +6,7 @@ The verifier checks the manifest digest before generating frames from the semant
 
 ```sh
 node_modules/.bin/mocha test/pof-tests.js test/pof-session-tests.js --exit
-node test/pof/verify.js "$S1_MANIFEST" > js-frames.json
+node test/pof/verify.js < "$S1_MANIFEST" > js-frames.json
 ```
 
 ## Live gRPC v0 checks

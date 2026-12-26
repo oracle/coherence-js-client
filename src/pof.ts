@@ -138,62 +138,82 @@ class Writer extends Budget {
     }
   }
 
+  private integer (tag: Tag.Short | Tag.Integer | Tag.Long, value: number | bigint): void {
+    if (tag === Tag.Long) {
+      if (typeof value !== 'bigint') throw new TypeError('POF Long requires bigint')
+      this.packed(tag)
+      return this.packed(value, 64)
+    }
+    if (typeof value !== 'number') throw new TypeError('Expected a number')
+    this.packed(tag)
+    this.packed(value, tag === Tag.Short ? 16 : 32)
+  }
+
+  private floatingPoint (tag: Tag.Float | Tag.Double, value: number): void {
+    const single = tag === Tag.Float
+    if (typeof value !== 'number' || (single && !Object.is(Math.fround(value), value))) {
+      throw new RangeError('Value cannot be represented at the declared POF precision')
+    }
+    this.packed(tag)
+    const at = this.reserve(single ? 4 : 8)
+    if (single) this.buffer.writeFloatBE(value, at)
+    else this.buffer.writeDoubleBE(value, at)
+  }
+
+  private string (value: string): void {
+    if (typeof value !== 'string' || /[\uD800-\uDFFF]/u.test(value)) throw new TypeError('Invalid POF string')
+    this.packed(Tag.String)
+    const n = Buffer.byteLength(value)
+    this.packed(n)
+    const at = this.reserve(n)
+    this.buffer.write(value, at, n, 'utf8')
+  }
+
+  private octets (type: 'Binary' | 'byte[]', value: Uint8Array): void {
+    if (!(value instanceof Uint8Array)) throw new TypeError('Expected POF octets')
+    if (type === 'Binary') this.packed(Tag.Binary)
+    else {
+      this.packed(Tag.UniformArray)
+      this.packed(Tag.Octet)
+    }
+    this.packed(value.length)
+    const at = this.reserve(value.length)
+    this.buffer.set(value, at)
+  }
+
+  private userType (v: Extract<PofValue, { type: 'UserType' }>, depth: number): void {
+    checkIndex(v.typeId)
+    checkIndex(v.version)
+    this.count(v.fields.length)
+    this.packed(v.typeId)
+    this.packed(v.version)
+    let last = -1
+    for (const [index, field] of v.fields) {
+      checkIndex(index, last)
+      this.packed(index)
+      this.value(field, depth + 1)
+      last = index
+    }
+    this.packed(-1)
+  }
+
   private value (v: PofValue, depth: number): void {
     this.checkDepth(depth)
     switch (v.type) {
-      case 'null':
-        return this.packed(Tag.Null)
-      case 'Compact':
-        return this.packed(compactTag(v.value))
+      case 'null': return this.packed(Tag.Null)
+      case 'Compact': return this.packed(compactTag(v.value))
       case 'Boolean':
         if (typeof v.value !== 'boolean') throw new TypeError('Expected POF Boolean')
         this.packed(Tag.Boolean)
         return this.byte(v.value ? 1 : 0)
-      case 'Short':
-      case 'Integer':
-        if (typeof v.value !== 'number') throw new TypeError('Expected a number')
-        this.packed(v.type === 'Short' ? Tag.Short : Tag.Integer)
-        return this.packed(v.value, v.type === 'Short' ? 16 : 32)
-      case 'Long':
-        if (typeof v.value !== 'bigint') throw new TypeError('POF Long requires bigint')
-        this.packed(Tag.Long)
-        return this.packed(v.value, 64)
-      case 'Float':
-      case 'Double': {
-        const single = v.type === 'Float'
-        if (typeof v.value !== 'number' || (single && !Object.is(Math.fround(v.value), v.value))) {
-          throw new RangeError('Value cannot be represented at the declared POF precision')
-        }
-        this.packed(single ? Tag.Float : Tag.Double)
-        const at = this.reserve(single ? 4 : 8)
-        if (single) this.buffer.writeFloatBE(v.value, at)
-        else this.buffer.writeDoubleBE(v.value, at)
-        return
-      }
-      case 'String': {
-        if (typeof v.value !== 'string' || /[\uD800-\uDFFF]/u.test(v.value)) {
-          throw new TypeError('Invalid POF string')
-        }
-        this.packed(Tag.String)
-        const n = Buffer.byteLength(v.value)
-        this.packed(n)
-        const at = this.reserve(n)
-        this.buffer.write(v.value, at, n, 'utf8')
-        return
-      }
+      case 'Short': return this.integer(Tag.Short, v.value)
+      case 'Integer': return this.integer(Tag.Integer, v.value)
+      case 'Long': return this.integer(Tag.Long, v.value)
+      case 'Float': return this.floatingPoint(Tag.Float, v.value)
+      case 'Double': return this.floatingPoint(Tag.Double, v.value)
+      case 'String': return this.string(v.value)
       case 'Binary':
-      case 'byte[]': {
-        if (!(v.value instanceof Uint8Array)) throw new TypeError('Expected POF octets')
-        if (v.type === 'Binary') this.packed(Tag.Binary)
-        else {
-          this.packed(Tag.UniformArray)
-          this.packed(Tag.Octet)
-        }
-        this.packed(v.value.length)
-        const at = this.reserve(v.value.length)
-        this.buffer.set(v.value, at)
-        return
-      }
+      case 'byte[]': return this.octets(v.type, v.value)
       case 'int[]':
         this.count(v.value.length)
         this.packed(Tag.UniformArray)
@@ -216,23 +236,8 @@ class Writer extends Budget {
           this.value(item, depth + 1)
         }
         return
-      case 'UserType': {
-        checkIndex(v.typeId)
-        checkIndex(v.version)
-        this.count(v.fields.length)
-        this.packed(v.typeId)
-        this.packed(v.version)
-        let last = -1
-        for (const [index, field] of v.fields) {
-          checkIndex(index, last)
-          this.packed(index)
-          this.value(field, depth + 1)
-          last = index
-        }
-        return this.packed(-1)
-      }
-      default:
-        throw new TypeError('Unsupported POF value')
+      case 'UserType': return this.userType(v, depth)
+      default: throw new TypeError('Unsupported POF value')
     }
   }
 }
@@ -277,11 +282,13 @@ class Reader extends Budget {
     let b = this.byte()
     const negative = (b & 0x40) !== 0
     let n = BigInt(b & 0x3f)
-    for (let shift = 6; b & 0x80; shift += 7) {
+    let shift = 6
+    while (b & 0x80) {
       if (shift >= width - 1) throw new RangeError('POF integer overflow')
       b = this.byte()
       if (b === 0) throw new RangeError('Overlong POF integer')
       n |= BigInt(b & 0x7f) << BigInt(shift)
+      shift += 7
     }
     if (negative) n = ~n
     if (BigInt.asIntN(width, n) !== n) throw new RangeError('POF integer overflow')
@@ -304,6 +311,30 @@ class Reader extends Budget {
     return n
   }
 
+  private uniformArray (): PofValue {
+    const kind = this.int()
+    if (kind === Tag.Octet) return { type: 'byte[]', value: Buffer.from(this.bytes()) }
+    if (kind !== Tag.Integer) throw new Error('Unsupported POF array type')
+    const n = this.length()
+    const values: number[] = []
+    for (let i = 0; i < n; i++) values.push(this.int())
+    return { type: 'int[]', value: values }
+  }
+
+  private userType (typeId: number, depth: number): PofValue {
+    const version = this.int()
+    checkIndex(version)
+    const fields: [number, PofValue][] = []
+    let last = -1
+    for (let index = this.int(); index !== -1; index = this.int()) {
+      this.count(1)
+      checkIndex(index, last)
+      fields.push([index, this.value(this.int(), depth + 1)])
+      last = index
+    }
+    return { type: 'UserType', typeId, version, fields }
+  }
+
   private value (tag: number, depth: number): PofValue {
     this.checkDepth(depth)
     switch (tag) {
@@ -314,7 +345,7 @@ class Reader extends Budget {
       case Tag.EmptyCollection: return { type: 'Compact', value: [] }
       case Tag.PositiveInfinity: return { type: 'Compact', value: Infinity }
       case Tag.NegativeInfinity: return { type: 'Compact', value: -Infinity }
-      case Tag.NaN: return { type: 'Compact', value: NaN }
+      case Tag.NaN: return { type: 'Compact', value: Number.NaN }
       case Tag.Boolean: {
         const b = this.byte()
         if (b > 1) throw new RangeError('Invalid POF Boolean')
@@ -327,15 +358,7 @@ class Reader extends Budget {
       case Tag.Double: return { type: 'Double', value: this.buffer.readDoubleBE(this.take(8)) }
       case Tag.String: return { type: 'String', value: utf8.decode(this.bytes()) }
       case Tag.Binary: return { type: 'Binary', value: Buffer.from(this.bytes()) }
-      case Tag.UniformArray: {
-        const kind = this.int()
-        if (kind === Tag.Octet) return { type: 'byte[]', value: Buffer.from(this.bytes()) }
-        if (kind !== Tag.Integer) throw new Error('Unsupported POF array type')
-        const n = this.length()
-        const values: number[] = []
-        for (let i = 0; i < n; i++) values.push(this.int())
-        return { type: 'int[]', value: values }
-      }
+      case Tag.UniformArray: return this.uniformArray()
       case Tag.List: {
         const n = this.length()
         const values: PofValue[] = []
@@ -350,21 +373,10 @@ class Reader extends Budget {
         }
         return { type: 'Map', value: pairs }
       }
-      default: {
+      default:
+        if (tag >= 0) return this.userType(tag, depth)
         if (tag >= Tag.TwentyTwo && tag <= Tag.MinusOne) return { type: 'Compact', value: Tag.Zero - tag }
-        if (tag < 0) throw new Error('Unsupported POF type ' + tag)
-        const version = this.int()
-        checkIndex(version)
-        const fields: [number, PofValue][] = []
-        let last = -1
-        for (let index = this.int(); index !== -1; index = this.int()) {
-          this.count(1)
-          checkIndex(index, last)
-          fields.push([index, this.value(this.int(), depth + 1)])
-          last = index
-        }
-        return { type: 'UserType', typeId: tag, version, fields }
-      }
+        throw new Error('Unsupported POF type ' + tag)
     }
   }
 }

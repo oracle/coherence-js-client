@@ -56,7 +56,7 @@ describe('Native POF session', () => {
     for (const change of [{ typeId: 21 }, { typeId: 1.5 }, { version: -1 }, { ctor: Object }, { ctor: {} }]) {
       assert.throws(() => new Session({ pofTypes: [{ ...accountType, ...change }] }), /registration/)
     }
-    for (const change of [{ ctor: class Other {} }, { typeId: 10003 }]) {
+    for (const change of [{ ctor: Options }, { typeId: 10003 }]) {
       assert.throws(() => new Session({ pofTypes: [accountType, { ...accountType, ...change }] }), /Duplicate/)
     }
     assert.throws(() => new Session({ pofTypes: [{ ...accountType, properties: new Array(2) }] }), /property/)
@@ -105,8 +105,8 @@ describe('Native POF session', () => {
 
   it('rejects unknown properties, versions and field types instead of losing data', () => {
     let constructed = 0
-    class CheckedAccount {
-      constructor () { constructed++ }
+    function CheckedAccount () {
+      constructed++
     }
     const context = new PofContext([{ ...accountType, ctor: CheckedAccount }])
     const wire = new PofSerializer()

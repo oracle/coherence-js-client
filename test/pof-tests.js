@@ -32,10 +32,11 @@ describe('Native POF wire codec', () => {
       [{ type: 'Binary', value: bytes('0001') }, '4c020001'],
       [{ type: 'int[]', value: [-1, 0, 64] }, '58410340008001']
     ]) {
+      const framed = Buffer.concat([bytes('15'), bytes(hex)])
       assert.deepEqual(codec.serializeRaw(node), bytes(hex))
-      assert.deepEqual(codec.serialize(node), bytes('15' + hex))
+      assert.deepEqual(codec.serialize(node), framed)
       assert.deepEqual(codec.deserializeRaw(bytes(hex)), node)
-      assert.deepEqual(codec.deserialize(bytes('15' + hex), node.type), node)
+      assert.deepEqual(codec.deserialize(framed, node.type), node)
     }
   })
 
@@ -64,7 +65,7 @@ describe('Native POF wire codec', () => {
       }
       for (const n of [-limit - 1n, limit]) assert.throws(() => codec.serialize(value(n)), /overflow/)
     }
-    assert.throws(() => codec.serialize(long(9007199254740993)), /bigint/)
+    assert.throws(() => codec.serialize(long(Number.MAX_SAFE_INTEGER + 1)), /bigint/)
     assert.throws(() => codec.serialize(integer(0.5)), /integer/)
     assert.throws(() => codec.serialize({ type: 'Float', value: 0.1 }), /precision/)
     for (const type of ['Float', 'Double']) {
@@ -76,7 +77,7 @@ describe('Native POF wire codec', () => {
   })
 
   it('keeps compact constants distinct from full-width roots', () => {
-    for (const value of [false, true, '', [], Infinity, -Infinity, NaN, -1, 0, 1, 22]) {
+    for (const value of [false, true, '', [], Infinity, -Infinity, Number.NaN, -1, 0, 1, 22]) {
       const node = { type: 'Compact', value }
       const raw = codec.serializeRaw(node)
       assert.equal(raw.length, 1)
