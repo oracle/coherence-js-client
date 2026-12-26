@@ -1,7 +1,9 @@
 # Native POF checks
 
 Run `npm ci` and `npm run compile` from the JS client root. The offline checks use
-[the Java S1 1.1.0 manifest](https://github.com/oracle/coherence/issues/225).
+[the Java S1 1.1.0 manifest](https://github.com/oracle/coherence/blob/a2163b9e3d960a980196788d77a8d71c0c643625/prj/test/functional/grpc-client-tck/fixtures/pof/manifest.json)
+from [oracle/coherence#225](https://github.com/oracle/coherence/issues/225).
+The pinned SHA-256 is `dfff94c06b9dc453cb5e7ffbdc80435aeb95841a749d1aa83bb58c6ebdda3c19`.
 The verifier checks the full SHA-256 digest before generating frames from the semantic inputs.
 Set `S1_MANIFEST` to the local `fixtures/pof/manifest.json` from the Java gRPC client TCK.
 
