@@ -32,27 +32,29 @@ async function paused (cache, predicate, write) {
   }
 }
 
+async function transition (source, expect, { old: before, new: after, action }) {
+  if (before !== null) {
+    await source.set('k', before)
+    if (before > 10) await expect('k', 1, before)
+  }
+  if (after === null) await source.delete('k')
+  else await source.set('k', after)
+  if (action === 'remove') await expect('k', after === null ? 3 : 2)
+  if (action === 'upsert') {
+    const change = await expect('k', before === null ? 1 : 2, after)
+    assert.equal(change.oldValue, before)
+  }
+  // A stray event in an ignored case fails the marker assertion.
+  await source.set('k', 31)
+  await expect('k', after === null ? 1 : 2, 31)
+  await source.delete('k')
+  await expect('k', 3)
+}
+
 async function transitions ({ cache, source, expect, masks: subscriptions }) {
   const { image, queries } = await paused(cache, scores, async () => {
     assert.deepEqual(subscriptions, [[masks.remove, true], [masks.upsert, false]])
-    for (const { old: before, new: after, action } of events) {
-      if (before !== null) {
-        await source.set('k', before)
-        if (before > 10) await expect('k', 1, before)
-      }
-      if (after === null) await source.delete('k')
-      else await source.set('k', after)
-      if (action === 'remove') await expect('k', after === null ? 3 : 2)
-      if (action === 'upsert') {
-        const change = await expect('k', before === null ? 1 : 2, after)
-        assert.equal(change.oldValue, before)
-      }
-      // A stray event in an ignored case fails the marker assertion.
-      await source.set('k', 31)
-      await expect('k', after === null ? 1 : 2, 31)
-      await source.delete('k')
-      await expect('k', 3)
-    }
+    for (const scenario of events) await transition(source, expect, scenario)
   })
   assert.deepEqual(queries, [undefined, new Set(['k'])])
   assert.equal(image.size, 0)

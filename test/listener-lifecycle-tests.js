@@ -117,7 +117,10 @@ describe('Acknowledged v0 listener lifecycle', () => {
     const existing = listener()
     await subscribed(stream, existing, selector())
     stream.onWrite = request => stream.ack(request)
-    cache.streamEntries = function * () { stream.emit('end') }
+    cache.streamEntries = () => {
+      stream.emit('end')
+      return []
+    }
     await assert.rejects(cache.bootstrapView(Filters.always()), /invalidated/)
     assert.equal(manager.routes.size, 0)
     assert.equal(manager.groups.size, 1)
@@ -129,7 +132,10 @@ describe('Acknowledged v0 listener lifecycle', () => {
     stream.ack()
     stream.onWrite = request => { if (request.getLite()) stream.ack(request) }
     let scans = 0
-    cache.streamEntries = function * () { scans++ }
+    cache.streamEntries = () => {
+      scans++
+      return []
+    }
     await assert.rejects(cache.bootstrapView(Filters.always(), { timeoutMillis: 50 }), /timed out/)
     stream.ack()
     await tick()
