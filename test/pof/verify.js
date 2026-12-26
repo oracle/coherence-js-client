@@ -10,14 +10,16 @@
 const assert = require('node:assert/strict')
 const { createHash } = require('node:crypto')
 const { readFileSync } = require('node:fs')
+const { PofContext } = require('../../lib/pof-context')
+const { keyType, CompositeKey, v1, v2 } = require('./portable')
 const { PofSerializer } = require('../../lib/pof')
 
 if (process.stdin.isTTY) throw new Error('Supply the S1 manifest on standard input')
 const bytes = readFileSync(0)
 assert.equal(createHash('sha256').update(bytes).digest('hex'),
-  'e34da3f1a87982cd6c6d6d7353791baed09fe8e7cf2709a1e7b6e715157bdc07')
+  'dfff94c06b9dc453cb5e7ffbdc80435aeb95841a749d1aa83bb58c6ebdda3c19')
 const manifest = JSON.parse(bytes.toString('utf8'))
-assert.equal(manifest.revision, '1.0.0')
+assert.equal(manifest.revision, '1.1.0')
 assert.equal(manifest.formatVersion, 1)
 const codec = new PofSerializer()
 
@@ -111,4 +113,42 @@ for (const v of manifest.invalid) {
 }
 assert.deepEqual(manifest.presence.map(p => p.present ? generated[p.vector] : p.framedHex),
   ['', generated.null, generated['string-empty']])
+// Verify the application bindings as well as the low-level typed frames.
+const old = new PofContext([v1, keyType])
+const current = new PofContext([v2, keyType])
+const frame = id => Buffer.from(generated[id], 'hex')
+const key = new CompositeKey('west', 9007199254740993n)
+assert.deepEqual(current.serialize(key), frame('composite-key'))
+assert.deepEqual(old.deserialize(frame('composite-key')), key)
+assert.equal(current.deserialize(frame('account-v1')).currency, null)
+const account = old.deserialize(frame('account-v2'))
+account.balance++
+assert.deepEqual(old.serialize(account), frame('account-v2-after-v1-edit'))
+assert.equal(current.deserialize(old.serialize(account)).currency, 'EUR')
+
+// Replay the Java typed writes. The original frame JSON stays suitable for the S1 Java reader.
+const { typeId, version, vectors } = manifest.portable
+const types = { writeInt: 'Integer', writeLong: 'Long', writeBoolean: 'Boolean', writeString: 'String' }
+class Portable {
+  constructor (fields) { Object.assign(this, fields) }
+}
+
+function argument (method, value) {
+  if (method === 'writeLong') return BigInt(value)
+  if (method === 'writeInt') return Number(value)
+  return value
+}
+
+assert.equal(vectors.length, 7)
+for (const { id, calls, framedHex } of vectors) {
+  const properties = calls.map(([method, index]) => ({ index, name: 'p' + index, type: types[method] }))
+  const context = new PofContext([{ typeId, version, ctor: Portable, properties }])
+  const input = new Portable()
+  for (const [method, index, value] of calls) {
+    input['p' + index] = argument(method, value)
+  }
+  assert.deepEqual(context.deserialize(Buffer.from(framedHex, 'hex')), input)
+  const actual = context.serialize(input).toString('hex')
+  assert.equal(actual, framedHex, id)
+}
 console.log(JSON.stringify(generated, null, 2))
