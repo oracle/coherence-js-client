@@ -12,8 +12,7 @@ the network transport.
 
 ### Requirements
 * Coherence CE versions `22.06`, `14.1.2-0-0`, `25.03` or later (or equivalent non-open source editions) with a configured [gRPC Proxy](https://docs.oracle.com/en/middleware/standalone/coherence/14.1.1.2206/develop-remote-clients/using-coherence-grpc-server.html)
-* Node `20.19.x` or later
-* NPM `9.x` or later
+* Supported Node.js LTS lines are 22 (`22.12.0` or later), 24, and 26. Use the latest Node 26 LTS patch for new deployments. If your Node.js version is end of life, use an earlier client release that supports it.
 
 ### Usage
 
@@ -28,8 +27,8 @@ or to save some keystrokes/time, use the included npm script, `coh-up` to start 
 npm run coh-up
 ```
 
-**Important!** When calling `coh-up` or `coh-down`, the LTS version of Coherence will be used (`22.06.12`).
-To use a later Coherence version, such as `25.03.2`, prefix the calls with, or export `COHERENCE_VERSION=<desired-version>`.
+The default for `coh-up` and `coh-down` is `27.01-SNAPSHOT`. With the default registry and image name, `coh-up` builds a local test image from the Coherence CE artifacts published to Maven Central's snapshot repository.
+To use a released Coherence version, set `COHERENCE_VERSION` when starting and stopping the cluster.
 For example:
 ```bash
 COHERENCE_VERSION=25.03.2 npm run coh-up
@@ -150,8 +149,6 @@ const opts = new Options({address: 'coherence:///localhost',
 
 let session = new Session(opts)
 ```
-
-*NOTE* The Coherence NameService feature requires Node `20.x` or later.
 
 It's also possible to control the default address the session will bind to by providing
 an address via the `COHERENCE_SERVER_ADDRESS` environment variable.  The format of the value would

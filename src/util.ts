@@ -162,11 +162,11 @@ export namespace util {
     /**
      * @inheritDoc
      */
-    entries (): IterableIterator<[K, V]> {
+    entries (): MapIterator<[K, V]> {
       return new EntryIterator(this.buckets)
     }
 
-    values (): IterableIterator<V> {
+    values (): MapIterator<V> {
       return new ValueIterator(this.buckets)
     }
 
@@ -175,7 +175,7 @@ export namespace util {
     /**
      * @inheritDoc
      */
-    keys (): IterableIterator<K> {
+    keys (): MapIterator<K> {
       return new KeyIterator(this.buckets)
     }
 
@@ -215,8 +215,8 @@ export namespace util {
     /**
      * @inheritDoc
      */
-    [Symbol.iterator] (): IterableIterator<[K, V]> {
-      return new EntryIterator(this.buckets)
+    [Symbol.iterator] (): MapIterator<[K, V]> {
+      return this.entries()
     }
 
     /**
@@ -317,7 +317,7 @@ export namespace util {
   /**
    * {@link IterableIterator} implementation for {@link HashMap} entries.
    */
-  class EntryIterator<K, V> implements IterableIterator<[K, V]> {
+  class EntryIterator<K, V> extends Iterator<[K, V], undefined> implements MapIterator<[K, V]> {
 
     /**
      * The buckets from the map this iterator will be processing.
@@ -340,47 +340,43 @@ export namespace util {
      * @param buckets  the buckets to iterator over
      */
     constructor (buckets: [K, V][][]) {
+      super()
       this.buckets = buckets
     }
 
     /**
      * @inheritDoc
      */
-    next (...args: [] | [undefined]): IteratorResult<[K, V]> {
+    next (): IteratorResult<[K, V], undefined> {
       const bc = this.buckets.length
       while (this.bucketsIdx < bc) {
         const bucket = this.buckets[this.bucketsIdx]
         if (this.bucketContentsIdx < bucket.length) {
-          return this.result(bucket[this.bucketContentsIdx++])
+          return {done: false, value: bucket[this.bucketContentsIdx++]}
         } else {
           this.bucketContentsIdx = 0
           this.bucketsIdx++
         }
       }
-      return {done: true, value: null}
+      return {done: true, value: undefined}
     }
 
     /**
      * @inheritDoc
      */
-    [Symbol.iterator] (): IterableIterator<[K, V]> {
+    [Symbol.iterator] (): MapIterator<[K, V]> {
       return this
     }
 
-    /**
-     * Return the iteration result appropriate to this iterator type.
-     *
-     * @param entry  the map entry
-     */
-    protected result (entry: [K, V]): IteratorResult<any> {
-      return {done: false, value: entry}
+    [Symbol.dispose] (): void {
+      this.bucketsIdx = this.buckets.length
     }
   }
 
   /**
    * {@link IterableIterator} implementation for {@link HashMap} keys.
    */
-  class KeyIterator<K> implements IterableIterator<K> {
+  class KeyIterator<K> extends Iterator<K, undefined> implements MapIterator<K> {
 
     /**
      * The wrapped {@link EntryIterator}.
@@ -393,32 +389,34 @@ export namespace util {
      * @param buckets  the buckets to iterator over
      */
     constructor (buckets: [K, any][][]) {
+      super()
       this.entryIterator = new EntryIterator<K, any>(buckets)
     }
 
     /**
      * @inheritDoc
      */
-    next (...args: [] | [undefined]): IteratorResult<K> {
+    next (): IteratorResult<K, undefined> {
       const result = this.entryIterator.next()
-      if (result.value) {
-        result.value = result.value[0]
-      }
-      return result as IteratorResult<K>
+      return result.done ? result : {done: false, value: result.value[0]}
     }
 
     /**
      * @inheritDoc
      */
-    [Symbol.iterator] (): IterableIterator<K> {
+    [Symbol.iterator] (): MapIterator<K> {
       return this
+    }
+
+    [Symbol.dispose] (): void {
+      this.entryIterator[Symbol.dispose]()
     }
   }
 
   /**
    * {@link IterableIterator} implementation for {@link HashMap} values.
    */
-  class ValueIterator<V> implements IterableIterator<V> {
+  class ValueIterator<V> extends Iterator<V, undefined> implements MapIterator<V> {
 
     /**
      * The wrapped {@link EntryIterator}.
@@ -431,25 +429,27 @@ export namespace util {
      * @param buckets  the buckets to iterator over
      */
     constructor (buckets: [any, V][][]) {
+      super()
       this.entryIterator = new EntryIterator<any, V>(buckets)
     }
 
     /**
      * @inheritDoc
      */
-    next (...args: [] | [undefined]): IteratorResult<V> {
+    next (): IteratorResult<V, undefined> {
       const result = this.entryIterator.next()
-      if (result.value) {
-        result.value = result.value[1]
-      }
-      return result as IteratorResult<V>
+      return result.done ? result : {done: false, value: result.value[1]}
     }
 
     /**
      * @inheritDoc
      */
-    [Symbol.iterator] (): IterableIterator<V> {
+    [Symbol.iterator] (): MapIterator<V> {
       return this
+    }
+
+    [Symbol.dispose] (): void {
+      this.entryIterator[Symbol.dispose]()
     }
   }
 

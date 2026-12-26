@@ -1,0 +1,33 @@
+# Copyright (c) 2026, Oracle and/or its affiliates.
+# Licensed under the Universal Permissive License v 1.0 as shown at
+# https://oss.oracle.com/licenses/upl.
+
+name: Resolve Coherence CE releases
+
+on:
+  workflow_call:
+    outputs:
+      core:
+        value: ${{ jobs.resolve.outputs.core }}
+      grpc:
+        value: ${{ jobs.resolve.outputs.grpc }}
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      core: ${{ steps.versions.outputs.core }}
+      grpc: ${{ steps.versions.outputs.grpc }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Download Maven Central metadata
+        run: |
+          curl --proto '=https' --proto-redir '=https' --retry 4 --retry-max-time 60 --max-time 30 -fsSL \
+            https://repo.maven.apache.org/maven2/com/oracle/coherence/ce/coherence/maven-metadata.xml \
+            -o "$RUNNER_TEMP/coherence-maven-metadata.xml"
+      - name: Resolve latest stable patches
+        id: versions
+        run: python3 bin/coherence-ci-versions.py < "$RUNNER_TEMP/coherence-maven-metadata.xml" >> "$GITHUB_OUTPUT"

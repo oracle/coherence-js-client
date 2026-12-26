@@ -8,6 +8,7 @@ etc
 bin
 src/tsconfig.json
 .gitignore
+.nvmrc
 .nycrc
 CONTRIBUTING.md
 DEVELOPING.md
@@ -16,3 +17,5 @@ typedoc.json
 build_spec.yaml
 logs*.txt
 *.zip
+
+graphify-out/

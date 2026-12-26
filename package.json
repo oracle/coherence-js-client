@@ -3,6 +3,9 @@
   "version": "1.2.4",
   "license": "UPL-1.0",
   "main": "lib/index.js",
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "keywords": [
     "Oracle Coherence",
     "Coherence",
@@ -11,21 +14,19 @@
   ],
   "repository": "https://github.com/oracle/coherence-js-client",
   "dependencies": {
-    "@grpc/proto-loader": "^0.8",
-    "@grpc/grpc-js": "^1.13",
-    "google-protobuf": "^3.21",
+    "@grpc/proto-loader": "^0.8.1",
+    "@grpc/grpc-js": "^1.14.7",
+    "@types/google-protobuf": "^3.15.12",
+    "google-protobuf": "^3.21.4",
     "decimal.js": "^10.6"
   },
   "devDependencies": {
-    "grpc-tools": "^1.13",
-    "@types/google-protobuf": "^3.15",
-    "glob-parent": "^6.0",
-    "grpc_tools_node_protoc_ts": "^5.3",
-    "mocha": "^11.7",
-    "nyc": "^15.1",
-    "source-map-support": "^0.5",
-    "ts-node": "^10.9",
-    "typescript": "^5.8"
+    "grpc_tools_node_protoc_ts": "^5.3.3",
+    "mocha": "^12.0.3",
+    "nyc": "^18.0.0",
+    "typescript": "^6.0",
+    "@types/node": "^22",
+    "typedoc": "0.28.20"
   },
   "scripts": {
     "grpc": "bin/npm-post-install.sh",
@@ -39,7 +40,22 @@
     "coh-up": "bin/docker-utils.sh -u",
     "coh-down": "bin/docker-utils.sh -d",
     "coverage": "nyc mocha 'test/**.js' --exit",
-    "dist": "npm run compile; typedoc; npm pack",
-    "prepare": "bin/npm-post-install.sh"
+    "dist": "npm run compile && typedoc && npm pack",
+    "prepare": "bin/npm-post-install.sh && node bin/patch-typedoc.cjs"
+  },
+  "overrides": {
+    "grpc_tools_node_protoc_ts": {
+      "handlebars": "^4.7.9"
+    },
+    "glob": "^15.0.11",
+    "mocha": {
+      "minimatch": "^11.0.23"
+    },
+    "test-exclude": {
+      "minimatch": "^11.0.23"
+    },
+    "typedoc": {
+      "minimatch": "^11.0.23"
+    }
   }
 }

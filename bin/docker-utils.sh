@@ -7,36 +7,52 @@
 
 set -e
 
-declare VERSION=${COHERENCE_VERSION:=22.06.11}
+export COMPOSE_FILE=${COMPOSE_FILE:-etc/docker-compose-2-members.yaml}
+
+declare VERSION=${COHERENCE_VERSION:=27.01-SNAPSHOT}
 declare TYPE=${COHERENCE_TYPE:=coherence-ce}
 declare REGISTRY=${DOCKER_REGISTRY:=ghcr.io/oracle}
+declare BUILD_SNAPSHOT=false
+
+if [[ "${REGISTRY}/${TYPE}" == ghcr.io/oracle/coherence-ce && "${VERSION}" == *-SNAPSHOT ]]; then
+  BUILD_SNAPSHOT=true
+  REGISTRY=localhost
+fi
 
 echo ${VERSION}
 echo ${TYPE}
 
 function coh_up() {
+  if ${BUILD_SNAPSHOT}; then
+    # Match the host ownership of the mounted TLS private key.
+    docker build --no-cache --build-arg "COHERENCE_VERSION=${VERSION}" \
+      --build-arg "COHERENCE_UID=$(id -u)" --build-arg "COHERENCE_GID=$(id -g)" \
+      --tag "${REGISTRY}/${TYPE}:${VERSION}" etc/snapshot
+  fi
   echo "Starting test containers ..."
-  DOCKER_REGISTRY="${REGISTRY}" COHERENCE_VERSION="${VERSION}" COHERENCE_TYPE="${TYPE}" docker compose --parallel 1 -f etc/docker-compose-2-members.yaml up --force-recreate --renew-anon-volumes -d
+  DOCKER_REGISTRY="${REGISTRY}" COHERENCE_VERSION="${VERSION}" COHERENCE_TYPE="${TYPE}" docker compose --parallel 1 up --force-recreate --renew-anon-volumes -d
   SECONDS=0
   echo "Waiting for Coherence to be healthy (within 60s) ..."
   while [ ${SECONDS} -le 60 ]; do
-    READY=$(curl -o /dev/null -s -w "%{http_code}" "http://127.0.0.1:6676/ready") || true
-    if [ "${READY}" -eq "200" ]; then
+    READY=$(curl --max-time 2 -o /dev/null -s -w "%{http_code}" "http://127.0.0.1:6676/ready") || true
+    if [[ "${READY}" == 200 ]]; then
       sleep 5
       echo "Coherence is ready!"
       return
     fi
+    sleep 1
   done
   node_version=$(node -v)
   filename="logs-startup-${VERSION}-${node_version}.txt"
-  DOCKER_REGISTRY="${REGISTRY}" COHERENCE_VERSION="${VERSION}" COHERENCE_TYPE="${TYPE}" docker compose --parallel 1 -f etc/docker-compose-2-members.yaml logs --no-color > "${filename}"
+  DOCKER_REGISTRY="${REGISTRY}" COHERENCE_VERSION="${VERSION}" COHERENCE_TYPE="${TYPE}" docker compose --parallel 1 logs --no-color > "${filename}"
   echo "Coherence failed to become healthy.  See ${filename} for details."
+  cat "${filename}"
   coh_down
   exit 1
 }
 
 function coh_down() {
-  DOCKER_REGISTRY="${REGISTRY}" COHERENCE_VERSION="${VERSION}" COHERENCE_TYPE="${TYPE}" docker compose -f etc/docker-compose-2-members.yaml down -v
+  DOCKER_REGISTRY="${REGISTRY}" COHERENCE_VERSION="${VERSION}" COHERENCE_TYPE="${TYPE}" docker compose down -v
 }
 
 while getopts "ud" OPTION; do

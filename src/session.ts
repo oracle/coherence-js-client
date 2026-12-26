@@ -951,19 +951,11 @@ export class CoherenceResolver implements experimental.Resolver {
           port = clusterNameState.result
           this.runLookup(this.createGrpcLookupState(), host, parseInt(port))
         } else {
-          this.listener.onError({
-            code: status.UNAVAILABLE,
-            details: `Unable to resolve an address from ${JSON.stringify(this.target)}`,
-            metadata: new Metadata(),
-          })
+          this.reportResolutionError()
         }
       }).catch(reason => {
         console.log(`Unable to resolve an address from ${JSON.stringify(this.target)}: ${reason}`)
-        this.listener.onError({
-          code: status.UNAVAILABLE,
-          details: reason,
-          metadata: new Metadata(),
-        })
+        this.reportResolutionError(String(reason))
       })
     } else {
       this.runLookup(this.createGrpcLookupState(), host, parseInt(port))
@@ -1009,15 +1001,18 @@ export class CoherenceResolver implements experimental.Resolver {
     state.waitResolve.then(() => {
       let ep: Endpoint[] = this.parseLookupResult(state)
       if (ep.length > 0) {
-        this.listener.onSuccessfulResolution(ep, null, null, null, {})
+        this.listener({ok: true, value: ep}, {}, null, '')
       } else {
-        this.listener.onError({
-          code: status.UNAVAILABLE,
-          details: `Unable to resolve an address from ${JSON.stringify(this.target)}`,
-          metadata: new Metadata(),
-        })
+        this.reportResolutionError()
       }
-    })
+    }, reason => this.reportResolutionError(String(reason)))
+  }
+
+  private reportResolutionError(details = `Unable to resolve an address from ${JSON.stringify(this.target)}`): void {
+    this.listener({
+      ok: false,
+      error: {code: status.UNAVAILABLE, details, metadata: new Metadata()}
+    }, {}, null, '')
   }
 
   private parseLookupResult(state: LookupState): Endpoint[] {

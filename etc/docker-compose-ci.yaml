@@ -1,0 +1,15 @@
+# Copyright (c) 2026, Oracle and/or its affiliates.
+# Licensed under the Universal Permissive License v 1.0 as shown at
+# https://oss.oracle.com/licenses/upl.
+
+services:
+  coherence1:
+    environment:
+      JDK_JAVA_OPTIONS: -Dcoherence.cluster=coherence-js-client-test
+    user: "${COHERENCE_UID}:${COHERENCE_GID}"
+    pull_policy: never
+  coherence2:
+    environment:
+      JDK_JAVA_OPTIONS: -Dcoherence.cluster=coherence-js-client-test
+    user: "${COHERENCE_UID}:${COHERENCE_GID}"
+    pull_policy: never
