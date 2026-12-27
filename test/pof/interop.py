@@ -90,7 +90,7 @@ def main():
                            S1_MANIFEST=str(args.fixtures.resolve() / "pof/manifest.json"))
                 subprocess.run([
                     "node", "node_modules/mocha/bin/mocha.js", "--exit",
-                    "test/pof/live-tests.js", "test/pof/control-live-tests.js",
+                    "test/pof/live-tests.js", "test/pof/control-live-tests.js", "test/pof/query-live-tests.js",
                     "test/pof/event-control-live-tests.js", "test/map-listener-pof-tests.js",
                     "test/map-encoded-tests.js", "test/pof/view-live-tests.js", "test/pof/near-live-tests.js",
                 ], env=env, cwd=HERE.parents[1], stdout=sys.stderr, check=True, timeout=180)

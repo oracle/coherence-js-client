@@ -20,6 +20,22 @@ the v1 edit of a v2 Account and all seven Java typed-property cases in S1 1.1.0.
 It compares 12 control fields from actual gRPC requests with the Java frames and emits
 the original 49 frames for independent Java decoding.
 
+## Supplemental Java controls
+
+The offline tests compare request fields and ordered results against the exact
+[Java fixtures shared with Python and Go](https://github.com/oracle/coherence-py-client/tree/22cb3099ddfb419274f14eaa0e8188048c7885dd/tests/fixtures/pof).
+The SHA-256 check covers each complete fixture including line endings. To reproduce
+the 18 query cases, compile `QueryFixtures.java` from that pin with the CE classpath
+and run `grpc.client.interop.QueryFixtures`. Compare stdout with `QueryFixtures.hex`.
+The live query tests run with `interop.py --live` on both stores. They exercise the
+same five CE release lines below, with snapshot build 68 for the new controls.
+
+| Java control | Indexed POF fields |
+| --- | --- |
+| ContainsAll 65, ContainsAny 66, Contains 67 | Extractor at 0, collection or single boxed value at 1. Arrays share these filters. |
+| Like 77, Regex 201 | Extractor at 0, pattern at 1. Like writes ignore-case at 2 when true and the escape at 3 when nonzero. |
+| MultiExtractor 54 | Object array of extractors at 0. The projection is an ordered collection. |
+
 ## Supported controls
 
 The gRPC v0 checks below exercise each listed control on CE 14.1.2-0-10,
@@ -75,7 +91,7 @@ The [JS binding](account.js) uses String, Long and String at indexes 0, 1 and 2.
 ```sh
 export COHERENCE_SERVER_ADDRESS="$HOST:$PORT"
 export S1_MANIFEST
-node_modules/.bin/mocha test/pof/live-tests.js test/pof/control-live-tests.js test/pof/event-control-live-tests.js test/map-listener-pof-tests.js test/pof/view-live-tests.js test/pof/near-live-tests.js --exit
+node_modules/.bin/mocha test/pof/live-tests.js test/pof/control-live-tests.js test/pof/query-live-tests.js test/pof/event-control-live-tests.js test/map-listener-pof-tests.js test/pof/view-live-tests.js test/pof/near-live-tests.js --exit
 ```
 
 The live suite allocates random cache names. It exercises both storage services, including

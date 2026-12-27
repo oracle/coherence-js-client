@@ -117,7 +117,7 @@ describe('Native POF request controls', () => {
     class Other extends filter.GreaterFilter {}
     assert.throws(() => wire(new Other(self, 1)), /Unsupported POF/)
     assert.throws(() => wire({ '@class': 'filter.AlwaysFilter' }), /Unsupported POF/)
-    assert.throws(() => wire(Filters.all(gt, Filters.regex(self, '.*'))), /Unsupported POF/)
+    assert.throws(() => wire(Filters.all(gt, Filters.event(gt))), /Unsupported POF/)
     assert.throws(() => wire(Filters.equal(Extractors.extract('substring()', [2]), 'a')), /Unsupported POF extractor/)
     assert.throws(() => factory.values(gt, { '@class': 'comparator.SafeComparator' }), /Unsupported POF comparator/)
     assert.throws(() => factory.aggregate(Aggregators.sum('balance')), /Unsupported POF aggregator/)
@@ -138,8 +138,8 @@ describe('Native POF request controls', () => {
     const cache = Object.assign(Object.create(NamedCacheClient.prototype), {
       serializer, requestFactory: factory, client: {}, session: {}
     })
-    const bad = Filters.regex(self, '.*')
-    const multi = Extractors.multi('owner,balance')
+    const bad = gt.associatedWith('west')
+    const multi = Extractors.multi([Extractors.extract('substring()', [2])])
     await assert.rejects(cache.keys(bad), /Unsupported POF/)
     await assert.rejects(cache.entries(bad), /Unsupported POF/)
     await assert.rejects(cache.values(gt, {}), /Unsupported POF comparator/)

@@ -62,13 +62,13 @@ describe('POF builder compatibility', () => {
     all: [[always, always], 60],
     always: [[], 61],
     any: [[always, always], 63],
-    arrayContains: [[self, 1], 'comparison filter'],
-    arrayContainsAll: [[self, one], 'comparison filter'],
-    arrayContainsAny: [[self, one], 'comparison filter'],
+    arrayContains: [[self, 1], 67],
+    arrayContainsAll: [[self, one], 65],
+    arrayContainsAny: [[self, one], 66],
     between: [[self, 1, 3], 64],
-    contains: [[self, 1], 'comparison filter'],
-    containsAll: [[self, one], 'comparison filter'],
-    containsAny: [[self, one], 'comparison filter'],
+    contains: [[self, 1], 67],
+    containsAll: [[self, one], 65],
+    containsAny: [[self, one], 66],
     equal: [[self, 1], 68],
     event: [[always], 79],
     greater: [[self, 1], 70],
@@ -78,12 +78,12 @@ describe('POF builder compatibility', () => {
     isNull: [[self], 74],
     less: [[self, 1], 76],
     lessEqual: [[self, 1], 75],
-    like: [[self, 'a%', '!', false], 'comparison filter'],
+    like: [[self, 'a%', '!', false], 77],
     never: [[], 80],
     not: [[always], 82],
     notEqual: [[self, 1], 81],
     present: [[], 84],
-    regex: [[self, '.*'], 'comparison filter']
+    regex: [[self, '.*'], 201]
   })
 
   checkBuilders(Extractors, extractor, {
@@ -91,7 +91,7 @@ describe('POF builder compatibility', () => {
     extract: [['balance'], 192],
     identity: [[], 52],
     identityCast: [[], 52],
-    multi: [['owner,balance'], 'extractor']
+    multi: [['owner,balance'], 54]
   })
 
   checkBuilders(Processors, processor, {

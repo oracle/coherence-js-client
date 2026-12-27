@@ -169,12 +169,19 @@ An unsupported nested control also fails the enclosing request.
 
 | Factory | Supported | Missing POF codecs |
 | --- | --- | --- |
-| `Filters` | `all`, `always`, `any`, `between`, `equal`, `event`, `greater`, `greaterEqual`, `in`, `isNotNull`, `isNull`, `less`, `lessEqual`, `never`, `not`, `notEqual`, `present` | `arrayContains`, `arrayContainsAll`, `arrayContainsAny`, `contains`, `containsAll`, `containsAny`, `like`, `regex` |
+| `Filters` | `all`, `always`, `any`, `between`, `equal`, `event`, `greater`, `greaterEqual`, `in`, `isNotNull`, `isNull`, `less`, `lessEqual`, `never`, `not`, `notEqual`, `present`, `arrayContains`, `arrayContainsAll`, `arrayContainsAny`, `contains`, `containsAll`, `containsAny`, `like`, `regex` | — |
 | Filter composition | `and`, `or`, `xor`, `forKeys` | `associatedWith`, `PredicateFilter` |
-| `Extractors` | `identity`, `identityCast`, `extract` for properties or no-argument methods, `chained`, `compose`, `andThen` | `multi`, parameterized extraction, UniversalUpdater and CompositeUpdater |
+| `Extractors` | `identity`, `identityCast`, `extract` for properties or no-argument methods, `chained`, `compose`, `andThen`, `multi` | Parameterized extraction, UniversalUpdater and CompositeUpdater |
 | `Processors` | `extract` | `conditionalPut`, `conditionalPutAll`, `conditionalRemove`, `increment`, `invokeAccessor`, `invokeMutator`, `multiply`, `nop`, `preload`, `script`, `touch`, `update`, `versionedPut`, `versionedPutAll`, `when`, `andThen` |
 | `Aggregators` | `count` | `average`, `distinct`, `groupBy`, `max`, `min`, `priority`, `record`, `reduce`, `script`, `sum`, `top`, `andThen` |
 | Comparators | `SafeComparator` for natural order | Custom delegates, extractor and inverse comparators |
+
+`Processors.extract(Extractors.multi('owner,balance'))` returns an ordered array,
+such as `['Ada', 42n]`. On a missing key it returns `[null, null]`. An unknown
+property on an existing Account raises a server error. Collection filters compare
+boxed types, so `1` and `1n` select different values. For `Filters.like`, the JS
+default escape is the digit `'0'`. Pass `'\0'` for no escape, or a single
+non-surrogate Java character. See the [shared fixtures](test/pof/README.md#supplemental-java-controls).
 
 Use `Filters.event(predicate, mask)` for explicit transition masks. Its default
 is KEYSET (`0x1d`). Passing a plain predicate to `addMapListener` requests ALL

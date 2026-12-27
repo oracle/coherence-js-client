@@ -24,6 +24,7 @@ import { NamedCacheServiceClient } from './grpc/services_grpc_pb'
 import { KeyIdentity, KeySpace } from './key-identity'
 import { NearCache, NearCacheGroup, NearCacheOptions, openNear } from './near-cache'
 import { EncodedPofMap, PofFrame } from './pof-frame'
+import { PofContext } from './pof-context'
 import { PofKeyMap } from './pof-key-map'
 import { processor } from './processors'
 import { Session } from './session'
@@ -939,7 +940,7 @@ export class NamedCacheClient<K = any, V = any>
     const request = self.requestFactory.invoke(key, processor)
     return this.mutateUnary<R | null>(request, (resolve, reject) => {
       self.client.invoke(request, new Metadata(), this.session.callOptions(), (err, resp) => {
-        self.resolveValue<R | null>(value => resolve(value ?? null), reject, err, () => resp ? self.toValue<R>(resp.getValue_asU8()) : null)
+        self.resolveValue<R | null>(value => resolve(value ?? null), reject, err, () => resp ? self.controlResult<R>(resp.getValue_asU8()) : null)
       })
     })
   }
@@ -967,7 +968,8 @@ export class NamedCacheClient<K = any, V = any>
 
     const request = self.requestFactory.invokeAll(keysOrFilter, processor)
     return this.mutate(() => request.getKeysList_asU8(), () =>
-      this.doInvokeAll<R>(self.client.invokeAll(request, this.session.callOptions())))
+      this.doInvokeAll<R>(self.client.invokeAll(request, this.session.callOptions()),
+        this.serializer instanceof PofContext ? bytes => this.controlResult<R>(bytes) : undefined))
   }
 
   forEach (action: (value: V, key: K, map: NamedMap<K, V>) => void, thisArg?: any): Promise<void>
@@ -1655,6 +1657,12 @@ export class NamedCacheClient<K = any, V = any>
     return (value && value.length > 0)
       ? this.getRequestFactory().serializer.deserialize(value)
       : null
+  }
+
+  private controlResult<R> (bytes: Uint8Array): R {
+    return this.serializer instanceof PofContext
+      ? this.serializer.deserializeResult(bytes) as R
+      : this.toValue<R>(bytes) as R
   }
 
   /**
