@@ -174,3 +174,24 @@ digest, CE core and its digest, the selected tag and the image digest when avail
   recovery times, listener cleanup, peak process RSS and event-loop delay.
   The enforced budgets cover resident encoded data. RSS includes Node and the
   transport and is reported separately.
+- Two `json-lists` records check JSON arrays against Java and POF storage.
+  Independent sessions check single and mixed bulk reads, previous values,
+  removal, full key and all-entry events, standalone lite events and near-cache
+  invalidation. Same-key scalar updates check that the listener is still active.
+  A separate POF read verifies the stored list even if a write fails to return
+  the previous value.
+
+### JSON list results
+
+[Coherence #233](https://github.com/oracle/coherence/issues/233) affects conversion
+of POF lists back to JSON. The five affected image digests in
+[`json-lists.js`](json-lists.js) can report `status: "known-issue-233"` with
+`ok: false` on POF storage without failing the job. This requires the complete
+observed failure pattern, including omitted bulk rows, lost full events and a
+stale near-cache hit. Java storage, lite delivery and subsequent scalar updates
+must still work. Any other failure fails the job.
+
+New image digests and local Maven classpaths require `status: "passed"` on both
+stores. To run just these checks against a running split S2 fixture, point
+`COHERENCE_SERVER_ADDRESS` at its plaintext proxy and run
+`node test/conformance/json-lists.js` with `CE_IMAGE_DIGEST` unset.

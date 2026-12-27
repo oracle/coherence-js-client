@@ -66,6 +66,7 @@ def main():
             address = f"{s2.HOST}:{members[2]}"
             env = dict(os.environ, COHERENCE_SERVER_ADDRESS=address, S1_MANIFEST=str(manifest))
             subprocess.run(["node", HERE / "stress.js"], cwd=ROOT, env=env, timeout=195, check=True)
+            subprocess.run(["node", HERE / "json-lists.js"], cwd=ROOT, env=env, timeout=90, check=True)
 
 
 if __name__ == "__main__":
