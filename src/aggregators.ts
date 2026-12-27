@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2020, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -10,6 +10,15 @@ import { filter } from './filters'
 import { MapEntry } from './named-cache-client'
 
 import { util } from './util'
+import type { QueryResult, Vector } from './vectors'
+
+export interface SimilaritySearchOptions {
+  /** Defaults to cosine. Squared L2 is unavailable for ByteVector. */
+  readonly algorithm?: 'cosine' | 'innerProduct' | 'l2Squared'
+  readonly filter?: filter.Filter | null
+  /** Scan all eligible entries instead of consulting a vector index. */
+  readonly bruteForce?: boolean
+}
 
 export namespace aggregator {
 
@@ -1002,5 +1011,25 @@ export class Aggregators {
    */
   static top<K, V, R> (count: number): aggregator.TopAggregator<K, V, R> {
     return new aggregator.TopAggregator<K, V, R>(count)
+  }
+}
+
+/** POF similarity search over whole vectors or a single vector property. */
+export class SimilaritySearch extends aggregator.EntryAggregator<any, any, QueryResult<unknown, unknown>[]> {
+  readonly options: Readonly<SimilaritySearchOptions>
+
+  constructor (readonly target: string | extractor.ValueExtractor, readonly vector: Vector,
+               readonly maxResults: number, options: SimilaritySearchOptions = {}) {
+    super('ai.search.SimilarityAggregator')
+    if (!options || typeof options !== 'object' || ![null, Object.prototype].includes(Object.getPrototypeOf(options)) ||
+        Object.keys(options).some(key => !['algorithm', 'filter', 'bruteForce'].includes(key))) {
+      throw new TypeError('Invalid POF similarity search options')
+    }
+    this.options = Object.freeze({ ...options })
+    Object.freeze(this)
+  }
+
+  toJSON (): never {
+    throw new TypeError('SimilaritySearch requires a POF session')
   }
 }

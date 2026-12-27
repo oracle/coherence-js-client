@@ -88,6 +88,7 @@ typed read, query result or listener payload needs the relevant value binding.
 | Fractional `number`, negative zero, infinities and NaN | Double. Use exact types in keys and comparison operands. |
 | `boolean`, `string`, `null` | Boolean, String and POF null. A typed `get` returns null for both missing and stored null. Use `has` or `getOrDefault` for presence. |
 | `Buffer`, other `Uint8Array` | Binary and byte array respectively. Their contents are application data. |
+| `FloatVector`, `ByteVector`, `BitVector`, `DocumentChunk` | Built-in [vector search](#vector-search) values. Use scalar or registered keys. |
 | Registered object | Session-local binding with a stable ID of at least 1000, version, constructor and unique property indexes. |
 | `PofFrame` | Only for `encoded()`. Constructor and `toBuffer()` copy the bytes. A miss returns JS null, a stored `1564` returns a frame. |
 
@@ -225,6 +226,63 @@ A returned null result still has a key. If the RPC reports an error, the client
 discards partial results. Changes may already have committed on the server.
 Some v0 servers can complete a failing processor batch without reporting the
 failure. Check the stored values before retrying a non-idempotent mutation.
+
+### Vector search
+
+Use a POF session with a vector-capable server. The JS client uses gRPC v0.
+We verified POF and Java storage on CE 15.1.1-0-6, 26.1.0-0-0, 26.10 and
+27.01-SNAPSHOT build 68. CE 14.1.2 lacks the vector classes. The client
+cannot discover server registrations on v0 and propagates server errors.
+
+```js
+const { Session, BinaryQuantIndex, DocumentChunk, FloatVector,
+  SimilaritySearch, Filters } = require('@oracle/coherence')
+
+async function nearest (cacheName) {
+  const session = new Session({ format: 'pof' })
+  try {
+    const cache = session.getCache(cacheName)
+    const query = new FloatVector([1, 0])
+    await cache.set(1n, new DocumentChunk('one', { page: 1 }, query))
+    await cache.set(2n, new DocumentChunk('two', { page: 2 }, new FloatVector([0, 1])))
+    const index = new BinaryQuantIndex('vector')
+    await cache.addIndex(index)
+    try {
+      const results = await cache.aggregate(new SimilaritySearch('vector', query, 2))
+      for (const row of results) console.log(row.key, row.distance, row.value?.text)
+      return await cache.aggregate(new SimilaritySearch('vector', query, 1, {
+        algorithm: 'cosine', filter: Filters.equal('text', 'two'), bruteForce: true
+      }))
+    } finally {
+      await cache.removeIndex(index)
+    }
+  } finally {
+    await session.close()
+  }
+}
+```
+
+- Use `Extractors.identity()` to search directly stored vectors. A property
+  name or a chained extractor selects a single vector in a record. Store vectors
+  of the same type and dimension as the query. Limit results to a positive
+  signed 32-bit count. The server orders the returned `QueryResult<K, V>[]`.
+  Each row retains the distance, typed cache key and original value or null.
+- `FloatVector` copies numbers into a finite `Float32Array`. `ByteVector` accepts
+  signed integers from −128 through 127 or the bits in a `Uint8Array` or `Buffer`.
+  `BitVector` takes little-endian Java BitSet bytes. It trims high zero padding
+  and stores whole 64-bit words. An all-zero bit vector can be stored but cannot
+  be used as a query.
+- A version-zero `DocumentChunk` carries text, an optional float vector and a
+  plain metadata object with string keys and supported POF values. Use `bigint`
+  for Long metadata. Vectors and documents are values only.
+- Choose `cosine` (default), `innerProduct` or `l2Squared`. The client rejects
+  `ByteVector` with `l2Squared` on all servers because
+  [CE 15.1.1-0-6 can reverse rankings](https://github.com/oracle/coherence/issues/239)
+  and v0 supplies no safe version cutoff.
+- `bruteForce: true` requests an exact scan. Binary quantization is approximate.
+  The optional second argument to `BinaryQuantIndex` is a positive oversampling
+  factor, default 3. HNSW requires a separate Java module and registration 959
+  and is unsupported. The new types reject JSON serialization.
 
 ### Listener filters
 

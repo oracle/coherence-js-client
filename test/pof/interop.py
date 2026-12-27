@@ -68,6 +68,16 @@ def measure(s2, members, core, *, include_json_java=False):
             s2.measure(members, "js-" + mode, "v0", wire, service, invoke, core)
 
 
+def vector_tests(core, env):
+    # The 14.1.2 line has no CE vector classes or registrations.
+    if core.startswith("coherence-14.1.2-"):
+        print("Skipping POF vector search on CE 14.1.2", file=sys.stderr)
+        return
+    subprocess.run([
+        "node", "node_modules/mocha/bin/mocha.js", "--exit", "test/pof/vector-live-tests.js",
+    ], env=env, cwd=HERE.parents[1], stdout=sys.stderr, check=True, timeout=90)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("fixtures", type=Path, help="grpc-client-tck/fixtures directory")
@@ -98,6 +108,7 @@ def main():
             if args.live:
                 env = dict(os.environ, COHERENCE_SERVER_ADDRESS=f"{s2.HOST}:{port}",
                            S1_MANIFEST=str(args.fixtures.resolve() / "pof/manifest.json"))
+                vector_tests(core, env)
                 subprocess.run([
                     "node", "node_modules/mocha/bin/mocha.js", "--exit",
                     "test/pof/live-tests.js", "test/pof/control-live-tests.js", "test/pof/query-live-tests.js",

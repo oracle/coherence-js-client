@@ -63,6 +63,27 @@ storage. The other processor scenarios run on both POF and Java storage.
 | Updater 100 | UniversalUpdater 193 or CompositeUpdater 51 at 0, operand at 1. Numeric processors also accept PropertyManipulator 99. |
 | VersionedPut 101, VersionedPutAll 102 | Registered Versionable or map at 0, optional insert and return flags at 1 and 2. |
 
+### Vector fixtures
+
+[VectorFixtures.java](https://github.com/oracle/coherence-py-client/blob/745790e35cf7c0006464419aa7be488d26b08fad/tests/fixtures/pof/VectorFixtures.java)
+generates the [22 checked frames](VectorFixtures.hex). Compile with `javac -proc:none`
+on the CE classpath and run `grpc.client.interop.VectorFixtures`. Its stdout
+has SHA-256 `dfa95c1005fe58f8231c5270a18ce2eb7ec19a5fd7d9d8dafd49005165baea5b`
+on 15.1.1-0-6, 26.1.0-0-0, 26.10 and 27.01-SNAPSHOT build 68.
+
+| Type | Java wire layout |
+| --- | --- |
+| BitVector 930, Int8Vector 932, Float32Vector 935 | Field 0 uses uniform octets. Bit and float counts measure big-endian words of eight and four bytes respectively. Int8 counts bytes. |
+| DocumentChunk 951 | Optional float vector at 0, text at 1, string-keyed metadata at 2. |
+| BinaryQuantIndex 937 | Extractor at 0, oversampling factor at 1. |
+| SimilaritySearch 925 | Extractor, vector, distance (927 cosine, 928 inner product, 929 squared L2), maximum results, filter and brute-force flag at fields 0–5. |
+| SimpleQueryResult 936 | Key at 0, distance at 1, value at 2. Zero distance may be omitted and small whole scores can be compact. |
+
+Both the CI matrix and `interop.py --live` run the [v0 search tests](vector-live-tests.js)
+on both stores for the four supported lines. CE 14.1.2 has no vector registrations.
+The two-document index test checks installation, lookup and removal. It does
+not measure approximate search recall. See the [version limits](../../POF.md#vector-search).
+
 ## Supported controls
 
 The gRPC v0 checks below exercise each listed control on CE 14.1.2-0-10,

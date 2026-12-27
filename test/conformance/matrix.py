@@ -65,6 +65,7 @@ def main():
             interop.measure(s2, members, core.name, include_json_java=True)
             address = f"{s2.HOST}:{members[2]}"
             env = dict(os.environ, COHERENCE_SERVER_ADDRESS=address, S1_MANIFEST=str(manifest))
+            interop.vector_tests(core.name, env)
             subprocess.run(["node", HERE / "stress.js"], cwd=ROOT, env=env, timeout=195, check=True)
             subprocess.run(["node", HERE / "json-lists.js"], cwd=ROOT, env=env, timeout=90, check=True)
 

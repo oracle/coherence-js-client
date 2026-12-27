@@ -8,6 +8,7 @@
 import { isUtf8 } from 'node:buffer'
 import { isProxy } from 'node:util/types'
 import type { util } from './util'
+import { VectorValue } from './vectors'
 
 /** @internal A lossless, immutable Map key. Native Map compares the whole string on hash collisions. */
 export type KeyIdentity = string & { readonly keyIdentity: unique symbol }
@@ -69,6 +70,7 @@ export class KeySpace {
 /** @internal The v0 client delegates key decoration to the proxy. */
 export function validatePofKey (key: unknown): void {
   if (key == null) throw new TypeError('Missing POF key')
+  if (key instanceof VectorValue) throw new TypeError('POF vectors and documents cannot be cache keys')
   if (typeof key === 'object' && ('getAssociatedKey' in key || 'getPartitionId' in key)) {
     throw new TypeError('Unsupported POF key routing')
   }

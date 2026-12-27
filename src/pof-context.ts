@@ -9,6 +9,8 @@ import Decimal from 'decimal.js'
 import { defaultPofLimits, PofSerializer, PofValue } from './pof'
 import { ControlKind, PofControls } from './pof-controls'
 import type { util } from './util'
+import { prepareQueryResult, prepareVector, vectorRecord } from './pof-vectors'
+import { VectorValue } from './vectors'
 
 /** Exact server decimal, including the original Java BigDecimal scale and unscaled integer. */
 export type PofDecimal = Decimal & { readonly scale: number, readonly unscaled: bigint }
@@ -141,7 +143,7 @@ export class PofContext implements util.Serializer {
 
   private register ({ typeId, version, ctor, properties, create, evolvable, versionable }: PofType): void {
     if (!validIndex(typeId) || typeId < 1000 || !validIndex(version) || typeof ctor !== 'function' || !ctor.prototype ||
-        ctor === Object || !Array.isArray(properties) || (create !== undefined && typeof create !== 'function') ||
+        ctor === Object || ctor.prototype instanceof VectorValue || !Array.isArray(properties) || (create !== undefined && typeof create !== 'function') ||
         [evolvable, versionable].some(option => option !== undefined && typeof option !== 'boolean')) {
       throw new TypeError('Invalid POF registration')
     }
@@ -188,6 +190,14 @@ export class PofContext implements util.Serializer {
   private data (value: unknown, budget: GraphBudget): PofValue {
     if (value === null || typeof value !== 'object') return scalar(value)
     if (value instanceof Uint8Array) return { type: Buffer.isBuffer(value) ? 'Binary' : 'byte[]', value }
+    if (value instanceof VectorValue) {
+      if (budget.ancestors.has(value)) throw new TypeError('Cyclic POF document')
+      if (budget.ancestors.size > defaultPofLimits.maxDepth) throw new RangeError('POF nesting limit exceeded')
+      budget.ancestors.add(value)
+      const node = vectorRecord(value, item => this.data(item, budget), budget)
+      budget.ancestors.delete(value)
+      return node
+    }
     return this.record(value, budget)
   }
 
@@ -256,7 +266,11 @@ export class PofContext implements util.Serializer {
       case 'Integer': case 'Double': case 'Long': case 'String': case 'Boolean':
       case 'Binary': return () => node.value
       case 'byte[]': return () => Uint8Array.from(node.value)
-      case 'UserType': return this.prepare(node, plan)
+      case 'UserType': {
+        const prepare = (item: PofValue) => this.prepareValue(item, plan, false)
+        if (result && node.typeId === 936) return prepareQueryResult(node, prepare)
+        return prepareVector(node, prepare) ?? this.prepare(node, plan)
+      }
       default: throw new TypeError('Unsupported POF application type ' + node.type)
     }
   }

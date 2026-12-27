@@ -12,6 +12,7 @@ import { event } from './events'
 import { extractor } from './extractors'
 import { filter } from './filters'
 import { validatePofKey } from './key-identity'
+import { BinaryQuantIndex } from './vectors'
 import {
   AddIndexRequest,
   AggregateRequest,
@@ -1117,7 +1118,7 @@ export namespace util {
           request.setFilter(this.control('filter', kfa))
         } else {
           for (const key of (kfa as Iterable<K>)) {
-            request.addKeys(this._serializer.serialize(key))
+            request.addKeys(this.encodeKey(key))
           }
         }
       } else {
@@ -1131,7 +1132,10 @@ export namespace util {
     /**
      * Creates an {@link AddIndexRequest}.
      */
-    addIndex (extractor: extractor.ValueExtractor, sorted?: boolean, comparator?: Comparator): AddIndexRequest {
+    addIndex (extractor: extractor.ValueExtractor | BinaryQuantIndex, sorted?: boolean, comparator?: Comparator): AddIndexRequest {
+      if (extractor instanceof BinaryQuantIndex && (sorted || comparator)) {
+        throw new TypeError('BinaryQuantIndex does not support ordering or a comparator')
+      }
       const request = new AddIndexRequest()
 
       this.initRequest(request)
@@ -1150,7 +1154,7 @@ export namespace util {
      * Creates a new `RemoveIndexRequest`.
      * @param extractor
      */
-    removeIndex (extractor: extractor.ValueExtractor): RemoveIndexRequest {
+    removeIndex (extractor: extractor.ValueExtractor | BinaryQuantIndex): RemoveIndexRequest {
       const request = new RemoveIndexRequest()
 
       this.initRequest(request)
@@ -1175,7 +1179,7 @@ export namespace util {
     containsEntry (key: K, value: V): ContainsEntryRequest {
       const request = new ContainsEntryRequest()
       this.initRequest(request)
-      request.setKey(this._serializer.serialize(key))
+      request.setKey(this.encodeKey(key))
       if (value !== undefined) {
         request.setValue(this._serializer.serialize(value))
       }
@@ -1189,7 +1193,7 @@ export namespace util {
     containsKey (key: K): ContainsKeyRequest {
       const request = new ContainsKeyRequest()
       this.initRequest(request)
-      request.setKey(this._serializer.serialize(key))
+      request.setKey(this.encodeKey(key))
 
       return request
     }
@@ -1268,7 +1272,7 @@ export namespace util {
     invoke<R> (key: K, processor: processor.EntryProcessor<K, V, R>): InvokeRequest {
       const request = new InvokeRequest()
       this.initRequest(request)
-      request.setKey(this._serializer.serialize(key))
+      request.setKey(this.encodeKey(key))
       request.setProcessor(this.control('processor', processor))
 
       return request
@@ -1282,7 +1286,7 @@ export namespace util {
       this.initRequest(request)
       if (isIterableType(keysOrFilter)) {
         for (const key of keysOrFilter) {
-          request.addKeys(this._serializer.serialize(key))
+          request.addKeys(this.encodeKey(key))
         }
       } else {
         request.setFilter(this.control('filter', keysOrFilter))
@@ -1372,7 +1376,7 @@ export namespace util {
     putIfAbsent (key: K, value: V, ttl?: number): PutIfAbsentRequest {
       const request = new PutIfAbsentRequest()
       this.initRequest(request)
-      request.setKey(this._serializer.serialize(key))
+      request.setKey(this.encodeKey(key))
       if (value !== undefined) {
         request.setValue(this._serializer.serialize(value))
       }
@@ -1399,7 +1403,7 @@ export namespace util {
     remove (key: K): RemoveRequest {
       const request = new RemoveRequest()
       this.initRequest(request)
-      request.setKey(this._serializer.serialize(key))
+      request.setKey(this.encodeKey(key))
 
       return request
     }
@@ -1410,7 +1414,7 @@ export namespace util {
     removeMapping (key: K, value: V): RemoveMappingRequest {
       const request = new RemoveMappingRequest()
       this.initRequest(request)
-      request.setKey(this._serializer.serialize(key))
+      request.setKey(this.encodeKey(key))
       if (value !== undefined) {
         request.setValue(this._serializer.serialize(value))
       }
@@ -1424,7 +1428,7 @@ export namespace util {
     replace (key: K, value: V): ReplaceRequest {
       const request = new ReplaceRequest()
       this.initRequest(request)
-      request.setKey(this._serializer.serialize(key))
+      request.setKey(this.encodeKey(key))
       if (value !== undefined) {
         request.setValue(this._serializer.serialize(value))
       }
@@ -1438,7 +1442,7 @@ export namespace util {
     replaceMapping (key: K, value: V, newValue: V): ReplaceMappingRequest {
       const request = new ReplaceMappingRequest()
       this.initRequest(request)
-      request.setKey(this._serializer.serialize(key))
+      request.setKey(this.encodeKey(key))
       if (value !== undefined) {
         request.setPreviousvalue(this._serializer.serialize(value))
       }
@@ -1493,7 +1497,7 @@ export namespace util {
     listenerTarget (selector: filter.MapEventFilter<K, V> | K | null): ListenerTarget {
       return selector instanceof filter.MapEventFilter
         ? { kind: 'filter', bytes: this.control('event', selector) }
-        : { kind: 'key', bytes: this._serializer.serialize(selector) }
+        : { kind: 'key', bytes: selector === null ? this._serializer.serialize(null) : this.encodeKey(selector) }
     }
 
     /** @internal Each subscribe allocates a fresh ID. Removal carries the original ID. */
