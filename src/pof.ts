@@ -23,6 +23,7 @@ export type PofValue =
   | { type: 'String', value: string }
   | { type: 'Char', value: string }
   | { type: 'Binary' | 'byte[]', value: Uint8Array }
+  | { type: 'RawArray', width: 4 | 8, value: Uint8Array }
   | { type: 'int[]', value: number[] }
   | { type: 'List' | 'Object[]', value: PofValue[] }
   | { type: 'Map', value: [PofValue, PofValue][] }
@@ -197,14 +198,16 @@ class Writer extends Budget {
     this.buffer.write(value, at, n, 'utf8')
   }
 
-  private octets (type: 'Binary' | 'byte[]', value: Uint8Array): void {
+  private octets (type: 'Binary' | 'byte[]' | 'RawArray', value: Uint8Array, width = 1): void {
     if (!(value instanceof Uint8Array)) throw new TypeError('Expected POF octets')
     if (type === 'Binary') this.packed(Tag.Binary)
     else {
       this.packed(Tag.UniformArray)
       this.packed(Tag.Octet)
     }
-    this.packed(value.length)
+    const count = value.length / width
+    if (type === 'RawArray') this.count(count)
+    this.packed(count)
     const at = this.reserve(value.length)
     this.buffer.set(value, at)
   }
@@ -246,6 +249,7 @@ class Writer extends Budget {
         return this.packed(v.scale)
       case 'String': return this.string(v.value)
       case 'Char': return this.character(v.value)
+      case 'RawArray': return this.octets(v.type, v.value, v.width)
       case 'Binary':
       case 'byte[]': return this.octets(v.type, v.value)
       case 'int[]':
@@ -368,9 +372,25 @@ class Reader extends Budget {
     return { type: 'int[]', value: values }
   }
 
+  // Java writes raw float[] and long[] with an octet tag but a word count.
+  // Even an unbound PofFrame must consume the full payload at this boundary.
+  private rawVector (typeId: number, version: number, depth: number): PofValue {
+    this.checkDepth(depth + 1)
+    this.count(1)
+    if (version !== 0 || this.int() !== 0 || this.int() !== Tag.UniformArray || this.int() !== Tag.Octet) {
+      throw new TypeError('Invalid raw POF vector')
+    }
+    const width = typeId === 930 ? 8 : 4
+    const start = this.take(this.length() * width)
+    const value = Buffer.from(this.buffer.subarray(start, this.offset))
+    if (this.int() !== -1) throw new TypeError('Unexpected POF vector property')
+    return { type: 'UserType', typeId, version, fields: [[0, { type: 'RawArray', width, value }]] }
+  }
+
   private userType (typeId: number, depth: number): PofValue {
     const version = this.int()
     checkIndex(version)
+    if (typeId === 930 || typeId === 935) return this.rawVector(typeId, version, depth)
     const fields: [number, PofValue][] = []
     let last = -1
     for (let index = this.int(); index !== -1; index = this.int()) {

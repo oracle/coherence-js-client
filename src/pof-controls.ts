@@ -5,9 +5,10 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
-import { aggregator } from './aggregators'
+import { aggregator, SimilaritySearch } from './aggregators'
+import { BinaryQuantIndex, BitVector, ByteVector, FloatVector } from './vectors'
 import { SafeComparator } from './comparators'
-import { extractor } from './extractors'
+import { extractor, Extractors } from './extractors'
 import { filter } from './filters'
 import { validatePofKey } from './key-identity'
 import { defaultPofLimits, PofSerializer, PofValue } from './pof'
@@ -73,6 +74,23 @@ function withFlags (id: number, values: PofValue[], ...flags: unknown[]): PofVal
   return result
 }
 
+function positiveCount (n: number): void {
+  if (!Number.isInteger(n) || n < 1 || n > 0x7fffffff) throw new RangeError('Invalid POF vector count')
+}
+
+function distanceAlgorithm (search: SimilaritySearch): PofValue {
+  const { vector, options: { algorithm = 'cosine' } } = search
+  switch (algorithm) {
+    case 'cosine': return control(927)
+    case 'innerProduct': return control(928)
+    case 'l2Squared':
+      // oracle/coherence#239. v0 does not negotiate a safe server version.
+      if (exact(vector, ByteVector)) throw new TypeError('ByteVector squared L2 is unsafe on CE 15.1.1-0-6')
+      return control(929)
+    default: throw new TypeError('Unsupported POF distance algorithm')
+  }
+}
+
 function propertyName (name: unknown): PofValue {
   if (typeof name !== 'string' || !name || /[()]/.test(name)) throw new TypeError('Invalid POF property name')
   return { type: 'String', value: name }
@@ -90,7 +108,7 @@ export class PofControls {
     switch (kind) {
       case 'filter': return this.predicate(value)
       case 'event': return this.eventFilter(value)
-      case 'extractor': return this.extract(value)
+      case 'extractor': return exact(value, BinaryQuantIndex) ? this.vectorIndex(value) : this.extract(value)
       case 'processor': return this.process(value)
       case 'aggregator': return this.aggregate(value)
       case 'comparator':
@@ -177,9 +195,51 @@ export class PofControls {
   }
 
   private aggregate (value: unknown): PofValue {
+    if (exact(value, SimilaritySearch)) return this.search(value)
     if (exact(value, aggregator.CountAggregator)) return control(28)
     if (!(value instanceof aggregator.EntryAggregator)) throw new TypeError('Unsupported POF aggregator')
     return this.visit(value, () => this.aggregateFields(value))
+  }
+
+  private vectorExtractor (target: unknown): PofValue {
+    if (typeof target === 'string') {
+      if (target.includes(',') || target.split('.').includes('')) throw new TypeError('Expected a single POF vector property')
+      target = target.includes('.') ? Extractors.chained(target) : Extractors.extract(target)
+    }
+    if (exact(target, extractor.ChainedExtractor)) {
+      if (!target.extractors.length) throw new TypeError('Empty POF vector path')
+      return this.visit(target, () => control(50, this.sequence('Object[]', target.extractors, e => this.vectorExtractor(e))))
+    }
+    if (exact(target, extractor.IdentityExtractor) || exact(target, extractor.UniversalExtractor)) return this.extract(target)
+    throw new TypeError('Expected a single POF vector extractor')
+  }
+
+  private vectorIndex (index: BinaryQuantIndex): PofValue {
+    const factor = index.oversamplingFactor
+    positiveCount(factor)
+    // An empty IdentityExtractor leaves the following primitive uncompressed.
+    const compact = factor <= 22 && !exact(index.extractor, extractor.IdentityExtractor)
+    return control(937, this.vectorExtractor(index.extractor), { type: compact ? 'Compact' : 'Integer', value: factor })
+  }
+
+  private search (search: SimilaritySearch): PofValue {
+    const { vector, maxResults, target, options: { filter: predicate, bruteForce = false } } = search
+    positiveCount(maxResults)
+    if (typeof bruteForce !== 'boolean') throw new TypeError('Expected boolean bruteForce')
+    if (!exact(vector, FloatVector) && !exact(vector, BitVector) && !exact(vector, ByteVector)) {
+      throw new TypeError('Unsupported POF search vector')
+    }
+    if (exact(vector, BitVector) && !vector.bits.some(b => b !== 0)) throw new TypeError('Empty BitVector query')
+    const selection: PofValue = predicate == null ? { type: 'null' } : this.predicate(predicate, false)
+    const result = control(925, this.vectorExtractor(target), this.data(vector), distanceAlgorithm(search),
+      { type: 'Integer', value: maxResults }, selection)
+    // After an empty filter record Java writes even false as an explicit Boolean.
+    if (selection.type === 'UserType' && !selection.fields.length) {
+      result.fields.push([5, { type: 'Boolean', value: bruteForce }])
+    } else if (bruteForce) {
+      result.fields.push([5, { type: 'Compact', value: true }])
+    }
+    return result
   }
 
   private aggregateFields (value: aggregator.EntryAggregator): PofValue {
@@ -275,23 +335,24 @@ export class PofControls {
     throw new TypeError('Unsupported POF extractor')
   }
 
-  private predicate (value: unknown): PofValue {
+  private predicate (value: unknown, allowKeySet = true): PofValue {
     if (exact(value, ViewPredicate)) return value.pof()
     if (exact(value, filter.AlwaysFilter)) return control(61)
     if (exact(value, filter.NeverFilter)) return control(80)
     if (exact(value, filter.PresentFilter)) return control(84)
-    if (exact(value, filter.NotFilter)) return this.visit(value, () => control(82, this.predicate(value['filter'])))
+    if (exact(value, filter.NotFilter)) return this.visit(value, () => control(82, this.predicate(value['filter'], allowKeySet)))
     if (exact(value, filter.InKeySetFilter)) {
-      if (!(value.keys instanceof Set) || value.keys.size > this.remaining || value.keys.has(null)) {
+      if (!allowKeySet || !(value.keys instanceof Set) || value.keys.size > this.remaining || value.keys.has(null)) {
         throw new TypeError('Invalid POF key set')
       }
+      for (const key of value.keys) validatePofKey(key)
       return this.visit(value, () => control(72, this.predicate(value['filter']), this.sequence('List', [...value.keys], this.data)))
     }
     if (exact(value, filter.LikeFilter)) return this.like(value)
     if (value instanceof filter.ComparisonFilter) return this.comparison(value)
     if (value instanceof filter.ArrayFilter) {
       const id = composites.get(Object.getPrototypeOf(value))
-      if (id) return this.visit(value, () => control(id, this.sequence('Object[]', value['filters'], f => this.predicate(f))))
+      if (id) return this.visit(value, () => control(id, this.sequence('Object[]', value['filters'], f => this.predicate(f, allowKeySet))))
     }
     throw new TypeError('Unsupported POF filter')
   }

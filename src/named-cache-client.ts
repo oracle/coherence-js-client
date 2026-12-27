@@ -8,7 +8,8 @@
 import {ClientReadableStream, Deadline, Metadata, ServiceError} from '@grpc/grpc-js'
 import { addAbortListener, EventEmitter } from 'events'
 import { BytesValue } from 'google-protobuf/google/protobuf/wrappers_pb'
-import { aggregator } from './aggregators'
+import { aggregator, SimilaritySearch } from './aggregators'
+import { type BinaryQuantIndex, QueryResult } from './vectors'
 
 import { event } from './events'
 import { extractor } from './extractors'
@@ -57,6 +58,12 @@ class FrameRequests<K> extends RequestFactory<K, PofFrame> {
   protected override encodePutValue (value: PofFrame): Buffer {
     if (!(value instanceof PofFrame)) throw new TypeError('Expected a PofFrame')
     return PofFrame.prototype.toBuffer.call(value)
+  }
+}
+
+function checkSearchResults (rows: unknown, limit: number): void {
+  if (!Array.isArray(rows) || rows.length > limit || !rows.every(row => row instanceof QueryResult)) {
+    throw new TypeError('Invalid POF similarity search results')
   }
 }
 
@@ -366,6 +373,7 @@ export interface NamedMap<K, V> {
    * @param aggregator  the {@link aggregator.EntryAggregator} that is used to aggregate across the specified entries
    *                    of this Map
    */
+  aggregate (keys: Iterable<K>, aggregator: SimilaritySearch): Promise<QueryResult<K, V>[]>
   aggregate<R> (keys: Iterable<K>, aggregator: EntryAggregator<K, V, R>): Promise<R>
 
   /**
@@ -377,6 +385,7 @@ export interface NamedMap<K, V> {
    * @param aggregator  the {@link aggregator.EntryAggregator} that is used to aggregate across the specified entries
    *                    of this Map
    */
+  aggregate (filter: Filter, aggregator: SimilaritySearch): Promise<QueryResult<K, V>[]>
   aggregate<R> (filter: Filter, aggregator: EntryAggregator<K, V, R>): Promise<R>
 
   /**
@@ -386,6 +395,7 @@ export interface NamedMap<K, V> {
    *
    * @param aggregator  the {@link aggregator.EntryAggregator} that is used to aggregate across the specified entries of this Map
    */
+  aggregate (aggregator: SimilaritySearch): Promise<QueryResult<K, V>[]>
   aggregate<R> (aggregator: EntryAggregator<K, V, R>): Promise<R>
 
   /**
@@ -507,7 +517,7 @@ export interface NamedMap<K, V> {
    * @returns            A Promise<void> that resolves when the operation
    *                     completes.
    */
-  addIndex (extractor: ValueExtractor, ordered?: boolean, comparator?: Comparator): Promise<void>
+  addIndex (extractor: ValueExtractor | BinaryQuantIndex, ordered?: boolean, comparator?: Comparator): Promise<void>
 
   /**
    * Returns a Set view of the keys contained in this map.
@@ -583,7 +593,7 @@ export interface NamedMap<K, V> {
    *
    * @return  A `Promise` that resolves when the operation completes.
    */
-  removeIndex (extractor: ValueExtractor): Promise<void>
+  removeIndex (extractor: ValueExtractor | BinaryQuantIndex): Promise<void>
 
   /**
    * Returns a Set view of the values contained in this map.
@@ -910,6 +920,7 @@ export class NamedCacheClient<K = any, V = any>
   async aggregate<R = any> (kfa: Iterable<K> | Filter | EntryAggregator<K, V, R>, agg?: EntryAggregator<K, V, R>): Promise<any> {
     const self = this
     const request = this.requestFactory.aggregate(kfa, agg)
+    const operation = agg ?? kfa
 
     let numericReturn = (kfa instanceof AbstractDoubleAggregator || agg instanceof AbstractDoubleAggregator)
     if (kfa instanceof PriorityAggregator) {
@@ -922,7 +933,11 @@ export class NamedCacheClient<K = any, V = any>
     return this.promisify((resolve, reject) => {
       self.client.aggregate(request, new Metadata(), this.session.callOptions(), (err, resp) => {
         self.resolveValue(resolve, reject, err, () => {
-          if (self.serializer instanceof PofContext) return resp ? self.serializer.deserializeResult(resp.getValue_asU8()) : undefined
+          if (self.serializer instanceof PofContext) {
+            const value = resp ? self.serializer.deserializeResult(resp.getValue_asU8()) : undefined
+            if (operation instanceof SimilaritySearch) checkSearchResults(value, operation.maxResults)
+            return value
+          }
           let result: any = resp ? self.toValue(resp.getValue_asU8()) : undefined
           if (result && result.entries !== undefined && typeof result.entries !== 'function') {
             result = result.entries
@@ -1044,7 +1059,7 @@ export class NamedCacheClient<K = any, V = any>
   /**
    * @inheritDoc
    */
-  async addIndex (extractor: ValueExtractor, ordered?: boolean, comparator?: Comparator): Promise<void> {
+  async addIndex (extractor: ValueExtractor | BinaryQuantIndex, ordered?: boolean, comparator?: Comparator): Promise<void> {
     const self = this
     const request = this.requestFactory.addIndex(extractor, ordered, comparator)
     return this.promisify((resolve, reject) => {
@@ -1184,7 +1199,7 @@ export class NamedCacheClient<K = any, V = any>
   /**
    * @inheritDoc
    */
-  async removeIndex (extractor: ValueExtractor): Promise<void> {
+  async removeIndex (extractor: ValueExtractor | BinaryQuantIndex): Promise<void> {
     const self = this
     const request = this.requestFactory.removeIndex(extractor)
     return this.promisify((resolve, reject) => {

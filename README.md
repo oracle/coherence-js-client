@@ -114,6 +114,8 @@ const values = await scores.values(high, new SafeComparator())
 The [POF control list](test/pof/README.md#supported-controls) covers comparisons,
 composite filters, property extraction, indexes, natural ordering and Count.
 Use `bigint` operands for Long fields. Unsupported controls reject the request locally.
+For vector-capable CE releases, see [native POF similarity search](POF.md#vector-search)
+for typed vectors, document chunks, distance algorithms and binary quantization indexes.
 POF supports key, all-entry and filtered map listeners. Use `Filters.event(predicate, mask)`
 to specify transitions explicitly. For an ordinary predicate, the client requests all
 matching event types. Lite subscriptions can share a full payload with other listeners.
