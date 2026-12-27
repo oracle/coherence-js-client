@@ -10,6 +10,7 @@ const { spawnSync } = require('node:child_process')
 const { describe, it } = require('mocha')
 
 const { ViewInvalidation } = require('../lib/view-generation')
+const { classify } = require('./conformance/json-lists')
 const { Evidence, Subscription } = require('./conformance/subscription')
 const { balance, decode, encode, entries } = require('./conformance/values')
 
@@ -123,5 +124,48 @@ describe('Standalone JS conformance peer', function () {
     assert.equal(nextSequence, 1)
     assert.deepEqual(events[0].old, { present: false })
     assert.deepEqual(events[0].new, { present: true, value: null })
+  })
+})
+
+describe('JSON list regression classification', () => {
+  const image = 'phx.ocir.io/odx-stateservice/coherence-ce@sha256:a8df1e7979d7c79893b985c24fcf513c1a28631532cb9f2f9a50008b80fc6325'
+  const marker = [['update', 31, 32]]
+  const error = '2 UNKNOWN: internal gRPC request failed'
+  const broken = { get: error, single: {}, mixed: { b: 7 }, previous: error, removed: error,
+    full: marker, key: marker, shared: marker, near: 32 }
+
+  it('requires an exact legacy image and complete POF failure signature for #233', () => {
+    assert.equal(classify('pof', image, broken), 'known-issue-233')
+    assert.throws(() => classify('java', image, broken))
+    assert.throws(() => classify('pof', undefined, broken))
+    assert.throws(() => classify('pof', image.replace(/.$/, '0'), broken))
+    for (const difference of [{ mixed: {} }, { previous: null }, { full: [] }, { near: 7 }]) {
+      assert.throws(() => classify('pof', image, { ...broken, ...difference }))
+    }
+  })
+
+  it('matches the serialization error reported on 14 and 15 only to those images', () => {
+    const legacy = 'phx.ocir.io/odx-stateservice/coherence-ce@sha256:a136146c4f6fdda24c6c9ee1991bce85db15560f1b2e8540e7843a968aa61cf4'
+    const message = '2 UNKNOWN: Caught an exception while serializing or deserializing: ' +
+      'Failed to serialize object of type class java.lang.Object'
+    const observed = { ...broken, get: message, previous: message, removed: message }
+    assert.equal(classify('pof', legacy, observed), 'known-issue-233')
+    assert.throws(() => classify('pof', image, observed))
+    assert.throws(() => classify('pof', legacy, broken))
+  })
+
+  it('requires complete successful reads, previous values and delivery on new images', () => {
+    const a = [1, 2]
+    const b = [3, 2]
+    const changes = [['insert', null, a], ['update', a, b], ['update', b, 31], ...marker]
+    const complete = { get: a, single: { a }, mixed: { a, b: 7 }, previous: a, removed: b,
+      full: changes, key: changes, shared: changes, near: a }
+    for (const service of ['pof', 'java']) {
+      assert.equal(classify(service, undefined, complete), 'passed')
+      assert.equal(classify(service, image, complete), 'passed')
+      for (const field of Object.keys(complete)) {
+        assert.throws(() => classify(service, image, { ...complete, [field]: broken[field] }))
+      }
+    }
   })
 })
