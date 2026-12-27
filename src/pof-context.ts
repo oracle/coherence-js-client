@@ -203,23 +203,38 @@ export class PofContext implements util.Serializer {
   }
 
   deserialize (bytes: Uint8Array): unknown {
+    return this.decode(bytes, false)
+  }
+
+  /** Control results can include ordered projections outside the application type registry. */
+  deserializeResult (bytes: Uint8Array): unknown {
+    return this.decode(bytes, true)
+  }
+
+  private decode (bytes: Uint8Array, result: boolean): unknown {
     // v0 uses an empty byte sequence for absent event values. A POF null is framed.
     if (bytes.length === 0) return null
     const node = this.codec.deserialize(bytes)
+    // Validate the complete response before invoking any application factories.
+    const plan = { hasFuture: false }
+    const create = this.prepareValue(node, plan, result)
+    if (plan.hasFuture && !this.codec.serialize(node).equals(bytes)) {
+      throw new Error('Cannot reproduce POF future data exactly')
+    }
+    return create()
+  }
+
+  private prepareValue (node: PofValue, plan: { hasFuture: boolean }, result: boolean): () => unknown {
+    if (result && node.type === 'List') {
+      const elements = node.value.map(item => this.prepareValue(item, plan, true))
+      return () => elements.map(create => create())
+    }
     switch (node.type) {
-      case 'null': return null
+      case 'null': return () => null
       case 'Integer': case 'Double': case 'Long': case 'String': case 'Boolean':
-      case 'Binary': return node.value
-      case 'byte[]': return Uint8Array.from(node.value)
-      case 'UserType': {
-        // Plan and validate the complete record before invoking any application code.
-        const plan = { hasFuture: false }
-        const create = this.prepare(node, plan)
-        if (plan.hasFuture && !this.codec.serialize(node).equals(bytes)) {
-          throw new Error('Cannot reproduce POF future data exactly')
-        }
-        return create()
-      }
+      case 'Binary': return () => node.value
+      case 'byte[]': return () => Uint8Array.from(node.value)
+      case 'UserType': return this.prepare(node, plan)
       default: throw new TypeError('Unsupported POF application type ' + node.type)
     }
   }

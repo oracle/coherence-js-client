@@ -718,8 +718,13 @@ export namespace filter {
     constructor (extractorOrMethod: extractor.ValueExtractor | string, pattern: string, escapeChar: string = '0', ignoreCase: boolean = false) {
       super(filterName('LikeFilter'), extractorOrMethod, pattern)
 
-      this.escapeChar = escapeChar.length === 1 ? escapeChar : '0'
-      this.ignoreCase = ignoreCase || false
+      this.escapeChar = escapeChar
+      this.ignoreCase = ignoreCase
+    }
+
+    /** Keep the JSON fallback while allowing POF to validate the original escape. */
+    toJSON () {
+      return { ...this, escapeChar: this.escapeChar.length === 1 ? this.escapeChar : '0', ignoreCase: this.ignoreCase || false }
     }
   }
 
@@ -1227,7 +1232,7 @@ export class Filters {
    *
    * @return a LikeFilter
    */
-  static like (extractorOrMethod: extractor.ValueExtractor | string, pattern: string, escape: string, ignoreCase: boolean): filter.Filter {
+  static like (extractorOrMethod: extractor.ValueExtractor | string, pattern: string, escape?: string, ignoreCase?: boolean): filter.Filter {
     return new filter.LikeFilter(extractorOrMethod, pattern, escape, ignoreCase)
   }
 

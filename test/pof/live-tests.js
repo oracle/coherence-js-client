@@ -120,7 +120,7 @@ for (const storage of ['pof', 'java']) {
 
     it('rejects unsupported listener registrations before recording any subscription', async () => {
       const listener = new event.MapListener()
-      const unsupported = Filters.regex('owner', '.*')
+      const unsupported = Filters.always().associatedWith('west')
       for (const key of [unsupported, Filters.event(unsupported), {}, new Date(), new Account('Ada', 42, 'EUR')]) {
         await assert.rejects(cache.addMapListener(listener, key), /POF/)
         assert.equal(cache.mapEventsHandler.groups.size, 0)

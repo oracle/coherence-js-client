@@ -20,6 +20,7 @@ export type PofValue =
   | { type: 'Short' | 'Integer' | 'Float' | 'Double', value: number }
   | { type: 'Long', value: bigint }
   | { type: 'String', value: string }
+  | { type: 'Char', value: string }
   | { type: 'Binary' | 'byte[]', value: Uint8Array }
   | { type: 'int[]', value: number[] }
   | { type: 'List' | 'Object[]', value: PofValue[] }
@@ -30,7 +31,7 @@ export type PofValue =
 // Coherence PofConstants. Positive IDs (and zero) introduce sparse user types.
 const enum Tag {
   Short = -1, Integer = -2, Long = -3, Float = -5, Double = -6,
-  Boolean = -11, Octet = -12, Binary = -13, String = -15,
+  Boolean = -11, Octet = -12, Binary = -13, Char = -14, String = -15,
   List = -22, Array = -24, UniformArray = -25, Map = -28,
   False = -33, True = -34, EmptyString = -35, EmptyCollection = -36, Null = -37,
   PositiveInfinity = -38, NegativeInfinity = -39, NaN = -40,
@@ -212,6 +213,14 @@ class Writer extends Budget {
       case 'Float': return this.floatingPoint(Tag.Float, v.value)
       case 'Double': return this.floatingPoint(Tag.Double, v.value)
       case 'String': return this.string(v.value)
+      case 'Char': {
+        if (typeof v.value !== 'string' || v.value.length !== 1 || /[\uD800-\uDFFF]/u.test(v.value)) {
+          throw new TypeError('Invalid POF Char')
+        }
+        this.packed(Tag.Char)
+        for (const b of Buffer.from(v.value)) this.byte(b)
+        return
+      }
       case 'Binary':
       case 'byte[]': return this.octets(v.type, v.value)
       case 'int[]':
@@ -312,6 +321,14 @@ class Reader extends Budget {
     return n
   }
 
+  private character (): string {
+    const start = this.take(1)
+    const lead = this.buffer[start]
+    if (lead >= 0xf0) throw new RangeError('Invalid POF Char')
+    if (lead >= 0x80) this.take(lead < 0xe0 ? 1 : 2)
+    return utf8.decode(this.buffer.subarray(start, this.offset))
+  }
+
   private uniformArray (): PofValue {
     const kind = this.int()
     if (kind === Tag.Octet) return { type: 'byte[]', value: Buffer.from(this.bytes()) }
@@ -358,6 +375,7 @@ class Reader extends Budget {
       case Tag.Float: return { type: 'Float', value: this.buffer.readFloatBE(this.take(4)) }
       case Tag.Double: return { type: 'Double', value: this.buffer.readDoubleBE(this.take(8)) }
       case Tag.String: return { type: 'String', value: utf8.decode(this.bytes()) }
+      case Tag.Char: return { type: 'Char', value: this.character() }
       case Tag.Binary: return { type: 'Binary', value: Buffer.from(this.bytes()) }
       case Tag.UniformArray: return this.uniformArray()
       case Tag.Array:

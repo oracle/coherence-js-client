@@ -19,6 +19,9 @@ export type ControlKind = 'filter' | 'event' | 'extractor' | 'processor' | 'aggr
 // the wire types. Match concrete prototypes so subclasses cannot silently lose
 // state, and JSON aliases or registered data classes cannot select a control.
 const comparisons = new Map<object, number>([
+  [filter.ContainsAllFilter.prototype, 65],
+  [filter.ContainsAnyFilter.prototype, 66],
+  [filter.ContainsFilter.prototype, 67],
   [filter.EqualsFilter.prototype, 68],
   [filter.GreaterEqualsFilter.prototype, 69],
   [filter.GreaterFilter.prototype, 70],
@@ -27,7 +30,8 @@ const comparisons = new Map<object, number>([
   [filter.IsNullFilter.prototype, 74],
   [filter.LessEqualsFilter.prototype, 75],
   [filter.LessFilter.prototype, 76],
-  [filter.NotEqualsFilter.prototype, 81]
+  [filter.NotEqualsFilter.prototype, 81],
+  [filter.RegexFilter.prototype, 201]
 ])
 const composites = new Map<object, number>([
   [filter.AllFilter.prototype, 60],
@@ -42,7 +46,7 @@ function exact<T extends object> (value: unknown, cls: { prototype: T }): value 
   return !!value && typeof value === 'object' && Object.getPrototypeOf(value) === cls.prototype
 }
 
-function control (typeId: number, ...values: PofValue[]): PofValue {
+function control (typeId: number, ...values: PofValue[]): Extract<PofValue, { type: 'UserType' }> {
   return { type: 'UserType', typeId, version: 0, fields: values.map((value, i) => [i, value]) }
 }
 
@@ -105,8 +109,10 @@ export class PofControls {
         return control(192, { type: 'String', value: name })
       }
     }
-    if (exact(value, extractor.ChainedExtractor)) {
-      return this.visit(value, () => control(50, this.sequence('Object[]', value.extractors, x => this.extract(x))))
+    if (exact(value, extractor.ChainedExtractor) || exact(value, extractor.MultiExtractor)) {
+      const id = exact(value, extractor.MultiExtractor) ? 54 : 50
+      if (!value.extractors?.length) throw new TypeError('Empty POF extractor')
+      return this.visit(value, () => control(id, this.sequence('Object[]', value.extractors, x => this.extract(x))))
     }
     throw new TypeError('Unsupported POF extractor')
   }
@@ -123,6 +129,7 @@ export class PofControls {
       }
       return this.visit(value, () => control(72, this.predicate(value['filter']), this.sequence('List', [...value.keys], this.data)))
     }
+    if (exact(value, filter.LikeFilter)) return this.like(value)
     if (value instanceof filter.ComparisonFilter) return this.comparison(value)
     if (value instanceof filter.ArrayFilter) {
       const id = composites.get(Object.getPrototypeOf(value))
@@ -131,11 +138,28 @@ export class PofControls {
     throw new TypeError('Unsupported POF filter')
   }
 
+  private like (value: filter.LikeFilter): PofValue {
+    const { escapeChar, ignoreCase } = value
+    if (typeof escapeChar !== 'string' || escapeChar.length !== 1 || /[\uD800-\uDFFF]/u.test(escapeChar)) {
+      throw new TypeError('Invalid POF LIKE escape character')
+    }
+    if (typeof ignoreCase !== 'boolean') throw new TypeError('Expected boolean POF LIKE ignoreCase')
+    const result = control(77, this.extract(value['extractor']), { type: 'String', value: value['value'] })
+    if (ignoreCase) result.fields.push([2, { type: 'Compact', value: true }])
+    // Java writeChar omits NUL and encodes U+FFFF with the compact -1 constant.
+    const code = escapeChar === '\uffff' ? -1 : escapeChar.charCodeAt(0)
+    if (code !== 0) {
+      result.fields.push([3, code <= 22 ? { type: 'Compact', value: code } : { type: 'Char', value: escapeChar }])
+    }
+    return result
+  }
+
   private comparison (value: filter.ComparisonFilter): PofValue {
     const id = comparisons.get(Object.getPrototypeOf(value))
     if (!id) throw new TypeError('Unsupported POF comparison filter')
     // writeObject preserves boxed values, even zero, false, small Longs and null.
-    const operand = exact(value, filter.InFilter)
+    if (exact(value, filter.RegexFilter) && typeof value['value'] !== 'string') throw new TypeError('Expected POF regex string')
+    const operand = exact(value, filter.InFilter) || exact(value, filter.ContainsAllFilter) || exact(value, filter.ContainsAnyFilter)
       ? this.sequence('List', value['value'], this.data)
       : this.data(value['value'])
     return control(id, this.extract(value['extractor']), operand)
