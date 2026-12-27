@@ -1,0 +1,168 @@
+/*
+ * Copyright (c) 2026, Oracle and/or its affiliates.
+ *
+ * Licensed under the Universal Permissive License v 1.0 as shown at
+ * https://oss.oracle.com/licenses/upl.
+ */
+
+import type { KeyIdentity } from './key-identity'
+import type { NearCacheOptions } from './near-cache'
+
+type Rows = Map<KeyIdentity, Buffer>
+export type NearLoader = (keys: Set<KeyIdentity>, bulk: boolean) => Promise<Rows>
+type Resident = { bytes: Buffer, expires: number }
+type Fill = PromiseWithResolvers<Rows>
+
+function limit (value: number): number {
+  if (!Number.isSafeInteger(value) || value < 1) throw new RangeError('Near cache limits must be positive integers')
+  return value
+}
+
+/** @internal Pending keys share the LRU order with residents. A slow fill
+ * cannot displace newer reads merely because its response arrived last. */
+export class NearStore {
+  private readonly slots = new Map<KeyIdentity, Resident | Fill>()
+  private readonly reads = new Set<Fill>()
+  private readonly maxEntries: number
+  private readonly maxBytes: number
+  private readonly maxInFlight: number
+  private readonly ttl: number
+  private residents = 0
+  private bytes = 0
+  private generation = 0
+  private active = 0
+  private available?: PromiseWithResolvers<void>
+  private closed = false
+  enabled = false
+
+  constructor (options: NearCacheOptions, private readonly load: NearLoader) {
+    this.maxEntries = limit(options.maxEntries ?? 1000)
+    this.maxBytes = limit(options.maxBytes ?? 16 * 1024 * 1024)
+    this.maxInFlight = limit(options.maxInFlight ?? 256)
+    this.ttl = limit(options.ttlMillis ?? 60000)
+  }
+
+  reset (): void {
+    this.generation++
+    this.slots.clear()
+    this.residents = 0
+    this.bytes = 0
+  }
+
+  close (): void {
+    this.closed = true
+    this.reset()
+    for (const fill of this.reads) fill.reject(new Error('Near cache closed'))
+    this.reads.clear()
+    this.available?.resolve()
+  }
+
+  invalidate (id: KeyIdentity): void {
+    const slot = this.slots.get(id)
+    if (slot && 'bytes' in slot) {
+      this.residents--
+      this.bytes -= id.length + slot.bytes.length
+    }
+    this.slots.delete(id)
+  }
+
+  private lookup (id: KeyIdentity): Resident | Fill | undefined {
+    const slot = this.slots.get(id)
+    if (slot && 'bytes' in slot) {
+      if (performance.now() >= slot.expires) {
+        this.invalidate(id)
+        return undefined
+      }
+      this.slots.delete(id)
+      this.slots.set(id, slot)
+    }
+    return slot
+  }
+
+  async read (remaining: Set<KeyIdentity>, bulk: boolean): Promise<Rows> {
+    const rows: Rows = new Map()
+    while (remaining.size) {
+      if (this.closed) throw new Error('Near cache closed')
+      const work = this.plan(remaining, rows, bulk)
+      if (work.length) {
+        await Promise.all(work)
+      } else if (remaining.size) {
+        // All slots are in use. Wait for capacity without reserving another
+        // token or starting an unbounded series of backing reads.
+        this.available ??= Promise.withResolvers<void>()
+        await this.available.promise
+      }
+    }
+    return rows
+  }
+
+  private plan (remaining: Set<KeyIdentity>, rows: Rows, bulk: boolean): Promise<void>[] {
+    const work: Promise<void>[] = []
+    const misses = new Set<KeyIdentity>()
+    for (const id of remaining) {
+      const slot = this.lookup(id)
+      if (!slot) {
+        if (this.active + misses.size >= this.maxInFlight) break
+        misses.add(id)
+      } else if ('bytes' in slot) {
+        rows.set(id, slot.bytes)
+      } else {
+        work.push(slot.promise.then(result => {
+          const bytes = result.get(id)
+          if (bytes) rows.set(id, bytes)
+        }))
+      }
+      remaining.delete(id)
+    }
+    if (misses.size) work.push(this.start(misses, bulk, rows))
+    return work
+  }
+
+  private start (ids: Set<KeyIdentity>, bulk: boolean, rows: Rows): Promise<void> {
+    const fill = Promise.withResolvers<Rows>()
+    this.active += ids.size
+    this.reads.add(fill)
+    if (this.enabled) {
+      for (const id of ids) this.slots.set(id, fill)
+    }
+    void this.fetch(ids, bulk, fill)
+    return fill.promise.then(result => {
+      for (const [id, bytes] of result) rows.set(id, bytes)
+    })
+  }
+
+  private async fetch (ids: Set<KeyIdentity>, bulk: boolean, fill: Fill): Promise<void> {
+    const generation = this.generation
+    try {
+      const result = await this.load(ids, bulk)
+      if (this.enabled && generation === this.generation) {
+        for (const [id, bytes] of result) {
+          if (this.slots.get(id) === fill) this.retain(id, bytes)
+        }
+      }
+      fill.resolve(result)
+    } catch (error) {
+      fill.reject(error)
+    } finally {
+      // A newer read may already own this key. Retire only our own tokens.
+      for (const id of ids) {
+        if (this.slots.get(id) === fill) this.slots.delete(id)
+      }
+      this.active -= ids.size
+      this.reads.delete(fill)
+      this.available?.resolve()
+      this.available = undefined
+    }
+  }
+
+  private retain (id: KeyIdentity, bytes: Buffer): void {
+    const size = id.length + bytes.length
+    if (size > this.maxBytes) return
+    this.slots.set(id, { bytes, expires: performance.now() + this.ttl })
+    this.residents++
+    this.bytes += size
+    while (this.residents > this.maxEntries || this.bytes > this.maxBytes) {
+      this.invalidate(this.slots.keys().next().value!)
+    }
+  }
+}

@@ -6,6 +6,7 @@ the network transport.
 
 ### Features
 * Familiar `Map`-like interface for manipulating entries
+* [Near caches](#near-caches) for repeated single-key and bulk reads
 * [Read-only Continuous Query Caches](#continuous-query-caches) for local reads of a filtered result
 * Cluster-side querying and aggregation of map entries
 * Cluster-side manipulation of map entries using `EntryProcessors`
@@ -267,6 +268,58 @@ await map.entries()
 await map.forEach((value, key) => console.log(key + ': ' + value))
 // prints all of the entries
 ```
+
+#### Near Caches
+
+Use `await cache.near()` to keep frequently read entries in memory. It opens
+an independent read handle on a `NamedCache` or `NamedMap`. The ordinary handle
+continues to send reads, writes and queries to the server. JSON and POF are
+supported. The only mode is `invalidate`.
+
+```js
+const scores = session.getCache('scores')
+const near = await scores.near({
+  mode: 'invalidate', maxEntries: 1000, maxBytes: 16 * 1024 * 1024,
+  ttlMillis: 60000, maxInFlight: 256
+})
+try {
+  const score = await near.get('Ada')
+  const team = await near.getAll(['Ada', 'Lin'])
+  const guest = await near.getOrDefault('Grace', 0)
+  console.log(score, team.size, guest)
+} finally {
+  await near.close()
+}
+```
+
+The example shows the defaults. Limits are positive integers.
+
+- Creation waits for the server to acknowledge an all-entry lite listener.
+  Insert, update, delete and expiry events invalidate affected keys. A shared
+  listener can request full values. The near cache ignores event values.
+- `get` returns `null` on a miss. `getOrDefault` uses the default only on
+  absence. `getAll` returns only present keys, including stored nulls.
+  The cache retains neither misses, caller defaults nor failed responses.
+  Concurrent reads share pending requests and bulk reads fetch only missing keys.
+- The least recently used entries leave when either resident limit is reached.
+  `maxBytes` counts the ASCII key identity (cache prefix plus base64) and
+  encoded value bytes. Oversized rows are served without retention. Returned
+  values are decoded separately for each caller. JSON keys without a stable
+  wire identity bypass the near cache.
+- `maxInFlight` limits the number of keys in active fills per handle. Larger
+  bulk reads run in batches. The resident budget excludes outstanding requests,
+  caller results and JavaScript object overhead.
+- `ttlMillis` bounds the local lifetime from insertion. Hits do not extend it.
+  Expiration is checked on access and is independent of the server TTL.
+  A detected listener gap clears the front and reads bypass it until the
+  subscription is acknowledged again. Truncation also clears all entries.
+- **Visibility is eventual.** Even a write from the same session can complete
+  before its event arrives. A read already in progress can return the previous
+  value to its caller. Invalidation prevents that reply from repopulating the
+  cache. Silent event loss can leave a stale entry until local expiration.
+  Use `scores.get(key)` for an authoritative read.
+- `close()` is idempotent. It releases this handle's listener and local data
+  while leaving the backing cache and other listeners available.
 
 #### Querying the Map
 

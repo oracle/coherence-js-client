@@ -6,7 +6,7 @@ Each script creates a unique cache, closes its view and cleans up.
 
 ```sh
 npm run compile
-node_modules/.bin/tsc -p test/view
+node_modules/.bin/tsc -p test
 node test/view/example.js
 node --experimental-strip-types test/view/example.mts
 node test/view/churn.js

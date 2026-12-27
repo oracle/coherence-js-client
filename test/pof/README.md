@@ -75,7 +75,7 @@ The [JS binding](account.js) uses String, Long and String at indexes 0, 1 and 2.
 ```sh
 export COHERENCE_SERVER_ADDRESS="$HOST:$PORT"
 export S1_MANIFEST
-node_modules/.bin/mocha test/pof/live-tests.js test/pof/control-live-tests.js test/pof/event-control-live-tests.js test/map-listener-pof-tests.js test/pof/view-live-tests.js --exit
+node_modules/.bin/mocha test/pof/live-tests.js test/pof/control-live-tests.js test/pof/event-control-live-tests.js test/map-listener-pof-tests.js test/pof/view-live-tests.js test/pof/near-live-tests.js --exit
 ```
 
 The live suite allocates random cache names. It exercises both storage services, including
@@ -86,6 +86,12 @@ to each public listener, keys, full old/new values and a standalone lite-only
 subscription. They also interrupt the stream, deliberately miss writes, refresh
 from a filtered snapshot after each of three reconnects, then recreate the cache.
 The [listener lifecycle tests](../listener-lifecycle-tests.js) check exact UID and filter ID handling.
+
+The [near cache scenarios](../near/live.js) hold actual unary responses and
+bulk completion while a second session changes the data. They check remote
+request counts, server expiry and independent listener cleanup. A second
+scenario interrupts the v0 stream and holds the replacement subscription
+acknowledgement to verify that reads bypass the front until recovery.
 
 The [view checks](view-live-tests.js) run with JSON and POF sessions on both services.
 They hold each subscription acknowledgement until a second writer delivers an event, then
