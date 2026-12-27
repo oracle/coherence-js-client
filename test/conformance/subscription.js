@@ -8,6 +8,7 @@
 const { event, Filters } = require('../../lib')
 const { isDeepStrictEqual } = require('node:util')
 const { once, EventEmitter } = require('node:events')
+const { ViewInvalidation } = require('../../lib/view-generation')
 const { interrupt } = require('./gap')
 const { entries, fault, predicate, presence, requireArg, text } = require('./values')
 
@@ -123,8 +124,13 @@ class Subscription {
       throw fault('UNSUPPORTED', 'Snapshot predicate differs from subscription')
     }
     if (!this.view.ready) throw fault('INTERRUPTED', 'View is unavailable')
-    const rows = new Map(await Array.fromAsync(this.view))
-    return { generation: this.current.generation, state: 'ready', entries: entries(this.format, rows) }
+    try {
+      const rows = new Map(await Array.fromAsync(this.view))
+      return { generation: this.current.generation, state: 'ready', entries: entries(this.format, rows) }
+    } catch (error) {
+      if (error instanceof ViewInvalidation) throw fault('INTERRUPTED', error.message)
+      throw error
+    }
   }
 
   async pause () {

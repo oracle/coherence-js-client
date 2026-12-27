@@ -9,6 +9,7 @@ const assert = require('node:assert/strict')
 const { spawnSync } = require('node:child_process')
 const { describe, it } = require('mocha')
 
+const { ViewInvalidation } = require('../lib/view-generation')
 const { Evidence, Subscription } = require('./conformance/subscription')
 const { balance, decode, encode, entries } = require('./conformance/values')
 
@@ -99,6 +100,19 @@ describe('Standalone JS conformance peer', function () {
       filterId: 20, mask: 20, lite: true, type: 'delete', key: 'k' }])
     for (let i = 0; i < 7; i++) sub.nextGeneration()
     assert.throws(() => sub.events({ generation: 1, afterSequence: 1024 }), { code: 'CURSOR_EXPIRED' })
+  })
+
+  it('reports an interrupted snapshot if recovery retires the iterator after its first row', async () => {
+    const filters = [{ id: 41, mask: 41, lite: false, predicate: { kind: 'always' } }]
+    const sub = new Subscription({}, 'json', { subscriptionId: 's', filters })
+    sub.view = {
+      ready: true,
+      * [Symbol.iterator] () {
+        yield ['k', 12]
+        throw new ViewInvalidation('listener-reset')
+      }
+    }
+    await assert.rejects(sub.snapshot(), { code: 'INTERRUPTED' })
   })
 
   it('captures pre-ACK events including present nulls and absence', async () => {

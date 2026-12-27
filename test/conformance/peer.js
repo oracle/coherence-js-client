@@ -26,7 +26,7 @@ function options ([host, port, cache, format, role, ...extra]) {
 
 function hello ({ format, role }, { contractVersion, protocol }) {
   if (contractVersion !== 1 || protocol !== 'v0') throw fault('UNSUPPORTED', 'Expected contract 1 and protocol v0')
-  const git = process.platform === 'win32' ? 'C:\\Program Files\\Git\\cmd\\git.exe' : '/usr/bin/git'
+  const git = process.platform === 'win32' ? String.raw`C:\Program Files\Git\cmd\git.exe` : '/usr/bin/git'
   const revision = execFileSync(git, ['rev-parse', 'HEAD'], { cwd: __dirname, encoding: 'utf8', timeout: 3000 }).trim()
   const accountV1Edit = format === 'pof'
   return { contractVersion, protocol, format, role, client: { name: 'js', version, revision }, fixture,
