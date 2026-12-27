@@ -11,6 +11,7 @@ import { aggregator } from './aggregators'
 import { event } from './events'
 import { extractor } from './extractors'
 import { filter } from './filters'
+import { validatePofKey } from './key-identity'
 import {
   AddIndexRequest,
   AggregateRequest,
@@ -1210,9 +1211,14 @@ export namespace util {
      * Create a new `GetRequest`.
      */
     get (key: K): GetRequest {
+      return this.getEncoded(this.encodeKey(key))
+    }
+
+    /** @internal Build a read from a validated, captured key. */
+    getEncoded (bytes: Buffer): GetRequest {
       const request = new GetRequest()
       this.initRequest(request)
-      request.setKey(this.encodeKey(key))
+      request.setKey(bytes)
 
       return request
     }
@@ -1340,12 +1346,7 @@ export namespace util {
     }
 
     private encodeKey (key: K): Buffer {
-      if (this._serializer.format === 'pof') {
-        if (key == null) throw new TypeError('Missing POF key')
-        if (typeof key === 'object' && ('getAssociatedKey' in key || 'getPartitionId' in key)) {
-          throw new TypeError('Unsupported POF key routing')
-        }
-      }
+      if (this._serializer.format === 'pof') validatePofKey(key)
       return this._serializer.serialize(key)
     }
 

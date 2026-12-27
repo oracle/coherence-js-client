@@ -38,8 +38,12 @@ export class KeySpace {
   }
 
   decode<K> (identity: KeyIdentity): K {
+    return this.serializer.deserialize(this.bytes(identity))
+  }
+
+  bytes (identity: KeyIdentity): Buffer {
     if (!identity.startsWith(this.prefix)) throw new TypeError('Key belongs to another cache')
-    return this.serializer.deserialize(Buffer.from(identity.slice(this.prefix.length), 'base64'))
+    return Buffer.from(identity.slice(this.prefix.length), 'base64')
   }
 
   /** Lookup only. Populate the index with validated fromKey/fromBytes identities. */
@@ -52,11 +56,21 @@ export class KeySpace {
     if (key == null) throw new TypeError('Missing key')
     if (this.serializer.format === 'json') {
       validateJsonKey(key, new Set())
-    } else if (this.serializer.format !== 'pof') {
+    } else if (this.serializer.format === 'pof') {
+      validatePofKey(key)
+    } else {
       throw new TypeError('Unsupported key format ' + this.serializer.format)
     }
     // PofContext enforces registered types, field order and numeric widths.
     return this.serializer.serialize(key)
+  }
+}
+
+/** @internal The v0 client delegates key decoration to the proxy. */
+export function validatePofKey (key: unknown): void {
+  if (key == null) throw new TypeError('Missing POF key')
+  if (typeof key === 'object' && ('getAssociatedKey' in key || 'getPartitionId' in key)) {
+    throw new TypeError('Unsupported POF key routing')
   }
 }
 

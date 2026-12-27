@@ -17,10 +17,12 @@ import { filter, Filters } from './filters'
 import {
   Entry,
   EntryResult,
+  GetRequest,
   OptionalValue,
 } from './grpc/messages_pb'
 import { NamedCacheServiceClient } from './grpc/services_grpc_pb'
 import { KeyIdentity, KeySpace } from './key-identity'
+import { NearCache, NearCacheOptions, openNear } from './near-cache'
 import { EncodedPofMap, PofFrame } from './pof-frame'
 import { PofKeyMap } from './pof-key-map'
 import { processor } from './processors'
@@ -69,6 +71,9 @@ type ListenerSelector<K> = K | Filter | null
  *
  */
 export interface NamedMap<K, V> {
+
+  /** Open an independent near cache after the server acknowledges its invalidation listener. */
+  near (options?: NearCacheOptions): Promise<NearCache<K, V>>
 
   /**
    * Create a read-only local view of entries matching a stateless predicate.
@@ -1285,9 +1290,43 @@ export class NamedCacheClient<K = any, V = any>
     return this.read(key).then(resp => resp.getPresent() ? this.toValue<V>(resp.getValue_asU8()) : defaultValue)
   }
 
+  near (options?: NearCacheOptions): Promise<NearCache<K, V>> {
+    return openNear(this, this.internalEmitter, (ids, bulk) => this.loadNear(ids, bulk), options)
+  }
+
+  private async loadNear (ids: Set<KeyIdentity>, bulk: boolean): Promise<Map<KeyIdentity, Buffer>> {
+    const rows = new Map<KeyIdentity, Buffer>()
+    const add = (id: KeyIdentity, value: Uint8Array) => {
+      if (!ids.has(id)) throw new Error('Unexpected key in near cache response')
+      if (rows.has(id)) throw new Error('Duplicate key in near cache response')
+      // Validate before publishing any part of this RPC. Keep the original
+      // frame, including POF widths and the distinction between miss and null.
+      this.toValue(value)
+      rows.set(id, Buffer.from(value))
+    }
+    if (!bulk) {
+      const id = ids.values().next().value!
+      const response = await this.readRequest(() => this.requestFactory.getEncoded(this.keySpace.bytes(id)))
+      if (response.getPresent()) add(id, response.getValue_asU8())
+      return rows
+    }
+    return this.promisify((resolve, reject) => {
+      const request = this.requestFactory.getAll([])
+      for (const id of ids) request.addKey(this.keySpace.bytes(id))
+      const call = this.client.getAll(request, this.session.callOptions())
+      this.collectStream(call, rows, (row: Entry) => {
+        add(this.keySpace.fromBytes(row.getKey_asU8()), row.getValue_asU8())
+      }).then(resolve, reject)
+    })
+  }
+
   private read (key: K): Promise<OptionalValue> {
+    return this.readRequest(() => this.requestFactory.get(key))
+  }
+
+  private readRequest (request: () => GetRequest): Promise<OptionalValue> {
     return this.promisify<OptionalValue>((resolve, reject) => {
-      this.client.get(this.requestFactory.get(key), new Metadata(), this.session.callOptions(), (err, resp) => {
+      this.client.get(request(), new Metadata(), this.session.callOptions(), (err, resp) => {
         if (err || !resp) {
           reject(err ?? new Error('Missing gRPC get response'))
         } else {
