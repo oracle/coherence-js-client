@@ -37,6 +37,8 @@ export interface PofType {
   readonly create?: (fields: Readonly<Record<string, unknown>>) => object
   /** Accept append-only schema changes and preserve newer fields on the returned instance. */
   readonly evolvable?: boolean
+  /** The Java class implements com.tangosol.util.Versionable for versioned processors. */
+  readonly versionable?: boolean
   readonly properties: readonly PofProperty[]
 }
 
@@ -137,10 +139,10 @@ export class PofContext implements util.Serializer {
     }
   }
 
-  private register ({ typeId, version, ctor, properties, create, evolvable }: PofType): void {
+  private register ({ typeId, version, ctor, properties, create, evolvable, versionable }: PofType): void {
     if (!validIndex(typeId) || typeId < 1000 || !validIndex(version) || typeof ctor !== 'function' || !ctor.prototype ||
         ctor === Object || !Array.isArray(properties) || (create !== undefined && typeof create !== 'function') ||
-        (evolvable !== undefined && typeof evolvable !== 'boolean')) {
+        [evolvable, versionable].some(option => option !== undefined && typeof option !== 'boolean')) {
       throw new TypeError('Invalid POF registration')
     }
     if (this.byId.has(typeId) || this.byPrototype.has(ctor.prototype)) {
@@ -161,7 +163,8 @@ export class PofContext implements util.Serializer {
       return Object.freeze({ index: id, name, type })
     }).sort((a, b) => a.index - b.index)
     const binding = Object.freeze({ typeId, version, ctor, properties: Object.freeze(fields),
-      ...(create && { create }), ...(evolvable !== undefined && { evolvable }) })
+      ...(create && { create }), ...(evolvable !== undefined && { evolvable }),
+      ...(versionable !== undefined && { versionable }) })
     this.byId.set(typeId, binding)
     this.byPrototype.set(ctor.prototype, binding)
   }
@@ -172,7 +175,13 @@ export class PofContext implements util.Serializer {
 
   serializeControl (kind: ControlKind, value: unknown): Buffer {
     const budget: GraphBudget = { ancestors: new Set(), remaining: defaultPofLimits.maxElements }
-    const controls = new PofControls(item => this.data(item, budget))
+    const controls = new PofControls(item => this.data(item, budget), item => {
+      const node = this.data(item, budget)
+      if (node.type !== 'UserType' || !this.byId.get(node.typeId)?.versionable) {
+        throw new TypeError('Expected a registered POF Versionable value')
+      }
+      return node
+    })
     return this.codec.serialize(controls.encode(kind, value))
   }
 

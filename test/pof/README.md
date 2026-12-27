@@ -48,6 +48,21 @@ boundary. The five-line aggregation runs use build 68 for the snapshot.
 | Composite 26, Group 34 | Object array of aggregators, or group extractor, aggregator and optional having predicate. |
 | Priority 39 | Schedule at 0, nonzero execution and request timeouts at 1 and 2, nested aggregator at 10. |
 
+The 21 cases in `ProcessorFixtures.hex` use the same Python pin. Run the shared
+`grpc.client.interop.ProcessorFixtures` generator from the Python project root so
+it can load `tests/fixtures/pof/processor-pof-config.xml`. The JS fixture keeps
+only the [Item class](ProcessorFixtures.java) for live version checks on POF
+storage. The other processor scenarios run on both POF and Java storage.
+
+| Processor | Java wire layout |
+| --- | --- |
+| Null 16, Preload 98, Touch 105 | Empty body. |
+| Composite 90, Conditional 91 | Processor array at 0, or filter at 0 and nested processor at 1. |
+| ConditionalPut 92, ConditionalPutAll 93, ConditionalRemove 94 | Filter at 0. Put writes value at 1 and true return flag at 2. PutAll writes a map at 1. Remove writes a boxed Boolean at 1 even when false. |
+| Increment 96, Multiply 97 | Manipulator or null at 0, typed operand at 1, optional post flag at 2. |
+| Updater 100 | UniversalUpdater 193 or CompositeUpdater 51 at 0, operand at 1. Numeric processors also accept PropertyManipulator 99. |
+| VersionedPut 101, VersionedPutAll 102 | Registered Versionable or map at 0, optional insert and return flags at 1 and 2. |
+
 ## Supported controls
 
 The gRPC v0 checks below exercise each listed control on CE 14.1.2-0-10,
@@ -166,7 +181,8 @@ Use `--live` to run the interoperability suite on the same split members after a
 counter checks. Test output goes to stderr. Omit it for the standalone measurements.
 For a different release change `ce.version` and use a new classpath file.
 
-The [runner](interop.py) adds only the S1 CompositeKey to a temporary S2 mapping. It runs one
+The [runner](interop.py) adds the S1 CompositeKey to a temporary S2 mapping. With
+`--live` it also registers the Versionable Item (10005) for the processor tests. It runs one
 storage member and one storage-disabled proxy on loopback, using the default scope.
 The [Java peer](KeyPeer.java) compares the natural partition and undecorated key for
 Integer 1, Long 1, Boolean true and CompositeKey. Java seeds all four keys, JS reads and

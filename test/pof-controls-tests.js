@@ -144,7 +144,7 @@ describe('Native POF request controls', () => {
     await assert.rejects(cache.entries(bad), /Unsupported POF/)
     await assert.rejects(cache.values(gt, {}), /Unsupported POF comparator/)
     await assert.rejects(cache.aggregate(Aggregators.record()), /Unsupported POF aggregator/)
-    await assert.rejects(cache.invoke('a', Processors.nop()), /Unsupported POF processor/)
+    await assert.rejects(cache.invoke('a', Processors.invokeMutator('setBalance', 7n)), /Unsupported POF processor/)
     await assert.rejects(cache.invokeAll(bad, Processors.extract()), /Unsupported POF/)
     await assert.rejects(cache.addIndex(multi), /Unsupported POF extractor/)
     await assert.rejects(cache.removeIndex(multi), /Unsupported POF extractor/)
