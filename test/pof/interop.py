@@ -69,7 +69,7 @@ def measure(s2, members, core, *, include_json_java=False):
 
 
 def conformance_tests(core, env):
-    files = ["test/pof/encoded-live-tests.js"]
+    files = ["test/pof/encoded-live-tests.js", "test/pof/width-live-tests.js"]
     # The 14.1.2 line has no CE vector classes or registrations.
     if core.startswith("coherence-14.1.2-"):
         print("Skipping POF vector search on CE 14.1.2", file=sys.stderr)

@@ -80,8 +80,10 @@ conversion for some operations. Serialization errors fail the operation without 
 
 POF supports single and bulk reads and writes, previous values, key listeners and selected query controls.
 Use JavaScript `number` for signed 32-bit integers, `bigint` for signed 64-bit integers,
-and fractional numbers for doubles. Strings, booleans, `Buffer` (Binary) and `Uint8Array`
-(byte array) are also supported. The POF bindings reject dates and decimals to avoid losing precision.
+and fractional numbers for doubles. Use `new pof.Float64(1)` when a whole number must be a
+Double. The [POF value guide](POF.md#values-and-keys) covers explicit widths, lists, maps,
+`Buffer` (Binary), typed arrays and indexed records. Dates and decimals remain unsupported
+as typed application inputs.
 
 Use `cache.encoded()` to exchange framed POF values. Keys still use the session's typed
 bindings. A `PofFrame` owns its bytes and checks a complete POF root without constructing

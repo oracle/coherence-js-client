@@ -1,0 +1,23 @@
+/*
+ * Copyright (c) 2026, Oracle and/or its affiliates.
+ *
+ * Licensed under the Universal Permissive License v 1.0 as shown at
+ * https://oss.oracle.com/licenses/upl.
+ */
+
+import { pof, PofFrame, type NamedCache } from '../../lib'
+
+// Compile the documented public paths against the package declarations.
+export async function check (cache: NamedCache<pof.Int16, pof.Float32>): Promise<void> {
+  const id = new pof.Int16(1)
+  await cache.set(id, new pof.Float32(0.1))
+  const score: pof.Float32 | null = await cache.get(id)
+  const data = new pof.UserType(10002, 2, [[0, 'Ada'], [1, 42n], [2, 'EUR']])
+  const frame: PofFrame = pof.encode(data)
+  const result = pof.decode(frame)
+  console.log(result instanceof pof.UserType && result.fields, score?.value)
+  // @ts-expect-error Different POF widths are distinct even for identical numeric values.
+  await cache.set(id, new pof.Float64(1))
+  // @ts-expect-error A single byte cannot replace a Short key.
+  await cache.get(new pof.Octet(1))
+}

@@ -17,7 +17,7 @@ import type { util } from './util'
 export type PofValue =
   | { type: 'null' }
   | { type: 'Boolean', value: boolean }
-  | { type: 'Short' | 'Integer' | 'Float' | 'Double', value: number }
+  | { type: 'Short' | 'Integer' | 'Float' | 'Double' | 'Octet', value: number }
   | { type: 'Decimal32' | 'Decimal64' | 'Decimal128', unscaled: bigint, scale: number }
   | { type: 'Long', value: bigint }
   | { type: 'String', value: string }
@@ -76,8 +76,12 @@ class Budget {
   }
 }
 
-function checkIndex (n: number, previous = -1): void {
-  if (!Number.isInteger(n) || n <= previous || n > 0x7fffffff) {
+// PofBufferReader reserves Integer.MAX_VALUE as the end-of-properties marker.
+export const maxPropertyIndex = 0x7ffffffe
+
+function checkIndex (n: number, previous?: number): void {
+  const max = previous === undefined ? 0x7fffffff : maxPropertyIndex
+  if (!Number.isInteger(n) || n <= (previous ?? -1) || n > max) {
     throw new RangeError('Invalid POF type ID, version or property index')
   }
 }
@@ -237,6 +241,10 @@ class Writer extends Budget {
         if (typeof v.value !== 'boolean') throw new TypeError('Expected POF Boolean')
         this.packed(Tag.Boolean)
         return this.byte(v.value ? 1 : 0)
+      case 'Octet':
+        if (!Number.isInteger(v.value) || v.value < 0 || v.value > 255) throw new RangeError('Invalid POF octet')
+        this.packed(Tag.Octet)
+        return this.byte(v.value)
       case 'Short': return this.integer(Tag.Short, v.value)
       case 'Integer': return this.integer(Tag.Integer, v.value)
       case 'Long': return this.integer(Tag.Long, v.value)
@@ -418,6 +426,7 @@ class Reader extends Budget {
         if (b > 1) throw new RangeError('Invalid POF Boolean')
         return { type: 'Boolean', value: b === 1 }
       }
+      case Tag.Octet: return { type: 'Octet', value: this.byte() }
       case Tag.Short: return { type: 'Short', value: Number(this.packed(16)) }
       case Tag.Integer: return { type: 'Integer', value: this.int() }
       case Tag.Long: return { type: 'Long', value: this.packed(64) }

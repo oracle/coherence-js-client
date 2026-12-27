@@ -6,10 +6,11 @@
  */
 
 import Decimal from 'decimal.js'
-import { defaultPofLimits, PofSerializer, PofValue } from './pof'
+import { defaultPofLimits, maxPropertyIndex, PofSerializer, PofValue } from './pof'
 import { ControlKind, PofControls } from './pof-controls'
 import type { util } from './util'
 import { prepareQueryResult, prepareVector, vectorRecord } from './pof-vectors'
+import { Compact, ExplicitValue, Float32, Float64, Int16, Octet, UserType as RecordValue } from './pof-values'
 import { VectorValue } from './vectors'
 
 /** Exact server decimal, including the original Java BigDecimal scale and unscaled integer. */
@@ -60,6 +61,8 @@ function compatible (a: PofType, b: PofType): boolean {
       return field.index === other.index && field.name === other.name && field.type === other.type
     })
 }
+
+const reservedTypes = new Set<PofType['ctor']>([Object, Array, Map, Int32Array, Uint8Array, Buffer])
 
 function validIndex (n: number): boolean {
   return Number.isInteger(n) && n >= 0 && n <= 0x7fffffff
@@ -126,7 +129,7 @@ export class PofContext implements util.Serializer {
   private readonly byId = new Map<number, PofType>()
   private readonly byPrototype = new Map<object, PofType>()
 
-  constructor (types: readonly PofType[] = []) {
+  constructor (types: readonly PofType[] = [], private readonly unbound = false) {
     if (!Array.isArray(types)) throw new TypeError('Expected an array of POF types')
     for (const binding of types) {
       this.register(binding)
@@ -143,7 +146,8 @@ export class PofContext implements util.Serializer {
 
   private register ({ typeId, version, ctor, properties, create, evolvable, versionable }: PofType): void {
     if (!validIndex(typeId) || typeId < 1000 || !validIndex(version) || typeof ctor !== 'function' || !ctor.prototype ||
-        ctor === Object || ctor.prototype instanceof VectorValue || !Array.isArray(properties) || (create !== undefined && typeof create !== 'function') ||
+        reservedTypes.has(ctor) || ctor.prototype instanceof VectorValue || ctor.prototype instanceof ExplicitValue ||
+        !Array.isArray(properties) || (create !== undefined && typeof create !== 'function') ||
         [evolvable, versionable].some(option => option !== undefined && typeof option !== 'boolean')) {
       throw new TypeError('Invalid POF registration')
     }
@@ -155,7 +159,7 @@ export class PofContext implements util.Serializer {
     const fields = Array.from(properties, field => {
       if (!field) throw new TypeError('Invalid POF property')
       const { index: id, name, type } = field
-      if (!validIndex(id) || indexes.has(id) || typeof name !== 'string' || !name || names.has(name) ||
+      if (!validIndex(id) || id > maxPropertyIndex || indexes.has(id) || typeof name !== 'string' || !name || names.has(name) ||
           ['__proto__', 'prototype', 'constructor'].includes(name) ||
           (typeof type !== 'number' && !['String', 'Integer', 'Long', 'Boolean'].includes(type))) {
         throw new TypeError('Invalid or duplicate POF property')
@@ -190,15 +194,62 @@ export class PofContext implements util.Serializer {
   private data (value: unknown, budget: GraphBudget): PofValue {
     if (value === null || typeof value !== 'object') return scalar(value)
     if (value instanceof Uint8Array) return { type: Buffer.isBuffer(value) ? 'Binary' : 'byte[]', value }
-    if (value instanceof VectorValue) {
-      if (budget.ancestors.has(value)) throw new TypeError('Cyclic POF document')
-      if (budget.ancestors.size > defaultPofLimits.maxDepth) throw new RangeError('POF nesting limit exceeded')
-      budget.ancestors.add(value)
-      const node = vectorRecord(value, item => this.data(item, budget), budget)
-      budget.ancestors.delete(value)
-      return node
+    if (value instanceof Int16 || value instanceof Float32 || value instanceof Float64 ||
+        value instanceof Octet || value instanceof Compact) return value
+    // An explicit application binding takes precedence over a collection superclass.
+    if (this.byPrototype.has(Object.getPrototypeOf(value))) return this.record(value, budget)
+    if (value instanceof VectorValue || value instanceof Int32Array || Array.isArray(value) ||
+        value instanceof Map || (this.unbound && value instanceof RecordValue)) {
+      return this.container(value, budget)
     }
-    return this.record(value, budget)
+    throw new TypeError('Unregistered POF type')
+  }
+
+  private container (value: VectorValue | Int32Array | unknown[] | Map<unknown, unknown> | RecordValue,
+                     budget: GraphBudget): PofValue {
+    if (budget.ancestors.has(value)) throw new TypeError('Cyclic POF object graph')
+    if (budget.ancestors.size > defaultPofLimits.maxDepth) throw new RangeError('POF nesting limit exceeded')
+    budget.ancestors.add(value)
+    const encode = (item: unknown) => this.data(item, budget)
+    const consume = (n: number) => {
+      budget.remaining -= n
+      if (budget.remaining < 0) throw new RangeError('Excessive POF element count')
+    }
+    try {
+      if (value instanceof VectorValue) return vectorRecord(value, encode, budget)
+      if (value instanceof RecordValue) {
+        consume(value.fields.length)
+        return { type: 'UserType', typeId: value.typeId, version: value.version,
+          fields: value.fields.map(([index, field]) => [index, encode(field)]) }
+      }
+      if (value instanceof Map) {
+        consume(value.size * 2)
+        const entries = Array.from(value, ([k, v]): [PofValue, PofValue] => [encode(k), encode(v)])
+        this.checkMapKeys(entries)
+        return { type: 'Map', value: entries }
+      }
+      consume(value.length)
+      if (value instanceof Int32Array) return { type: 'int[]', value: Array.from(value) }
+      return { type: 'List', value: Array.from(value, encode) }
+    } finally {
+      budget.ancestors.delete(value)
+    }
+  }
+
+  private checkMapKeys (entries: [PofValue, PofValue][]): void {
+    const seen = new Set<string>()
+    let remaining = defaultPofLimits.maxBytes
+    for (const [key] of entries) {
+      if (!['null', 'Boolean', 'Short', 'Integer', 'Long', 'Float', 'Double', 'Octet', 'String', 'Binary'].includes(key.type)) {
+        throw new TypeError('Expected scalar POF map key')
+      }
+      const bytes = this.codec.serializeRaw(key)
+      remaining -= bytes.length
+      if (remaining < 0) throw new RangeError('POF byte limit exceeded')
+      const id = bytes.toString('base64')
+      if (seen.has(id)) throw new TypeError('Duplicate POF map key')
+      seen.add(id)
+    }
   }
 
   private record (value: object, budget: GraphBudget, expected?: number): UserType {
@@ -263,15 +314,53 @@ export class PofContext implements util.Serializer {
     }
     switch (node.type) {
       case 'null': return () => null
-      case 'Integer': case 'Double': case 'Long': case 'String': case 'Boolean':
+      case 'Short': return () => new Int16(node.value)
+      case 'Float': return () => new Float32(node.value)
+      case 'Octet': return () => new Octet(node.value)
+      case 'Compact': return () => new Compact(node.value)
+      case 'Double':
+        // A plain integral number would be re-encoded as Integer or rejected.
+        if (Number.isInteger(node.value) && !Object.is(node.value, -0)) return () => new Float64(node.value)
+        return () => node.value
+      case 'int[]': return () => Int32Array.from(node.value)
+      case 'List': case 'Map':
+        return this.prepareCollection(node, item => this.prepareValue(item, plan, false))
+      case 'Integer': case 'Long': case 'String': case 'Boolean':
       case 'Binary': return () => node.value
       case 'byte[]': return () => Uint8Array.from(node.value)
       case 'UserType': {
         const prepare = (item: PofValue) => this.prepareValue(item, plan, false)
+        if (this.unbound && node.typeId >= 1000) {
+          const fields = node.fields.map(([index, item]) => [index, prepare(item)] as const)
+          return () => new RecordValue(node.typeId, node.version, fields.map(([index, create]) => [index, create()]))
+        }
         if (result && node.typeId === 936) return prepareQueryResult(node, prepare)
         return prepareVector(node, prepare) ?? this.prepare(node, plan)
       }
       default: throw new TypeError('Unsupported POF application type ' + node.type)
+    }
+  }
+
+  private prepareCollection (node: Extract<PofValue, { type: 'Map' | 'Object[]' | 'List' }>,
+                             prepare: (item: PofValue) => () => unknown, result = false): () => unknown {
+    if (node.type !== 'Map') {
+      const elements = node.value.map(prepare)
+      return () => elements.map(create => create())
+    }
+    if (!result) this.checkMapKeys(node.value)
+    const entries = node.value.map(([key, value]) => {
+      // Native Map canonicalizes -0 to +0, which would be written back as Integer zero.
+      const createKey = key.type === 'Double' && Object.is(key.value, -0) ? () => new Float64(-0) : prepare(key)
+      return [createKey, prepare(value)] as const
+    })
+    return () => {
+      const map = new Map()
+      for (const [key, value] of entries) {
+        const k = key()
+        if (map.has(k)) throw new Error('Duplicate POF result key')
+        map.set(k, value())
+      }
+      return map
     }
   }
 
@@ -280,22 +369,7 @@ export class PofContext implements util.Serializer {
     switch (node.type) {
       case 'Decimal32': case 'Decimal64': case 'Decimal128':
         return () => decimalResult(node.unscaled, node.scale)
-      case 'Object[]': case 'List': {
-        const elements = node.value.map(prepare)
-        return () => elements.map(create => create())
-      }
-      case 'Map': {
-        const entries = node.value.map(([key, value]) => [prepare(key), prepare(value)] as const)
-        return () => {
-          const map = new Map()
-          for (const [key, value] of entries) {
-            const k = key()
-            if (map.has(k)) throw new Error('Duplicate POF result key')
-            map.set(k, value())
-          }
-          return map
-        }
-      }
+      case 'Object[]': case 'List': case 'Map': return this.prepareCollection(node, prepare, true)
       case 'UserType':
         // NullImplementation.getSet() and getMap() have no indexed properties.
         if (node.typeId === 11 || node.typeId === 17) {
