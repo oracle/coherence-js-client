@@ -9,7 +9,8 @@ import { aggregator } from './aggregators'
 import { SafeComparator } from './comparators'
 import { extractor } from './extractors'
 import { filter } from './filters'
-import { defaultPofLimits, PofValue } from './pof'
+import { validatePofKey } from './key-identity'
+import { defaultPofLimits, PofSerializer, PofValue } from './pof'
 import { processor } from './processors'
 import { ViewPredicate } from './view-predicate'
 
@@ -58,21 +59,39 @@ function control (typeId: number, ...values: PofValue[]): Extract<PofValue, { ty
   return { type: 'UserType', typeId, version: 0, fields: values.map((value, i) => [i, value]) }
 }
 
+function flag (value: unknown): boolean {
+  if (typeof value !== 'boolean') throw new TypeError('Expected boolean POF processor option')
+  return value
+}
+
+// Primitive flags omit false. ConditionalRemove instead uses a boxed Boolean.
+function withFlags (id: number, values: PofValue[], ...flags: unknown[]): PofValue {
+  const result = control(id, ...values)
+  flags.forEach((enabled, i) => {
+    if (flag(enabled)) result.fields.push([values.length + i, { type: 'Compact', value: true }])
+  })
+  return result
+}
+
+function propertyName (name: unknown): PofValue {
+  if (typeof name !== 'string' || !name || /[()]/.test(name)) throw new TypeError('Invalid POF property name')
+  return { type: 'String', value: name }
+}
+
 /** One traversal per request field. Data operands use the session's own bindings. */
 export class PofControls {
   private readonly path = new Set<object>()
   private remaining = defaultPofLimits.maxElements
 
-  constructor (private readonly data: (value: unknown) => PofValue) {}
+  constructor (private readonly data: (value: unknown) => PofValue,
+               private readonly versioned: (value: unknown) => PofValue) {}
 
   encode (kind: ControlKind, value: unknown): PofValue {
     switch (kind) {
       case 'filter': return this.predicate(value)
       case 'event': return this.eventFilter(value)
       case 'extractor': return this.extract(value)
-      case 'processor':
-        if (exact(value, processor.ExtractorProcessor)) return control(95, this.extract(value.extractor))
-        break
+      case 'processor': return this.process(value)
       case 'aggregator': return this.aggregate(value)
       case 'comparator':
         if (exact(value, SafeComparator) && typeof value.nullFirst === 'boolean') {
@@ -81,6 +100,80 @@ export class PofControls {
         }
     }
     throw new TypeError('Unsupported POF ' + kind)
+  }
+
+  private process (value: unknown): PofValue {
+    if (exact(value, processor.NullProcessor)) return control(16)
+    if (exact(value, processor.PreloadRequest)) return control(98)
+    if (exact(value, processor.TouchProcessor)) return control(105)
+    if (exact(value, processor.ExtractorProcessor)) return control(95, this.extract(value.extractor))
+    if (!(value instanceof processor.EntryProcessor)) throw new TypeError('Unsupported POF processor')
+    return this.visit(value, () => this.processorFields(value))
+  }
+
+  private processorFields (p: processor.EntryProcessor): PofValue {
+    if (exact(p, processor.CompositeProcessor)) {
+      if (!p['processors']?.length) throw new TypeError('Empty POF processor sequence')
+      return control(90, this.sequence('Object[]', p['processors'], child => this.process(child)))
+    }
+    if (exact(p, processor.ConditionalProcessor)) return control(91, this.predicate(p['filter']), this.process(p.processor))
+    if (exact(p, processor.ConditionalPut)) {
+      return withFlags(92, [this.predicate(p['filter']), this.data(p['value'])], p['return'])
+    }
+    if (exact(p, processor.ConditionalPutAll)) return control(93, this.predicate(p.filter), this.entries(p.entries.entries, this.data))
+    if (exact(p, processor.ConditionalRemove)) {
+      return control(94, this.predicate(p['filter']), { type: 'Boolean', value: flag(p['return']) })
+    }
+    if (exact(p, processor.VersionedPut)) return withFlags(101, [this.versioned(p['value'])], p['insert'], p['return'])
+    if (exact(p, processor.VersionedPutAll)) {
+      return withFlags(102, [this.entries(p['entries'].entries, this.versioned)], p['insert'], p['return'])
+    }
+    if (exact(p, processor.UpdaterProcessor)) return control(100, this.updater(p['updater']), this.data(p['value']))
+    if (exact(p, processor.NumberIncrementor)) return this.numeric(96, p['manipulator'], p['increment'], p['postIncrement'])
+    if (exact(p, processor.NumberMultiplier)) return this.numeric(97, p['manipulator'], p['multiplier'], p['postMultiplication'])
+    throw new TypeError('Unsupported POF processor')
+  }
+
+  private entries (rows: { key: unknown, value: unknown }[], encode: (item: unknown) => PofValue): PofValue {
+    if (!Array.isArray(rows)) throw new TypeError('Invalid POF processor map')
+    this.remaining -= rows.length * 2
+    if (this.remaining < 0) throw new RangeError('Excessive POF element count')
+    const seen = new Set<string>()
+    const codec = new PofSerializer()
+    let remaining = defaultPofLimits.maxBytes
+    const entries = rows.map(({ key, value }): [PofValue, PofValue] => {
+      validatePofKey(key)
+      const node = this.data(key)
+      const bytes = codec.serializeRaw(node)
+      remaining -= bytes.length
+      if (remaining < 0) throw new RangeError('POF byte limit exceeded')
+      const id = bytes.toString('base64')
+      if (seen.has(id)) throw new TypeError('Duplicate POF processor key')
+      seen.add(id)
+      return [node, encode(value)]
+    })
+    return { type: 'Map', value: entries }
+  }
+
+  private updater (value: unknown): PofValue {
+    if (exact(value, extractor.CompositeUpdater)) {
+      const child = value.getUpdater()
+      if (exact(child, extractor.UniversalUpdater)) return control(51, this.extract(value.getExtractor()), this.updater(child))
+    }
+    if (exact(value, extractor.UniversalUpdater)) return control(193, propertyName(value['name']))
+    throw new TypeError('Unsupported POF updater')
+  }
+
+  private manipulator (value: unknown): PofValue {
+    if (value === null) return { type: 'null' }
+    if (exact(value, extractor.CompositeUpdater)) return this.updater(value)
+    if (exact(value, processor.PropertyManipulator)) return withFlags(99, [propertyName(value['name'])], value.useIsPrefix)
+    throw new TypeError('Unsupported POF manipulator')
+  }
+
+  private numeric (id: number, target: unknown, operand: unknown, post: boolean): PofValue {
+    if (typeof operand !== 'number' && typeof operand !== 'bigint') throw new TypeError('Expected numeric POF operand')
+    return withFlags(id, [this.manipulator(target), this.data(operand)], post)
   }
 
   private aggregate (value: unknown): PofValue {

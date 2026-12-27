@@ -143,7 +143,7 @@ export namespace processor {
     /**
      * The property value manipulator.
      */
-    protected readonly manipulator: extractor.ValueManipulator
+    protected readonly manipulator: extractor.ValueManipulator | null
 
     /**
      * Construct a PropertyProcessor for the specified property name.
@@ -156,7 +156,7 @@ export namespace processor {
      * @param manipulatorOrPropertyName  the manipulator or property name
      * @param useIs                      prefix with `is`
      */
-    protected constructor (typeName: string, manipulatorOrPropertyName: extractor.ValueManipulator | string, useIs: boolean = false) {
+    protected constructor (typeName: string, manipulatorOrPropertyName: extractor.ValueManipulator | string | null, useIs: boolean = false) {
       super(typeName)
       this.manipulator = typeof manipulatorOrPropertyName === 'string'
         ? new PropertyManipulator(manipulatorOrPropertyName, useIs)
@@ -260,7 +260,7 @@ export namespace processor {
 
       this.filter = filter
       this.value = value
-      this.return = returnValue || true
+      this.return = returnValue ?? true
     }
 
     /**
@@ -360,7 +360,7 @@ export namespace processor {
       super(processorName('ConditionalRemove'))
 
       this.filter = filter
-      this.return = this.return = returnValue || true
+      this.return = returnValue ?? true
     }
 
     /**
@@ -483,11 +483,11 @@ export namespace processor {
    * @typeParam V  the type of the Map entry value
    */
   export class NumberIncrementor<K = any, V = any>
-    extends PropertyProcessor<K, V, number> {
+    extends PropertyProcessor<K, V, number | bigint> {
     /**
      * The number to increment by.
      */
-    protected increment: number
+    protected increment: number | bigint
 
     /**
      * Whether to return the value before it was multiplied ("post-factor") or
@@ -507,7 +507,7 @@ export namespace processor {
      *                           it was incremented, or `pass` false to return the
      *                           value as it is after it is incremented
      */
-    constructor (nameOrManipulator: extractor.ValueManipulator | string, increment: number, postIncrement: boolean = false) {
+    constructor (nameOrManipulator: extractor.ValueManipulator | string | null, increment: number | bigint, postIncrement: boolean = false) {
       super(processorName('NumberIncrementor'),
         typeof nameOrManipulator === 'string'
           ? NumberIncrementor.createCustomManipulator<V>(nameOrManipulator)
@@ -551,11 +551,11 @@ export namespace processor {
    * @param <V> the type of the Map entry value
    */
   export class NumberMultiplier<K = any, V = any>
-    extends PropertyProcessor<K, V, number> {
+    extends PropertyProcessor<K, V, number | bigint> {
     /**
      The number to multiply by.
      */
-    protected multiplier: number
+    protected multiplier: number | bigint
 
     /**
      * Whether to return the value before it was multiplied (`post-factor`) or
@@ -575,7 +575,7 @@ export namespace processor {
      *                            it was multiplied, or pass false to return the
      *                            value as it is after it is multiplied
      */
-    constructor (nameOrManipulator: extractor.ValueManipulator | string, multiplier: number, postMultiplication: boolean = false) {
+    constructor (nameOrManipulator: extractor.ValueManipulator | string | null, multiplier: number | bigint, postMultiplication: boolean = false) {
       super(processorName('NumberMultiplier'),
         typeof nameOrManipulator === 'string'
           ? NumberMultiplier.createCustomManipulator<V>(nameOrManipulator)
@@ -947,7 +947,7 @@ export class Processors {
    *
    * @return an increment processor
    */
-  static increment<K = any, V = any> (propertyOrManipulator: extractor.ValueManipulator | string, value: number, returnOldValue: boolean = false): processor.NumberIncrementor<K, V> {
+  static increment<K = any, V = any> (propertyOrManipulator: extractor.ValueManipulator | string | null, value: number | bigint, returnOldValue: boolean = false): processor.NumberIncrementor<K, V> {
     return new processor.NumberIncrementor(propertyOrManipulator, value, returnOldValue)
   }
 
@@ -998,7 +998,7 @@ export class Processors {
    *         by a specified factor, returning either the old or the
    *         new value as specified
    */
-  static multiply<K = any, V = any> (propertyOrManipulator: string, numFactor: number, returnOldValue: boolean = false): processor.NumberMultiplier<K, V> {
+  static multiply<K = any, V = any> (propertyOrManipulator: extractor.ValueManipulator | string | null, numFactor: number | bigint, returnOldValue: boolean = false): processor.NumberMultiplier<K, V> {
     return new processor.NumberMultiplier(propertyOrManipulator, numFactor, returnOldValue)
   }
 

@@ -18,15 +18,22 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 
 
-def add_key(s2, temp):
-    # Extend only the temporary S2 registry with S1's key. Keep S2's instrumented Account.
+def add_key(s2, temp, *, versionable=False):
+    # Extend the temporary registry and keep S2's instrumented Account.
     config = Path(temp) / "grpc/client/interop/conversion/pof-config.xml"
     mapping = ET.parse(config)
     registry = ET.parse(s2.MAIN / "resources/grpc/client/interop/pof-config-v2.xml")
     key = registry.find(".//{*}user-type[{*}type-id='10001']")
     if key is None:
         raise ValueError("Missing S1 CompositeKey")
-    mapping.find("{*}user-type-list").append(key)
+    types = mapping.find("{*}user-type-list")
+    types.append(key)
+    if versionable:
+        # The shared processor fixture is POF-only. Leave Java serialization policy alone.
+        namespace = "{http://xmlns.oracle.com/coherence/coherence-pof-config}"
+        item = ET.SubElement(types, namespace + "user-type")
+        ET.SubElement(item, namespace + "type-id").text = "10005"
+        ET.SubElement(item, namespace + "class-name").text = "grpc.client.interop.ProcessorFixtures$Item"
     ET.register_namespace("", "http://xmlns.oracle.com/coherence/coherence-pof-config")
     ET.register_namespace("xsi", "http://www.w3.org/2001/XMLSchema-instance")
     config.chmod(0o600)
@@ -77,10 +84,13 @@ def main():
     core, = [Path(p).name for p in deps.split(os.pathsep)
              if Path(p).name.startswith("coherence-") and Path(p).name[10:11].isdigit()]
     with tempfile.TemporaryDirectory() as temp:
-        cp = s2.compile_fixture(deps, temp, [
+        extras = [
             s2.MAIN / "java/grpc/client/interop/PortableFixtures.java", HERE / "KeyPeer.java",
-        ])
-        add_key(s2, temp)
+        ]
+        if args.live:
+            extras.append(HERE / "ProcessorFixtures.java")
+        cp = s2.compile_fixture(deps, temp, extras)
+        add_key(s2, temp, versionable=args.live)
         with s2.cluster(cp, "grpc.client.interop.KeyPeer") as members:
             exchange(s2, members, json.loads(raw))
             port = members[2]
@@ -91,7 +101,8 @@ def main():
                 subprocess.run([
                     "node", "node_modules/mocha/bin/mocha.js", "--exit",
                     "test/pof/live-tests.js", "test/pof/control-live-tests.js", "test/pof/query-live-tests.js",
-                    "test/pof/aggregation-live-tests.js", "test/pof/event-control-live-tests.js", "test/map-listener-pof-tests.js",
+                    "test/pof/aggregation-live-tests.js", "test/pof/processor-live-tests.js",
+                    "test/pof/event-control-live-tests.js", "test/map-listener-pof-tests.js",
                     "test/map-encoded-tests.js", "test/pof/view-live-tests.js", "test/pof/near-live-tests.js",
                 ], env=env, cwd=HERE.parents[1], stdout=sys.stderr, check=True, timeout=180)
 

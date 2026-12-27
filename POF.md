@@ -171,8 +171,8 @@ An unsupported nested control also fails the enclosing request.
 | --- | --- | --- |
 | `Filters` | `all`, `always`, `any`, `between`, `equal`, `event`, `greater`, `greaterEqual`, `in`, `isNotNull`, `isNull`, `less`, `lessEqual`, `never`, `not`, `notEqual`, `present`, `arrayContains`, `arrayContainsAll`, `arrayContainsAny`, `contains`, `containsAll`, `containsAny`, `like`, `regex` | — |
 | Filter composition | `and`, `or`, `xor`, `forKeys` | `associatedWith`, `PredicateFilter` |
-| `Extractors` | `identity`, `identityCast`, `extract` for properties or no-argument methods, `chained`, `compose`, `andThen`, `multi` | Parameterized extraction, UniversalUpdater and CompositeUpdater |
-| `Processors` | `extract` | `conditionalPut`, `conditionalPutAll`, `conditionalRemove`, `increment`, `invokeAccessor`, `invokeMutator`, `multiply`, `nop`, `preload`, `script`, `touch`, `update`, `versionedPut`, `versionedPutAll`, `when`, `andThen` |
+| `Extractors` | `identity`, `identityCast`, `extract` for properties or no-argument methods, `chained`, `compose`, `andThen`, `multi` | Parameterized extraction |
+| `Processors` | `extract`, `conditionalPut`, `conditionalPutAll`, `conditionalRemove`, `increment`, `multiply`, `nop`, `preload`, `touch`, `update`, `versionedPut`, `versionedPutAll`, `when`, `andThen` | `invokeAccessor`, `invokeMutator`, `script` |
 | `Aggregators` | `average`, `count`, `distinct`, `groupBy`, `max`, `min`, `priority`, `reduce`, `sum`, `top`, `andThen` | `record`, `script` |
 | Comparators | `SafeComparator` for natural order | Custom delegates, extractor and inverse comparators |
 
@@ -204,6 +204,27 @@ JS object identity applies to object keys. Use a single grouping extractor.
 `Aggregators.top(2).extract('balance')` returns the two largest balances.
 Priority timeouts must be safe integer milliseconds, with -1 for no timeout
 and 0 for the default. QueryRecorder needs an additional Java result binding.
+
+### Entry processors
+
+Use `Processors.increment(null, 1n)` for a whole Long value and
+`Processors.increment('score', 1)` for an Integer property. A final `true`
+requests the old value. `Processors.update('nested.score', 0)` uses property
+updaters. Method calls in updater names are unsupported. Composite processors
+return results in order, including nulls. Conditional put and remove default to
+returning the current value when the predicate fails. Both POF and JSON now
+honor an explicit `false`.
+
+Register `versionable: true` only for a class whose Java peer implements
+`com.tangosol.util.Versionable`. The peer checks and increments the application
+version. The POF schema version and `evolvable` setting are independent of it.
+See the [Item binding](test/pof/item.js) and [conflict test](test/pof/processor-live-tests.js).
+
+A successful `invokeAll` may omit keys, for example when a condition fails.
+A returned null result still has a key. If the RPC reports an error, the client
+discards partial results. Changes may already have committed on the server.
+Some v0 servers can complete a failing processor batch without reporting the
+failure. Check the stored values before retrying a non-idempotent mutation.
 
 ### Listener filters
 

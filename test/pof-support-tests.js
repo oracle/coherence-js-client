@@ -15,7 +15,8 @@ const { Entry } = require('../lib/grpc/messages_pb')
 const { PofContext } = require('../lib/pof-context')
 const { PofSerializer } = require('../lib/pof')
 
-const requests = new util.RequestFactory('support', '', new PofContext())
+const { Item, itemType } = require('./pof/item')
+const requests = new util.RequestFactory('support', '', new PofContext([itemType]))
 const codec = new PofSerializer()
 const self = Extractors.identity()
 const always = Filters.always()
@@ -95,21 +96,21 @@ describe('POF builder compatibility', () => {
   })
 
   checkBuilders(Processors, processor, {
-    conditionalPut: [[always, 1], 'processor'],
-    conditionalPutAll: [[always, entries], 'processor'],
-    conditionalRemove: [[always], 'processor'],
+    conditionalPut: [[always, 1], 92],
+    conditionalPutAll: [[always, entries], 93],
+    conditionalRemove: [[always], 94],
     extract: [[], 95],
-    increment: [['balance', 1], 'processor'],
+    increment: [['balance', 1], 96],
     invokeAccessor: [['getBalance'], 'processor'],
     invokeMutator: [['setBalance', 1], 'processor'],
-    multiply: [['balance', 2], 'processor'],
-    nop: [[], 'processor'],
-    preload: [[], 'processor'],
+    multiply: [['balance', 2], 97],
+    nop: [[], 16],
+    preload: [[], 98],
     script: [['js', 'example'], 'processor'],
-    touch: [[], 'processor'],
-    update: [['balance', 1], 'processor'],
-    versionedPut: [[1], 'processor'],
-    versionedPutAll: [[entries], 'processor']
+    touch: [[], 105],
+    update: [['balance', 1], 100],
+    versionedPut: [[new Item(7, 1)], 101],
+    versionedPutAll: [[new Map([['a', new Item(7, 1)]])], 102]
   })
 
   checkBuilders(Aggregators, aggregator, {
@@ -176,11 +177,11 @@ describe('POF builder compatibility', () => {
     assert.throws(() => predicate(Filters.event(Filters.equal(chain, 'x'))), /Unsupported POF extractor/)
     assert.throws(() => predicate(always.associatedWith('west')), /Unsupported POF filter/)
     assert.throws(() => predicate(new filter.PredicateFilter({ '@class': 'example' })), /Unsupported POF filter/)
-    for (const updater of [new updaters.UniversalUpdater('setBalance'), new updaters.CompositeUpdater('account.balance')]) {
-      assert.throws(() => processor(Processors.update(updater, 1n)), /Unsupported POF processor/)
+    for (const updater of [new updaters.UniversalUpdater('setBalance()'), new updaters.CompositeUpdater('account.setBalance()')]) {
+      assert.throws(() => processor(Processors.update(updater, 1n)), /POF property/)
     }
-    assert.throws(() => processor(extract.when(always)), /Unsupported POF processor/)
-    assert.throws(() => processor(extract.andThen(extract)), /Unsupported POF processor/)
+    assert.throws(() => processor(Processors.invokeAccessor('toString').when(always)), /Unsupported POF processor/)
+    assert.throws(() => processor(extract.andThen(Processors.script('js', 'example'))), /Unsupported POF processor/)
     assert.throws(() => aggregator(count.andThen(Aggregators.record())), /Unsupported POF aggregator/)
     assert.throws(() => requests.addIndex(self, true, {}), /Unsupported POF comparator/)
   })
