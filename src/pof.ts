@@ -11,13 +11,14 @@ import type { util } from './util'
 /**
  * Internal POF wire values. The declared type determines the representation, even
  * for 0, 1 and empty containers. Do not infer widths from JS numbers or coerce
- * bigint, Decimal or Date to number. Decimal and temporal types are unsupported
- * until their scale, precision and time zone can be carried explicitly.
+ * bigint, Decimal or Date to number. Keep decimal widths and scales even when
+ * the same numeric value would fit a smaller format.
  */
 export type PofValue =
   | { type: 'null' }
   | { type: 'Boolean', value: boolean }
   | { type: 'Short' | 'Integer' | 'Float' | 'Double', value: number }
+  | { type: 'Decimal32' | 'Decimal64' | 'Decimal128', unscaled: bigint, scale: number }
   | { type: 'Long', value: bigint }
   | { type: 'String', value: string }
   | { type: 'Char', value: string }
@@ -31,6 +32,7 @@ export type PofValue =
 // Coherence PofConstants. Positive IDs (and zero) introduce sparse user types.
 const enum Tag {
   Short = -1, Integer = -2, Long = -3, Float = -5, Double = -6,
+  Decimal32 = -8, Decimal64 = -9, Decimal128 = -10,
   Boolean = -11, Octet = -12, Binary = -13, Char = -14, String = -15,
   List = -22, Array = -24, UniformArray = -25, Map = -28,
   False = -33, True = -34, EmptyString = -35, EmptyCollection = -36, Null = -37,
@@ -90,6 +92,23 @@ function compactTag (value: boolean | number | '' | []): number {
     return Tag.Zero - value
   }
   throw new RangeError('Unsupported POF compact constant')
+}
+
+type DecimalNode = Extract<PofValue, { unscaled: bigint }>
+const decimalFormats = {
+  Decimal32: { tag: Tag.Decimal32, limit: BigInt(1e7), maximum: 96 },
+  Decimal64: { tag: Tag.Decimal64, limit: BigInt('1' + '0'.repeat(16)), maximum: 384 },
+  Decimal128: { tag: Tag.Decimal128, limit: BigInt('1' + '0'.repeat(34)), maximum: 6144 }
+}
+
+function checkedDecimal (value: DecimalNode): DecimalNode {
+  const { limit, maximum } = decimalFormats[value.type]
+  const { unscaled, scale } = value
+  if (typeof unscaled !== 'bigint' || unscaled <= -limit || unscaled >= limit ||
+      !Number.isInteger(scale) || scale < 1 - maximum || scale > maximum) {
+    throw new RangeError('Invalid POF decimal precision or scale')
+  }
+  return value
 }
 
 class Writer extends Budget {
@@ -220,6 +239,11 @@ class Writer extends Budget {
       case 'Long': return this.integer(Tag.Long, v.value)
       case 'Float': return this.floatingPoint(Tag.Float, v.value)
       case 'Double': return this.floatingPoint(Tag.Double, v.value)
+      case 'Decimal32': case 'Decimal64': case 'Decimal128':
+        checkedDecimal(v)
+        this.packed(decimalFormats[v.type].tag)
+        this.packed(v.unscaled, 128)
+        return this.packed(v.scale)
       case 'String': return this.string(v.value)
       case 'Char': return this.character(v.value)
       case 'Binary':
@@ -322,6 +346,10 @@ class Reader extends Budget {
     return n
   }
 
+  private decimal (type: DecimalNode['type']): DecimalNode {
+    return checkedDecimal({ type, unscaled: this.packed(128), scale: this.int() })
+  }
+
   private character (): string {
     const start = this.take(1)
     const lead = this.buffer[start]
@@ -375,6 +403,9 @@ class Reader extends Budget {
       case Tag.Long: return { type: 'Long', value: this.packed(64) }
       case Tag.Float: return { type: 'Float', value: this.buffer.readFloatBE(this.take(4)) }
       case Tag.Double: return { type: 'Double', value: this.buffer.readDoubleBE(this.take(8)) }
+      case Tag.Decimal32: return this.decimal('Decimal32')
+      case Tag.Decimal64: return this.decimal('Decimal64')
+      case Tag.Decimal128: return this.decimal('Decimal128')
       case Tag.String: return { type: 'String', value: utf8.decode(this.bytes()) }
       case Tag.Char: return { type: 'Char', value: this.character() }
       case Tag.Binary: return { type: 'Binary', value: Buffer.from(this.bytes()) }

@@ -8,7 +8,7 @@
 export * from './extractors'
 export * from './comparators'
 export * from './session'
-export type { PofType, PofProperty } from './pof-context'
+export type { PofType, PofProperty, PofDecimal } from './pof-context'
 export { PofFrame, EncodedPofMap } from './pof-frame'
 export { event } from './events'
 export type { ContinuousQueryCache, ViewOptions, ViewState, ViewMetrics, ViewEvent, ViewListener } from './continuous-query-cache'

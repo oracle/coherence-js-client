@@ -5,9 +5,22 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
+import Decimal from 'decimal.js'
 import { defaultPofLimits, PofSerializer, PofValue } from './pof'
 import { ControlKind, PofControls } from './pof-controls'
 import type { util } from './util'
+
+/** Exact server decimal, including the original Java BigDecimal scale and unscaled integer. */
+export type PofDecimal = Decimal & { readonly scale: number, readonly unscaled: bigint }
+
+// Application-level decimal.js configuration must not clamp a valid POF exponent.
+const ResultDecimal = Decimal.clone({ defaults: true })
+
+function decimalResult (unscaled: bigint, scale: number): PofDecimal {
+  // Construct from the coefficient and exponent directly, without rounded arithmetic.
+  const decimal = new ResultDecimal(unscaled.toString() + 'e' + (-scale))
+  return Object.defineProperties(decimal, { scale: { value: scale }, unscaled: { value: unscaled } }) as PofDecimal
+}
 
 /** Indexed PortableObject property. A numeric type is the ID of a nested registered object. */
 export interface PofProperty {
@@ -225,9 +238,9 @@ export class PofContext implements util.Serializer {
   }
 
   private prepareValue (node: PofValue, plan: { hasFuture: boolean }, result: boolean): () => unknown {
-    if (result && node.type === 'List') {
-      const elements = node.value.map(item => this.prepareValue(item, plan, true))
-      return () => elements.map(create => create())
+    if (result) {
+      const compound = this.prepareResult(node, plan)
+      if (compound) return compound
     }
     switch (node.type) {
       case 'null': return () => null
@@ -237,6 +250,37 @@ export class PofContext implements util.Serializer {
       case 'UserType': return this.prepare(node, plan)
       default: throw new TypeError('Unsupported POF application type ' + node.type)
     }
+  }
+
+  private prepareResult (node: PofValue, plan: { hasFuture: boolean }): (() => unknown) | undefined {
+    const prepare = (item: PofValue) => this.prepareValue(item, plan, true)
+    switch (node.type) {
+      case 'Decimal32': case 'Decimal64': case 'Decimal128':
+        return () => decimalResult(node.unscaled, node.scale)
+      case 'Object[]': case 'List': {
+        const elements = node.value.map(prepare)
+        return () => elements.map(create => create())
+      }
+      case 'Map': {
+        const entries = node.value.map(([key, value]) => [prepare(key), prepare(value)] as const)
+        return () => {
+          const map = new Map()
+          for (const [key, value] of entries) {
+            const k = key()
+            if (map.has(k)) throw new Error('Duplicate POF result key')
+            map.set(k, value())
+          }
+          return map
+        }
+      }
+      case 'UserType':
+        // NullImplementation.getSet() and getMap() have no indexed properties.
+        if (node.typeId === 11 || node.typeId === 17) {
+          if (node.version || node.fields.length) throw new Error('Invalid POF empty result')
+          return node.typeId === 11 ? () => [] : () => new Map()
+        }
+    }
+    return undefined
   }
 
   private prepare (node: UserType, plan: { hasFuture: boolean }): () => object {

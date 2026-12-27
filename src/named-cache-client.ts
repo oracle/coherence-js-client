@@ -922,6 +922,7 @@ export class NamedCacheClient<K = any, V = any>
     return this.promisify((resolve, reject) => {
       self.client.aggregate(request, new Metadata(), this.session.callOptions(), (err, resp) => {
         self.resolveValue(resolve, reject, err, () => {
+          if (self.serializer instanceof PofContext) return resp ? self.serializer.deserializeResult(resp.getValue_asU8()) : undefined
           let result: any = resp ? self.toValue(resp.getValue_asU8()) : undefined
           if (result && result.entries !== undefined && typeof result.entries !== 'function') {
             result = result.entries

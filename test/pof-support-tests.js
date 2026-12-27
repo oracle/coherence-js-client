@@ -113,18 +113,18 @@ describe('POF builder compatibility', () => {
   })
 
   checkBuilders(Aggregators, aggregator, {
-    average: [[self], 'aggregator'],
+    average: [[self], 20],
     count: [[], 28],
-    distinct: [[self], 'aggregator'],
-    groupBy: [[self, count], 'aggregator'],
-    max: [[self], 'aggregator'],
-    min: [[self], 'aggregator'],
-    priority: [[count], 'aggregator'],
+    distinct: [[self], 29],
+    groupBy: [[self, count], 34],
+    max: [[self], 24],
+    min: [[self], 25],
+    priority: [[count], 39],
     record: [[], 'aggregator'],
-    reduce: [['owner'], 'aggregator'],
+    reduce: [['owner'], 250],
     script: [['js', 'example', []], 'aggregator'],
-    sum: [[self], 'aggregator'],
-    top: [[5], 'aggregator']
+    sum: [[self], 23],
+    top: [[5], 252]
   })
 
   it('preserves nested control types, extractor order and the two listener defaults', () => {
@@ -181,7 +181,7 @@ describe('POF builder compatibility', () => {
     }
     assert.throws(() => processor(extract.when(always)), /Unsupported POF processor/)
     assert.throws(() => processor(extract.andThen(extract)), /Unsupported POF processor/)
-    assert.throws(() => aggregator(count.andThen(count)), /Unsupported POF aggregator/)
+    assert.throws(() => aggregator(count.andThen(Aggregators.record())), /Unsupported POF aggregator/)
     assert.throws(() => requests.addIndex(self, true, {}), /Unsupported POF comparator/)
   })
 })

@@ -33,6 +33,14 @@ const comparisons = new Map<object, number>([
   [filter.NotEqualsFilter.prototype, 81],
   [filter.RegexFilter.prototype, 201]
 ])
+const extracting = new Map<object, number>([
+  [aggregator.AverageAggregator.prototype, 20],
+  [aggregator.SumAggregator.prototype, 23],
+  [aggregator.MaxAggregator.prototype, 24],
+  [aggregator.MinAggregator.prototype, 25],
+  [aggregator.DistinctValuesAggregator.prototype, 29],
+  [aggregator.ReducerAggregator.prototype, 250]
+])
 const composites = new Map<object, number>([
   [filter.AllFilter.prototype, 60],
   [filter.AndFilter.prototype, 62],
@@ -65,9 +73,7 @@ export class PofControls {
       case 'processor':
         if (exact(value, processor.ExtractorProcessor)) return control(95, this.extract(value.extractor))
         break
-      case 'aggregator':
-        if (exact(value, aggregator.CountAggregator)) return control(28)
-        break
+      case 'aggregator': return this.aggregate(value)
       case 'comparator':
         if (exact(value, SafeComparator) && typeof value.nullFirst === 'boolean') {
           const natural: PofValue = { type: 'null' }
@@ -75,6 +81,65 @@ export class PofControls {
         }
     }
     throw new TypeError('Unsupported POF ' + kind)
+  }
+
+  private aggregate (value: unknown): PofValue {
+    if (exact(value, aggregator.CountAggregator)) return control(28)
+    if (!(value instanceof aggregator.EntryAggregator)) throw new TypeError('Unsupported POF aggregator')
+    return this.visit(value, () => this.aggregateFields(value))
+  }
+
+  private aggregateFields (value: aggregator.EntryAggregator): PofValue {
+    const id = extracting.get(Object.getPrototypeOf(value))
+    const parallel: PofValue = { type: 'Boolean', value: false }
+    if (id) {
+      const result = control(id, parallel, this.extract(value['extractor']))
+      if (id === 24 || id === 25) result.fields.push([2, { type: 'null' }])
+      return result
+    }
+    if (exact(value, aggregator.TopAggregator)) return this.top(value, parallel)
+    if (exact(value, aggregator.PriorityAggregator)) return this.priority(value)
+    if (exact(value, aggregator.CompositeAggregator)) {
+      if (!value.aggregators?.length) throw new TypeError('Empty POF composite aggregator')
+      return control(26, this.sequence('Object[]', value.aggregators, a => this.aggregate(a)))
+    }
+    if (exact(value, aggregator.GroupAggregator)) {
+      const key = value['extractor']
+      if (exact(key, extractor.MultiExtractor)) throw new TypeError('Unsupported POF group key')
+      const having = value['filter']
+      return control(34, this.extract(key), this.aggregate(value['aggregator']),
+        having == null ? { type: 'null' } : this.predicate(having))
+    }
+    throw new TypeError('Unsupported POF aggregator')
+  }
+
+  private top (value: aggregator.TopAggregator, parallel: PofValue): PofValue {
+    const n = value['results']
+    if (!Number.isInteger(n) || n < 1 || n > 0x7fffffff) throw new RangeError('Invalid POF top count')
+    const order = value['comparator']
+    let comparator: PofValue
+    if (order === undefined) {
+      comparator = this.encode('comparator', new SafeComparator())
+    } else {
+      if (!exact(order, aggregator.AggregatorComparator)) throw new TypeError('Unsupported POF top comparator')
+      const delegate = control(44, this.extract(order.comparator.extractor))
+      comparator = control(order.inverse ? 42 : 43, delegate, { type: 'Compact', value: true })
+    }
+    return control(252, parallel, this.extract(value['extractor']), comparator,
+      { type: n <= 22 ? 'Compact' : 'Integer', value: n })
+  }
+
+  private priority (value: aggregator.PriorityAggregator): PofValue {
+    const schedule = value.schedulingPriority
+    if (!Number.isInteger(schedule) || schedule < 0 || schedule > 2) throw new RangeError('Invalid POF scheduling priority')
+    const result = control(39, { type: 'Integer', value: schedule })
+    const timeouts = [value.executionTimeoutInMillis, value.requestTimeoutInMillis]
+    for (const [i, ms] of timeouts.entries()) {
+      if (!Number.isSafeInteger(ms) || ms < -1) throw new RangeError('Invalid POF priority timeout')
+      if (ms !== 0) result.fields.push([i + 1, ms <= 22 ? { type: 'Compact', value: ms } : { type: 'Long', value: BigInt(ms) }])
+    }
+    result.fields.push([10, this.aggregate(value['aggregator'])])
+    return result
   }
 
   private eventFilter (value: unknown): PofValue {
