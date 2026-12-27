@@ -1,0 +1,174 @@
+# JavaScript conformance
+
+[JS #217](https://github.com/oracle/coherence-js-client/issues/217) supplies the
+Node peer and an independent Java baseline. The [joint job](https://github.com/oracle/coherence/issues/219)
+pins client revisions and rotates JavaScript, Python and Go. A passing JS matrix
+alone does not establish joint interoperability.
+
+## Reproduce a matrix job
+
+Use Node 22.12 or later on the 22, 24 or 26 lines, JDK 21, Python 3.10+,
+Bash and Docker. From the JS client root, build the client and select a version
+from the same metadata as CI.
+
+```bash
+npm ci
+npm run compile
+curl -fsSL https://repo.maven.apache.org/maven2/com/oracle/coherence/ce/coherence/maven-metadata.xml \
+  | python3 bin/coherence-ci-versions.py
+```
+
+Check out the shared [Java TCK](https://github.com/oracle/coherence/tree/a2163b9e3d960a980196788d77a8d71c0c643625/prj/test/functional/grpc-client-tck)
+at the immutable revision below. The example uses the mainline tag. Replace it
+with a resolved gRPC release to run another job.
+
+```bash
+set -eo pipefail
+tck=$(mktemp -d)
+git -C "$tck" init -q
+git -C "$tck" remote add origin https://github.com/oracle/coherence.git
+git -C "$tck" sparse-checkout set prj/test/functional/grpc-client-tck
+git -C "$tck" fetch --filter=blob:none --depth=1 origin \
+  a2163b9e3d960a980196788d77a8d71c0c643625
+git -C "$tck" checkout --detach FETCH_HEAD
+export COHERENCE_VERSION=27.01-SNAPSHOT
+bin/coherence-ci-server.sh pull
+bin/conformance.sh "$tck" | tee conformance.jsonl
+```
+
+CI resolves stable patches numerically at runtime and pulls the exact tags from
+`phx.ocir.io/odx-stateservice/coherence-ce` anonymously. The existing tests run
+the official image with the plaintext, TLS and discovery configurations.
+The additional checks take the JARs from that same local image and start two
+loopback JVMs with separate proxy and storage roles. Only those JVMs use the
+test mappings and counters. The 14.1.1 line has startup coverage only.
+
+For a local run with a Maven classpath instead of Docker, follow the [S2
+classpath instructions](../pof/README.md#measuring-binary-pass-through).
+Use an absolute classpath containing one release and include its JSON and gRPC modules.
+
+```bash
+fixtures="$tck/prj/test/functional/grpc-client-tck/fixtures"
+node test/pof/verify.js < "$fixtures/pof/manifest.json" > "$tck/js-frames.json"
+env -u COHERENCE_VERSION python3 -B test/conformance/matrix.py "$fixtures" /path/to/cp.txt
+```
+
+## Invoke a peer from the joint runner
+
+The S4 v1 contract used here has SHA-256
+`f893d54696944c7536bb0e99b48b4847b1804cf7ddf047d3a747e9a7666b2176`.
+It is separate from the S1 1.1.0 wire manifest with SHA-256
+`dfff94c06b9dc453cb5e7ffbdc80435aeb95841a749d1aa83bb58c6ebdda3c19`.
+
+Use a checkout at the revision being tested. Run `npm ci` and `npm run compile`
+once. For each role, start a separate process using the plaintext proxy in the
+default scope. Use a fresh cache named `pof-s4-<runId>-scores` or
+`java-s4-<runId>-evolution` (letters, digits, hyphen and underscore). The prefix
+selects the S2 storage service independently of the client serializer.
+
+```text
+node test/conformance/peer.js HOST PORT CACHE json|pof writer|reader|subscriber
+```
+
+The role is a label. Rotate the roles by starting new processes on the same
+cache. The coordinator owns the cache lifetime. Start with `hello` and wait
+for each reply before writing the next UTF-8 JSON line. Here is a JSON reader
+that subscribes, opens a CQC and waits for an update from another process.
+
+```jsonl
+{"id":"h","op":"hello","args":{"contractVersion":1,"protocol":"v0"}}
+{"id":"s","op":"subscribe","args":{"subscriptionId":"scores","view":true,"filters":[{"id":20,"mask":20,"lite":true,"predicate":{"kind":"greaterThan","threshold":10}},{"id":41,"mask":41,"lite":false,"predicate":{"kind":"greaterThan","threshold":10}}]}}
+{"id":"e","op":"events","args":{"subscriptionId":"scores","generation":1,"afterSequence":0,"waitMs":4000}}
+{"id":"v","op":"snapshot","args":{"subscriptionId":"scores"}}
+{"id":"c","op":"close","args":{}}
+```
+
+Each response carries the request ID, elapsed whole milliseconds (`ms`),
+`ok` and either `result` or `error` with `code`, `phase` and `message`. There is
+no startup banner. The first reply identifies the actual JS and Node versions,
+Git revision, fixture and capabilities. Only gRPC v0 is supported. Use unique
+nonempty request IDs. An optional top-level `deadlineMs` (1–120000, default
+15000) bounds the command. Choose a longer deadline than the event wait.
+An invalid operation or arguments produce a correlated error and leave the
+peer usable. Malformed framing or missing IDs exit nonzero with a diagnostic
+on stderr. A timeout flushes an error and retires the process with nonzero
+status. End with `close` and check exit status zero.
+
+### Values and operations
+
+- Use string keys. JSON scores are safe integers. POF roots are explicit,
+  e.g. `{"root":"Integer","value":12}`, `{"root":"Long","value":"9007199254740993"}`,
+  `{"root":"Boolean","value":false}` or `{"root":"String","value":"Ada"}`.
+  Present nulls use `value:null`.
+- `get {key}` reads the backing cache. `nearGet {key}` uses the bounded near
+  cache attached during subscription. Lookups return `{present,value?}`.
+  `put {key,value}` and `remove {key}` return `{previous,presenceSource}`.
+  v0 can collapse an absent previous value and a stored null. By default
+  `previous` is `{"present":null,"value":null}` in that case and the presence
+  source is `unavailable`. Set `args.preflightPresence:true` **only** during serialized
+  writes without expiry. This adds a separate existence check and reports
+  `preflight-serialized`. It provides no atomicity across RPCs.
+- `query {predicate}` reads fresh filtered entries from the server. Use the
+  predicate above or `{"kind":"always"}`. Both query and CQC snapshots return
+  detached `entries` with `key` and `value` sorted by UTF-8 key bytes.
+- POF Account v2 uses
+  `{"typeId":10002,"version":2,"fields":{"owner":"Ada","balance":"42","currency":"EUR"}}`.
+  For evolution send `editAccountV1` with
+  `{"key":"a","typeId":10002,"readerVersion":1,"patch":{"balance":"43"}}`.
+  The editor uses a separate v1 session, writes the same decoded object and
+  reports only v1 fields and its retained data version. Verify currency with
+  a separate v2 reader. Balances are signed int64 decimal strings.
+
+### Barriers and recovery
+
+- One active subscription per role process. Register the two S3 filters in
+  order. The response waits for acknowledgements and, with `view:true`,
+  initial view readiness. Use `snapshot {subscriptionId}` for the local
+  image and its `state` and logical `generation`. A snapshot never
+  substitutes a backing query. Recheck within a deadline after writers stop.
+- `events` returns `events` and `nextSequence` for the requested generation.
+  Each record includes the filter ID, mask, lite flag, event type and key.
+  Only full records include old and new presence. An empty wait keeps the
+  cursor. The peer retains up to 1024 events each in the last eight generations.
+  An expired cursor produces `CURSOR_EXPIRED`. Use same-key markers to check
+  delivery, including removals, independently of listener acknowledgements.
+- Send `interrupt {subscriptionId}` to stop the dedicated v0 stream shared by
+  the listener, near cache and view. Wait for the interruption response, write
+  through another process, then send `resume {subscriptionId}`. This releases
+  the reconnect gate and waits for replacement ACKs and a fresh view if
+  requested. Start the new generation at sequence zero. Old evidence remains
+  readable until expiry or `unsubscribe {subscriptionId}`, which also detaches
+  the local view and near cache. An unexpected stream gap invalidates evidence.
+- The adapter exposes no optional held-command barriers, raw wire bytes or
+  ACK UIDs. The independent S2 measurements below capture wire and conversion
+  evidence. See [scenarios.py](scenarios.py) for the complete runner sequence.
+
+## Evidence
+
+The job saves JSON Lines as a per-Node, per-release artifact. Check the exit
+status before treating any partial output as a pass. The environment record
+identifies the client revision, Node version, fixture revision and manifest
+digest, CE core and its digest, the selected tag and the image digest when available.
+
+- Four score scenarios exercise JSON and POF with POF and Java storage. Separate
+  processes run the client roles. Java and JS alternate mutations and compare
+  direct reads, a server-side filter, the near cache and a local CQC. All eight
+  S3 transitions use same-key markers. A disconnected subscriber must recover
+  the value written by Java during the gap.
+- Two POF evolution scenarios run on the two stores. Java v2 writes Ada, 42,
+  EUR. The JS v1 peer edits the decoded object in place. Java and a JS v2
+  reader check 43 and EUR. A JS writer and Java reader also exchange an exact
+  long beyond the JavaScript safe integer range.
+- Thirty S2 records report five CRUD and bulk operations for each storage
+  service and each of typed POF, framed POF and JSON. Both JVMs reset counters
+  before each operation. Only these isolated measurements test Account codec
+  pass-through. A matching POF path must have zero application hooks. Conversion
+  paths must show the required hooks. Exclude keys, filters, events and fixture setup.
+- Four stress cases combine a public listener with near and CQC reads. Each
+  scans 320 entries, checks ten bounded bulk calls and one RPC for 32 hot reads,
+  and interrupts the listener stream three times. A retired iterator must fail,
+  reads must never expose a partial view, and exits, entries and deletions must
+  converge to a fresh query. Metrics include configured limits, RPC counts,
+  recovery times, listener cleanup, peak process RSS and event-loop delay.
+  The enforced budgets cover resident encoded data. RSS includes Node and the
+  transport and is reported separately.

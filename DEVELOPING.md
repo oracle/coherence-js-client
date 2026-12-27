@@ -51,6 +51,12 @@ For example:
 COHERENCE_VERSION=22.06.12 npm run test-cycle
 ```
 
+### Cross-client conformance
+
+The [JS peer and Java conformance matrix](test/conformance/README.md) cover
+gRPC v0, JSON and POF. The suite uses the release selected by the existing
+matrix and runs its own isolated proxy and storage JVMs.
+
 ### Generating Documentation
 * Run `npm exec typedoc` from the project root to generate the documentation in `docs` using the locked TypeDoc version.
   The npm prepare script applies the TypeDoc compatibility patch for `minimatch` 11.

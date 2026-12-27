@@ -84,13 +84,28 @@ jobs:
     - name: Check the near cache and continuous query cache APIs
       if: matrix.coherence-version == '27.01-SNAPSHOT'
       run: node_modules/.bin/tsc -p test
-    - name: Verify Java POF 1.1.0 vectors
-      if: matrix.coherence-version == '27.01-SNAPSHOT'
+    - name: Check out the pinned Java S1, S2 and S3 fixtures
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: oracle/coherence
+        ref: a2163b9e3d960a980196788d77a8d71c0c643625
+        path: .java-tck
+        persist-credentials: false
+        sparse-checkout: |
+          prj/test/functional/grpc-client-tck/fixtures
+          prj/test/functional/grpc-client-tck/src/main
+    - name: Verify wire vectors and run JS and Java peers on the selected CE image libraries
+      timeout-minutes: 10
       run: |
-        curl --proto '=https' --retry 4 --retry-max-time 60 --max-time 30 -fsS \
-          https://raw.githubusercontent.com/oracle/coherence/a2163b9e3d960a980196788d77a8d71c0c643625/prj/test/functional/grpc-client-tck/fixtures/pof/manifest.json \
-          -o "$RUNNER_TEMP/pof-manifest.json"
-        node test/pof/verify.js < "$RUNNER_TEMP/pof-manifest.json" > "$RUNNER_TEMP/js-frames.json"
+        export PATH="$JAVA_HOME_21_X64/bin:$PATH"
+        bash bin/conformance.sh .java-tck | tee "$RUNNER_TEMP/conformance.jsonl"
+      shell: bash
+    - name: Save conformance results
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: conformance-${{ matrix.node-version }}-${{ matrix.coherence-version }}
+        path: ${{ runner.temp }}/conformance.jsonl
     # clean up
     - name: Archive production artifacts
       if: failure()
