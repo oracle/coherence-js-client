@@ -50,6 +50,17 @@ def exchange(s2, members, manifest):
         storage.request(f"exchange {name} {key} - get", "KEY")
 
 
+def measure(s2, members, core, *, include_json_java=False):
+    for mode in ("typed", "encoded", "json"):
+        def invoke(name, op):
+            return s2.run_operation(["node", HERE / "live.js", s2.HOST, members[2], name, op, mode])
+
+        wire = "json" if mode == "json" else "pof"
+        services = ["pof"] if mode == "json" and not include_json_java else ["pof", "java"]
+        for service in services:
+            s2.measure(members, "js-" + mode, "v0", wire, service, invoke, core)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("fixtures", type=Path, help="grpc-client-tck/fixtures directory")
@@ -73,13 +84,7 @@ def main():
         with s2.cluster(cp, "grpc.client.interop.KeyPeer") as members:
             exchange(s2, members, json.loads(raw))
             port = members[2]
-            for mode in ("typed", "encoded", "json"):
-                def invoke(name, op):
-                    return s2.run_operation(["node", HERE / "live.js", s2.HOST, port, name, op, mode])
-
-                wire = "json" if mode == "json" else "pof"
-                for service in (["pof"] if mode == "json" else ["pof", "java"]):
-                    s2.measure(members, "js-" + mode, "v0", wire, service, invoke, core)
+            measure(s2, members, core)
             if args.live:
                 env = dict(os.environ, COHERENCE_SERVER_ADDRESS=f"{s2.HOST}:{port}",
                            S1_MANIFEST=str(args.fixtures.resolve() / "pof/manifest.json"))

@@ -1,0 +1,127 @@
+/*
+ * Copyright (c) 2026, Oracle and/or its affiliates.
+ *
+ * Licensed under the Universal Permissive License v 1.0 as shown at
+ * https://oss.oracle.com/licenses/upl.
+ */
+
+const assert = require('node:assert/strict')
+const { spawnSync } = require('node:child_process')
+const { describe, it } = require('mocha')
+
+const { ViewInvalidation } = require('../lib/view-generation')
+const { Evidence, Subscription } = require('./conformance/subscription')
+const { balance, decode, encode, entries } = require('./conformance/values')
+
+const hello = { id: 'a', op: 'hello', args: { contractVersion: 1, protocol: 'v0' } }
+const close = { id: 'b', op: 'close', args: {} }
+
+function invoke (commands, format = 'json', role = 'reader') {
+  const args = [require.resolve('./conformance/peer'), '127.0.0.1', '1', 'pof-s4-tests', format, role]
+  const result = spawnSync(process.execPath, args, {
+    input: commands.map(command => typeof command === 'string' ? command : JSON.stringify(command)).join('\n') + '\n',
+    encoding: 'utf8', timeout: 5000
+  })
+  assert.ifError(result.error)
+  const replies = result.stdout.trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+  return { status: result.status, replies }
+}
+
+describe('Standalone JS conformance peer', function () {
+  this.timeout(10000)
+
+  it('prints only correlated replies and closes independently of an unavailable member', () => {
+    const { status, replies } = invoke([hello, close])
+    assert.equal(status, 0)
+    assert.deepEqual(replies.map(r => r.id), ['a', 'b'])
+    assert.ok(replies.every(r => r.ok && Number.isInteger(r.ms) && r.ms >= 0))
+    const peer = replies[0].result
+    assert.equal(peer.protocol, 'v0')
+    assert.equal(peer.client.version, require('../package.json').version)
+    assert.deepEqual(peer.capabilities.protocols, ['v0'])
+    assert.equal(peer.capabilities.accountV1Edit, false)
+    assert.equal(peer.capabilities.ackUidAvailable, false)
+    assert.equal(peer.capabilities.rawWireEvidence, false)
+    assert.equal(peer.fixture.revision, '1.1.0')
+  })
+
+  it('rejects malformed framing or missing IDs before dispatching any later command', () => {
+    for (const command of ['{', '', { op: 'hello' }]) {
+      const { status, replies } = invoke([command, hello])
+      assert.notEqual(status, 0)
+      assert.deepEqual(replies, [])
+    }
+  })
+
+  it('keeps the peer usable after protocol, operation and validation errors', () => {
+    const { status, replies } = invoke([
+      { ...hello, id: 'v1', args: { ...hello.args, protocol: 'v1' } }, hello,
+      { id: '1', op: 'unknown', args: {} },
+      { id: '2', op: 'get', args: { key: 'a' }, deadlineMs: 0 },
+      { id: '3', op: 'put', args: { key: 'a', value: { root: 'Long', value: 42 } } }, close
+    ], 'pof')
+    assert.equal(status, 0)
+    assert.deepEqual(replies.map(r => r.ok || r.error.code),
+      ['UNSUPPORTED', true, 'UNSUPPORTED', 'INVALID_REQUEST', 'INVALID_REQUEST', true])
+    assert.equal(replies[1].result.capabilities.accountV1Edit, true)
+    assert.equal(replies[4].error.phase, 'put')
+  })
+
+  it('terminates an outstanding request at its deadline', () => {
+    const { status, replies } = invoke([hello, { id: 't', op: 'get', args: { key: 'a' }, deadlineMs: 50 }, close])
+    assert.notEqual(status, 0)
+    assert.equal(replies.length, 2)
+    assert.equal(replies[1].id, 't')
+    assert.equal(replies[1].error.code, 'TIMEOUT')
+  })
+
+  it('preserves root widths, signed bounds and UTF-8 key ordering', () => {
+    for (const invalid of [42, '9223372036854775808', '-9223372036854775809', '1.5']) {
+      assert.throws(() => balance(invalid), /int64/)
+    }
+    for (const value of [null, { root: 'Integer', value: 1 }, { root: 'Boolean', value: false },
+      { root: 'Long', value: '1' }, { root: 'Long', value: '-9223372036854775808' },
+      { root: 'String', value: '🥁' }]) {
+      assert.deepEqual(encode('pof', decode('pof', value)), value)
+    }
+    const rows = new Map([['🥁', true], ['\ue000', false], ['a', null]])
+    assert.deepEqual(entries('json', rows).map(r => r.key), ['a', '\ue000', '🥁'])
+  })
+
+  it('retains old evidence across recovery and rejects expired generations and cursors', async () => {
+    const filter = { id: 20, mask: 20, lite: true, predicate: { kind: 'always' } }
+    const sub = new Subscription({}, 'json', { subscriptionId: 's', filters: [filter] })
+    const first = sub.current
+    for (let i = 0; i < 1025; i++) first.capture('json', filter, 'delete', { key: 'k' })
+    sub.nextGeneration()
+    await assert.rejects(first.read({ afterSequence: 0 }), { code: 'CURSOR_EXPIRED' })
+    const { events } = await sub.events({ generation: 1, afterSequence: 1024 })
+    assert.deepEqual(events, [{ subscriptionId: 's', generation: 1, sequence: 1025,
+      filterId: 20, mask: 20, lite: true, type: 'delete', key: 'k' }])
+    for (let i = 0; i < 7; i++) sub.nextGeneration()
+    assert.throws(() => sub.events({ generation: 1, afterSequence: 1024 }), { code: 'CURSOR_EXPIRED' })
+  })
+
+  it('reports an interrupted snapshot if recovery retires the iterator after its first row', async () => {
+    const filters = [{ id: 41, mask: 41, lite: false, predicate: { kind: 'always' } }]
+    const sub = new Subscription({}, 'json', { subscriptionId: 's', filters })
+    sub.view = {
+      ready: true,
+      * [Symbol.iterator] () {
+        yield ['k', 12]
+        throw new ViewInvalidation('listener-reset')
+      }
+    }
+    await assert.rejects(sub.snapshot(), { code: 'INTERRUPTED' })
+  })
+
+  it('captures pre-ACK events including present nulls and absence', async () => {
+    const log = new Evidence('s', 1)
+    const pending = log.read({ afterSequence: 0, waitMs: 1000 })
+    log.capture('pof', { id: 41, mask: 41, lite: false }, 'insert', { key: 'k', newValue: null })
+    const { events, nextSequence } = await pending
+    assert.equal(nextSequence, 1)
+    assert.deepEqual(events[0].old, { present: false })
+    assert.deepEqual(events[0].new, { present: true, value: null })
+  })
+})
