@@ -7,6 +7,7 @@
 
 const { EventEmitter } = require('node:events')
 const { event, util } = require('../../lib')
+const { NearCacheGroup } = require('../../lib/near-cache')
 const { KeySpace } = require('../../lib/key-identity')
 const { NamedCacheClient } = require('../../lib/named-cache-client')
 const { Entry, MapEventResponse, OptionalValue } = require('../../lib/grpc/messages_pb')
@@ -45,10 +46,10 @@ function fixture (serializer = new util.JSONSerializer()) {
   }
   const cache = Object.assign(Object.create(NamedCacheClient.prototype), {
     internalEmitter: new EventEmitter(),
-    serializer, client,
+    cacheName: 'near', serializer, client, fronts: new NearCacheGroup(),
     requestFactory: new util.RequestFactory('near', '', serializer),
     keySpace: new KeySpace(serializer),
-    session: { options: {}, callOptions: () => ({}) },
+    session: { scope: '', options: {}, callOptions: () => ({}) },
     async addMapListener (listener, selector, lite) {
       listeners.add(listener)
       await this.ack?.(selector, lite)

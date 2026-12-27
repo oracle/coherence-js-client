@@ -92,6 +92,9 @@ bulk completion while a second session changes the data. They check remote
 request counts, server expiry and independent listener cleanup. A second
 scenario interrupts the v0 stream and holds the replacement subscription
 acknowledgement to verify that reads bypass the front until recovery.
+The suite also checks all eight S3 transitions with same-key markers, reads
+from a public listener, clear, truncate with immediate insertion, sibling
+formats and a held write callback across destroy and same-name recreation.
 
 The [view checks](view-live-tests.js) run with JSON and POF sessions on both services.
 They hold each subscription acknowledgement until a second writer delivers an event, then

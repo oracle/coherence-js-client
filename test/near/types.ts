@@ -5,7 +5,7 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
-import type { NamedMap, NearCache, NearCacheOptions } from '../../lib'
+import type { NamedMap, NearCache, NearCacheOptions, NearCacheStats } from '../../lib'
 
 // Check the consumer-facing declarations without opening a connection.
 export async function check (map: NamedMap<string, number>): Promise<void> {
@@ -16,7 +16,10 @@ export async function check (map: NamedMap<string, number>): Promise<void> {
   const one: number | null = await near.get('one')
   const other: number | null = await near.getOrDefault('other', 0)
   const many: Map<string, number> = await near.getAll(new Set(['one', 'two']))
-  console.log(one, other, many)
+  const stats: NearCacheStats = near.stats
+  console.log(one, other, many, stats.hits, stats.residentBytes)
+  // @ts-expect-error Counters are read-only snapshots.
+  stats.misses = 0
   // @ts-expect-error Only invalidate-on-change is supported.
   await map.near({ mode: 'update' })
   // @ts-expect-error The key type comes from the underlying map.

@@ -286,7 +286,7 @@ try {
   const score = await near.get('Ada')
   const team = await near.getAll(['Ada', 'Lin'])
   const guest = await near.getOrDefault('Grace', 0)
-  console.log(score, team.size, guest)
+  console.log(score, team.size, guest, near.stats)
 } finally {
   await near.close()
 }
@@ -313,13 +313,30 @@ The example shows the defaults. Limits are positive integers.
   Expiration is checked on access and is independent of the server TTL.
   A detected listener gap clears the front and reads bypass it until the
   subscription is acknowledged again. Truncation also clears all entries.
-- **Visibility is eventual.** Even a write from the same session can complete
-  before its event arrives. A read already in progress can return the previous
-  value to its caller. Invalidation prevents that reply from repopulating the
-  cache. Silent event loss can leave a stale entry until local expiration.
+- Writes through the same session invalidate affected keys before dispatch
+  and again on completion, including conditional failures and timeouts.
+  This covers bulk operations, entry processors and encoded POF writes.
+  Clear, truncate and processors with unknown keys flush the whole front.
+  A write through another format of the same cache also flushes the front.
+- **Visibility is eventual.** Remote writes become visible as events arrive.
+  An overlapping read can still return an earlier value. Invalidation prevents
+  a delayed reply from warming the cache. A timed-out write may commit later,
+  and silent event loss can leave stale data until local expiration.
   Use `scores.get(key)` for an authoritative read.
-- `close()` is idempotent. It releases this handle's listener and local data
-  while leaving the backing cache and other listeners available.
+- `close()` releases just this front and is safe to repeat. Release of the
+  backing handle, cache destruction and session close retire its fronts.
+  Reopening a cache with the same name starts with a fresh front.
+
+Each read of `near.stats` returns an immutable snapshot for this handle.
+`hits` and `misses` count eligible lookups per key, deduplicating stable
+keys within a bulk request. Joining an outstanding load counts as a miss.
+`bypasses` counts reads while the subscription is unavailable and JSON keys
+without stable identities. These reads do not count as misses.
+`evictions`, `expirations` and `invalidations` count resident entries
+removed by capacity, local TTL and invalidation respectively. Discarding
+a pending fill does not count as a removal. `residentEntries` and
+`residentBytes` use the same accounting as the limits above and drop to
+zero on close.
 
 #### Querying the Map
 

@@ -315,7 +315,7 @@ export namespace event {
       for (const group of groups) {
         for (const listener of group.listeners.keys()) listeners.add(listener)
       }
-      for (const listener of listeners) notify(listener, type, this.generation)
+      this.deliver(listeners, type, () => this.generation)
     }
 
     handleResponse (response: MapListenerResponse): void {
@@ -332,6 +332,17 @@ export namespace event {
       }
     }
 
+    // A user callback can immediately read a front, including on RESET.
+    // Process all local invalidations before calling any user listener.
+    private deliver (listeners: Iterable<MapListener<K, V>>, type: string, value: () => unknown): void {
+      const users: MapListener<K, V>[] = []
+      for (const listener of listeners) {
+        if (listener instanceof InvalidationListener) notify(listener, type, value())
+        else users.push(listener)
+      }
+      for (const listener of users) notify(listener, type, value())
+    }
+
     private dispatch (change: MapEventResponse): void {
       const type = [undefined, MapEventType.INSERT, MapEventType.UPDATE, MapEventType.DELETE][change.getId()]
       if (!type || !change.getKey_asU8().length) {
@@ -340,13 +351,8 @@ export namespace event {
       }
       const targets = change.getFilteridsList().map(id => 'filter:' + id)
       targets.push('key:' + Buffer.from(change.getKey_asU8()).toString('base64'))
-      for (const target of targets) {
-        const group = this.routes.get(target)
-        if (!group) continue
-        for (const listener of group.listeners.keys()) {
-          notify(listener, type, new MapEvent(this.namedMap, change, this.serializer))
-        }
-      }
+      const listeners = targets.flatMap(target => Array.from(this.routes.get(target)?.listeners.keys() ?? []))
+      this.deliver(listeners, type, () => new MapEvent(this.namedMap, change, this.serializer))
     }
 
     async registerKeyListener (listener: MapListener<K, V>, key: K, lite = false, signal?: AbortSignal): Promise<void> {
@@ -542,3 +548,6 @@ export namespace event {
     CONNECTED = 'session_connected'
   }
 }
+
+/** @internal Process invalidations before reentrant reads from public callbacks. */
+export class InvalidationListener<K, V> extends event.MapListener<K, V> {}

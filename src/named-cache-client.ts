@@ -22,7 +22,7 @@ import {
 } from './grpc/messages_pb'
 import { NamedCacheServiceClient } from './grpc/services_grpc_pb'
 import { KeyIdentity, KeySpace } from './key-identity'
-import { NearCache, NearCacheOptions, openNear } from './near-cache'
+import { NearCache, NearCacheGroup, NearCacheOptions, openNear } from './near-cache'
 import { EncodedPofMap, PofFrame } from './pof-frame'
 import { PofKeyMap } from './pof-key-map'
 import { processor } from './processors'
@@ -749,8 +749,9 @@ export class NamedCacheClient<K = any, V = any>
    * @param cacheName   the name of the coherence NamedCache
    * @param session     the session with the Coherence cluster
    * @param serializer  the serializer used to ser/deser messages
+   * @param fronts      local fronts for this cache across session formats
    */
-  constructor (cacheName: string, session: Session, serializer: Serializer) {
+  constructor (cacheName: string, session: Session, serializer: Serializer, private readonly fronts = new NearCacheGroup()) {
     super()
 
     this.cacheName = cacheName
@@ -936,8 +937,8 @@ export class NamedCacheClient<K = any, V = any>
   async invoke<R = any> (key: K, processor: EntryProcessor<K, V, R>): Promise<R | null> {
     const self = this
     const request = self.requestFactory.invoke(key, processor)
-    return this.promisify((resolve, reject) => {
-      self.client.invoke(request, (err, resp) => {
+    return this.mutateUnary<R | null>(request, (resolve, reject) => {
+      self.client.invoke(request, new Metadata(), this.session.callOptions(), (err, resp) => {
         self.resolveValue<R | null>(value => resolve(value ?? null), reject, err, () => resp ? self.toValue<R>(resp.getValue_asU8()) : null)
       })
     })
@@ -964,8 +965,9 @@ export class NamedCacheClient<K = any, V = any>
       processor = keysOrFilterOrProcessor as EntryProcessor
     }
 
-    const call = self.client.invokeAll(self.requestFactory.invokeAll(keysOrFilter, processor), this.session.callOptions())
-    return this.doInvokeAll(call)
+    const request = self.requestFactory.invokeAll(keysOrFilter, processor)
+    return this.mutate(() => request.getKeysList_asU8(), () =>
+      this.doInvokeAll<R>(self.client.invokeAll(request, this.session.callOptions())))
   }
 
   forEach (action: (value: V, key: K, map: NamedMap<K, V>) => void, thisArg?: any): Promise<void>
@@ -1213,7 +1215,7 @@ export class NamedCacheClient<K = any, V = any>
    */
   clear (): Promise<void> {
     const self = this
-    return this.promisify((resolve, reject) => {
+    return this.mutateUnary<void>(undefined, (resolve, reject) => {
       self.client.clear(self.requestFactory.clear(), new Metadata(), this.session.callOptions(), (err: ServiceError | null) => {
         self.resolveValue(resolve, reject, err)
       })
@@ -1291,7 +1293,7 @@ export class NamedCacheClient<K = any, V = any>
   }
 
   near (options?: NearCacheOptions): Promise<NearCache<K, V>> {
-    return openNear(this, this.internalEmitter, (ids, bulk) => this.loadNear(ids, bulk), options)
+    return openNear(this, this.internalEmitter, this.fronts, (ids, bulk) => this.loadNear(ids, bulk), options)
   }
 
   private async loadNear (ids: Set<KeyIdentity>, bulk: boolean): Promise<Map<KeyIdentity, Buffer>> {
@@ -1343,9 +1345,10 @@ export class NamedCacheClient<K = any, V = any>
     return this.write(this.requestFactory, key, value, ttl).then(bytes => this.toValue<V>(bytes))
   }
 
-  private write<T> (requests: RequestFactory<K, T>, key: K, value: T, ttl?: number): Promise<Uint8Array> {
-    return this.promisify<BytesValue>((resolve, reject) => {
-      this.client.put(requests.put(key, value, ttl), new Metadata(), this.session.callOptions(), (err, resp) => {
+  private async write<T> (requests: RequestFactory<K, T>, key: K, value: T, ttl?: number): Promise<Uint8Array> {
+    const request = requests.put(key, value, ttl)
+    return this.mutateUnary<BytesValue>(request, (resolve, reject) => {
+      this.client.put(request, new Metadata(), this.session.callOptions(), (err, resp) => {
         if (err || !resp) {
           reject(err ?? new Error('Missing gRPC put response'))
         } else {
@@ -1362,9 +1365,10 @@ export class NamedCacheClient<K = any, V = any>
     return this.writeAll(this.requestFactory, map)
   }
 
-  private writeAll<T> (requests: RequestFactory<K, T>, map: Map<K, T>): Promise<void> {
-    return this.promisify((resolve, reject) => {
-      this.client.putAll(requests.putAll(map), new Metadata(), this.session.callOptions(), (err: ServiceError | null) => {
+  private async writeAll<T> (requests: RequestFactory<K, T>, map: Map<K, T>): Promise<void> {
+    const request = requests.putAll(map)
+    return this.mutateUnary<void>(() => request.getEntryList().map(entry => entry.getKey_asU8()), (resolve, reject) => {
+      this.client.putAll(request, new Metadata(), this.session.callOptions(), (err: ServiceError | null) => {
         this.resolveValue(resolve, reject, err)
       })
     })
@@ -1376,7 +1380,7 @@ export class NamedCacheClient<K = any, V = any>
   setIfAbsent (key: K, value: V, ttl?: number): Promise<V> {
     const self = this
     const request = self.requestFactory.putIfAbsent(key, value, ttl)
-    return this.promisify((resolve, reject) => {
+    return this.mutateUnary<V>(request, (resolve, reject) => {
       self.client.putIfAbsent(request, new Metadata(), this.session.callOptions(), (err, resp) => {
         // @ts-ignore
         self.resolveValue(resolve, reject, err, () => resp ? self.toValue(resp.getValue_asU8()) : resp)
@@ -1387,10 +1391,11 @@ export class NamedCacheClient<K = any, V = any>
   /**
    * @inheritDoc
    */
-  delete (key: K): Promise<V> {
+  async delete (key: K): Promise<V> {
     const self = this
-    return this.promisify((resolve, reject) => {
-      self.client.remove(this.requestFactory.remove(key), new Metadata(), this.session.callOptions(), (err, resp) => {
+    const request = this.requestFactory.remove(key)
+    return this.mutateUnary<V>(request, (resolve, reject) => {
+      self.client.remove(request, new Metadata(), this.session.callOptions(), (err, resp) => {
         // @ts-ignore
         self.resolveValue(resolve, reject, err, () => resp ? self.toValue(resp.getValue_asU8()) : resp)
       })
@@ -1403,7 +1408,7 @@ export class NamedCacheClient<K = any, V = any>
   removeMapping (key: K, value: V): Promise<boolean> {
     const self = this
     const request = this.requestFactory.removeMapping(key, value)
-    return this.promisify((resolve, reject) => {
+    return this.mutateUnary<boolean>(request, (resolve, reject) => {
       self.client.removeMapping(request, new Metadata(), this.session.callOptions(), (err, resp) => {
         // @ts-ignore
         self.resolveValue(resolve, reject, err, () => resp ? resp.getValue() : resp)
@@ -1417,7 +1422,7 @@ export class NamedCacheClient<K = any, V = any>
   replace (key: K, value: V): Promise<V> {
     const self = this
     const request = this.requestFactory.replace(key, value)
-    return this.promisify((resolve, reject) => {
+    return this.mutateUnary<V>(request, (resolve, reject) => {
       self.client.replace(request, new Metadata(), this.session.callOptions(), (err, resp) => {
         // @ts-ignore
         self.resolveValue(resolve, reject, err, () => resp ? self.toValue(resp.getValue_asU8()) : resp)
@@ -1432,7 +1437,7 @@ export class NamedCacheClient<K = any, V = any>
     const self = this
     const request = this.requestFactory.replaceMapping(key, value, newValue)
 
-    return this.promisify((resolve, reject) => {
+    return this.mutateUnary<boolean>(request, (resolve, reject) => {
       self.client.replaceMapping(request, new Metadata(), this.session.callOptions(), (err, resp) => {
         // @ts-ignore
         self.resolveValue(resolve, reject, err, () => resp ? resp.getValue() : resp)
@@ -1445,9 +1450,9 @@ export class NamedCacheClient<K = any, V = any>
    */
   async destroy (): Promise<void> {
     if (!this.active) return
-    return this.lifecycle(MapLifecycleEvent.DESTROYED, done => {
+    return this.mutate(undefined, () => this.lifecycle(MapLifecycleEvent.DESTROYED, done => {
       this.client.destroy(this.requestFactory.destroy(), new Metadata(), this.session.callOptions(), done)
-    })
+    }))
   }
 
   /** Release is local and must also cancel a listener waiting for connectivity. */
@@ -1457,9 +1462,9 @@ export class NamedCacheClient<K = any, V = any>
 
   /** @inheritDoc */
   truncate (): Promise<void> {
-    return this.lifecycle(MapLifecycleEvent.TRUNCATED, done => {
+    return this.mutate(undefined, () => this.lifecycle(MapLifecycleEvent.TRUNCATED, done => {
       this.client.truncate(this.requestFactory.truncate(), new Metadata(), this.session.callOptions(), done)
-    })
+    }))
   }
 
   // The v0 response is a cache event on the same stream. Never send before INIT
@@ -1492,7 +1497,30 @@ export class NamedCacheClient<K = any, V = any>
     })
   }
 
+  /** @internal A sibling format received the destroy notification first. */
+  notifyDestroyed (): void {
+    if (this.active) this.internalEmitter.emit(MapLifecycleEvent.DESTROYED, this.cacheName)
+  }
+
   // ----- helper functions -------------------------------------------------
+
+  private mutateUnary<T> (request: { getKey_asU8(): Uint8Array } | (() => Uint8Array[]) | undefined,
+                          logic: Parameters<typeof this.promisify<T>>[0]): Promise<T> {
+    const keys = typeof request === 'object' ? () => [request.getKey_asU8()] : request
+    return this.mutate(keys, () => this.promisify<T>(logic))
+  }
+
+  // A read can start before dispatch or while the outcome is unknown. Even
+  // a rejected write may have committed, so retire both sets of fills.
+  private async mutate<T> (keys: (() => Uint8Array[]) | undefined, send: () => Promise<T>): Promise<T> {
+    if (!this.active) throw new Error('Cache is inactive')
+    this.fronts?.invalidate(this.keySpace, keys)
+    try {
+      return await send()
+    } finally {
+      this.fronts?.invalidate(this.keySpace, keys)
+    }
+  }
 
   /**
    * Create a promise wrapping the provided execution logic. This logic will be called
@@ -1509,6 +1537,7 @@ export class NamedCacheClient<K = any, V = any>
       }
 
       self.client.waitForReady(self.readyTimeout(), error => {
+        if (!self.active) return reject(new Error('Cache closed while waiting for connection'))
         if (error) {
           return reject(error)
         }
