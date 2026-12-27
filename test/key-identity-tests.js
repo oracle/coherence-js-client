@@ -7,7 +7,7 @@
 
 const assert = require('node:assert/strict')
 const { describe, it } = require('mocha')
-const { util } = require('../lib')
+const { util, pof: { Float64 } } = require('../lib')
 const { KeySpace } = require('../lib/key-identity')
 const { PofContext } = require('../lib/pof-context')
 
@@ -53,10 +53,11 @@ describe('Internal wire key identity', () => {
   })
 
   // Java S1 1.0.0 (oracle/coherence#216), framedHex with the external marker.
-  it('matches Java Integer, Long, byte[] and Binary frames exactly and owns the bytes', () => {
+  it('matches Java Integer, Long, Double, byte[] and Binary frames exactly and owns the bytes', () => {
     const pof = new KeySpace(new PofContext())
     const lookup = new Map()
-    for (const [key, hex] of [[1, '154101'], [1n, '154201'], [(1n << 63n) - 1n, '1542bfffffffffffffffff01'],
+    for (const [key, hex] of [[1, '154101'], [1n, '154201'], [new Float64(1), '15453ff0000000000000'],
+      [(1n << 63n) - 1n, '1542bfffffffffffffffff01'],
       [-(1n << 63n), '1542ffffffffffffffffff01'], [Buffer.of(0, 1), '154c020001'], [Uint8Array.of(0, 1), '15584b020001']]) {
       const frame = Buffer.from(hex, 'hex')
       const identity = pof.fromKey(key)
@@ -68,8 +69,6 @@ describe('Internal wire key identity', () => {
       if (key instanceof Uint8Array) key.fill(9)
       assert.equal(lookup.get(pof.fromBytes(Buffer.from(hex, 'hex'))), hex)
     }
-    // A Double 1 decodes to a JS number that would be re-encoded as Integer.
-    assert.throws(() => pof.fromBytes(Buffer.from('15453ff0000000000000', 'hex')), /round-trip/)
     assert.throws(() => pof.fromKey({ id: 1 }), /Unregistered/)
     assert.throws(() => pof.fromKey(1n << 63n), /overflow/)
   })

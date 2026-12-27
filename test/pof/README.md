@@ -20,6 +20,19 @@ the v1 edit of a v2 Account and all seven Java typed-property cases in S1 1.1.0.
 It compares 12 control fields from actual gRPC requests with the Java frames and emits
 the original 49 frames for independent Java decoding.
 
+The verifier and `test/pof-values-tests.js` independently check that `PofFrame`
+preserves all 183 Java frames (49 original, 7 portable, 44 control, 18 query,
+22 aggregation, 21 processor and 22 vector) and rejects the five invalid cases.
+Structural forwarding is independent of support for typed application values.
+
+The 44 controls come from
+[ControlFixtures.java](https://github.com/oracle/coherence-py-client/blob/2dc41ab99833741b9174dd57ac2a9cad3805422d/tests/fixtures/pof/ControlFixtures.java).
+Run `java -cp "$cp" ControlFixtures.java` with the CE classpath. The SHA-256 of
+stdout is `5c47e24004e43becf5e939018888e98d4de5cf07ca5077c0f5da436244115be9`.
+The live tests in `width-live-tests.js` check seven equal-valued keys, filter
+operands, encoded near hits, collections and int arrays on both storage formats
+across all five release lines.
+
 ## Supplemental Java controls
 
 The offline tests compare request fields and ordered results against the exact

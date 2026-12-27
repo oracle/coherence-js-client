@@ -86,11 +86,54 @@ typed read, query result or listener payload needs the relevant value binding.
 | Integer-valued `number` in signed 32-bit range | Integer. Use `bigint` for larger integers. |
 | `bigint` | Signed 64-bit Long. Out-of-range values reject. |
 | Fractional `number`, negative zero, infinities and NaN | Double. Use exact types in keys and comparison operands. |
+| `new pof.Int16(n)`, `new pof.Octet(n)` | Java Short (−32768 to 32767) and a single byte (0 to 255). |
+| `new pof.Float32(n)`, `new pof.Float64(n)` | Java Float (rounded once to binary32) and Double. Use `.value` to access the number. |
 | `boolean`, `string`, `null` | Boolean, String and POF null. A typed `get` returns null for both missing and stored null. Use `has` or `getOrDefault` for presence. |
 | `Buffer`, other `Uint8Array` | Binary and byte array respectively. Their contents are application data. |
+| `Array`, `Map`, `Int32Array` | List, map with scalar keys and Java int array. Collections may nest. Duplicate serialized map keys reject. |
+| `new pof.Compact(value)` | Compact integer (−1 to 22), Boolean, empty string, empty collection, infinity or NaN. Compact constants have no boxed numeric width. |
 | `FloatVector`, `ByteVector`, `BitVector`, `DocumentChunk` | Built-in [vector search](#vector-search) values. Use scalar or registered keys. |
 | Registered object | Session-local binding with a stable ID of at least 1000, version, constructor and unique property indexes. |
 | `PofFrame` | Only for `encoded()`. Constructor and `toBuffer()` copy the bytes. A miss returns JS null, a stored `1564` returns a frame. |
+
+### Choosing a numeric width
+
+POF distinguishes keys and filter operands by type. For example, these three entries
+can coexist in one cache. A whole Double now reads back as `pof.Float64` so a later
+write preserves its width. Fractional doubles, negative zero, NaN and infinities
+read back as JS numbers. A negative-zero map key uses `pof.Float64` to prevent
+JavaScript Map from normalizing it to positive zero.
+
+```js
+const { pof } = require('@oracle/coherence')
+await scores.setAll(new Map([
+  [1, 'Integer'],
+  [1n, 'Long'],
+  [new pof.Float64(1), 'Double']
+]))
+const rows = await scores.getAll([1, 1n, new pof.Float64(1)])
+console.log(rows.get(new pof.Float64(1))) // Double
+```
+
+Use immutable scalar keys or registered key classes. Compact constants, lists,
+maps, int arrays and unbound records cannot be cache keys. For application map
+values, keys may be null, Boolean, string, Binary or a boxed numeric type.
+Decoded application maps follow JS Map identity rules for object keys.
+
+### Indexed records and frames
+
+Use `pof.encode` and `pof.decode` to work with data outside the session registry.
+An unbound `pof.UserType` takes an application ID of at least 1000, a version and
+strictly increasing index/value pairs. It records the specified wire fields
+without applying property defaults. Send the result through `encoded()`. A
+typed session still requires an application binding to read the record.
+
+```js
+const ada = new pof.UserType(10002, 2, [[0, 'Ada'], [1, 42n], [2, 'EUR']])
+const frame = pof.encode(ada)
+console.log(pof.decode(frame).fields) // indexed fields including the Long balance
+await accounts.encoded().set('a', frame)
+```
 
 Portable properties support String, Integer, Long, Boolean or a registered nested
 type ID. Use a no-argument constructor with writable fields or a `create(fields)`
@@ -106,10 +149,10 @@ legitimately start that root with another `15`. Validation uses the [native wire
 reader](src/pof.ts) with limits of 4 MiB, 100,000 elements and nesting depth 64.
 It checks structure without confirming the target application's schema. Supported
 wire nodes include sparse user types, lists, maps, object arrays, byte and int
-arrays, Binary, supported scalar and compact forms. The typed application API
-does not expose arbitrary lists, maps, arrays of objects, Short, Float, decimal,
-temporal, character or 128-bit numeric bindings. Frames are limited to tags the
-reader understands.
+arrays, Binary, supported scalar and compact forms. A frame can carry object
+arrays, characters and decimals even when typed application decoding is
+unavailable. Use the original frame for byte-exact forwarding. Typed inputs do
+not support Java Object[], character, decimal, temporal or 128-bit numbers.
 
 Keep keys immutable. Full serialized key bytes determine bulk lookup and event
 identity. The Java peer checked Integer 1, Long 1, Boolean true and the S1

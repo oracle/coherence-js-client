@@ -8,7 +8,7 @@
 // Run after npm run compile. The Java pack is an external, pinned input.
 // node test/pof/verify.js < /path/to/manifest.json > /tmp/js-pof.json
 const assert = require('node:assert/strict')
-const { PofFrame, util, Aggregators, Extractors, Filters, Processors, SafeComparator } = require('../../lib')
+const { pof, PofFrame, util, Aggregators, Extractors, Filters, Processors, SafeComparator } = require('../../lib')
 const readManifest = require('./manifest')
 const { readFileSync } = require('node:fs')
 const { PofContext } = require('../../lib/pof-context')
@@ -130,6 +130,9 @@ const requests = new util.RequestFactory('verify', '', current)
 const self = Extractors.identity()
 const greater = Filters.greater(self, 10)
 const always = Filters.always()
+const ada = new pof.UserType(10002, 2, [[0, 'Ada'], [1, 42n], [2, 'EUR']])
+assert.deepEqual(pof.encode(ada).toBuffer(), frame('account-v2'))
+assert.deepEqual(pof.decode(new PofFrame(frame('account-v2'))), ada)
 const controls = {
   'always-filter': requests.keySet(always).getFilter_asU8(),
   'greater-identity-ten': requests.entrySet(greater).getFilter_asU8(),
@@ -167,6 +170,8 @@ function argument (method, value) {
 
 assert.equal(vectors.length, 7)
 for (const { id, calls, framedHex } of vectors) {
+  const bytes = Buffer.from(framedHex, 'hex')
+  assert.deepEqual(new PofFrame(bytes).toBuffer(), bytes, id)
   const properties = calls.map(([method, index]) => ({ index, name: 'p' + index, type: types[method] }))
   const context = new PofContext([{ typeId, version, ctor: Portable, properties }])
   const input = new Portable()
