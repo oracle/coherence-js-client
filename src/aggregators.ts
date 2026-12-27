@@ -66,7 +66,7 @@ export namespace aggregator {
      *
      * @return a {@link CompositeAggregator} comprised of this and the provided aggregator
      */
-    andThen(aggregator: EntryAggregator<K, V, R>): EntryAggregator<K, V, R> {
+    andThen<T>(aggregator: EntryAggregator<K, V, T>): CompositeAggregator<K, V> {
       return new CompositeAggregator([this, aggregator])
     }
   }
@@ -721,11 +721,17 @@ export namespace aggregator {
     }
   }
 
-  class AggregatorComparator implements util.Comparator {
+  /** @internal Comparator constructed by TopAggregator.orderBy(). */
+  export class AggregatorComparator implements util.Comparator {
     '@class': string
-    protected comparator: object
+    readonly #inverse: boolean
+
+    get inverse (): boolean { return this.#inverse }
+
+    readonly comparator: { '@class': string, extractor: extractor.ValueExtractor }
 
     constructor (property: string, isAsc: boolean) {
+      this.#inverse = isAsc
       let sortTypeName = 'comparator.InverseComparator'
       if (!isAsc) {
         sortTypeName = 'comparator.SafeComparator'
@@ -872,7 +878,7 @@ export class Aggregators {
    *
    * @return a new {@link aggregator.GroupAggregator}
    */
-  static groupBy<K = any, V = any, T = any, E = any, R = any> (extractorOrProperty: extractor.ValueExtractor | string, agg: aggregator.EntryAggregator<K, V, T>, filter: filter.Filter): aggregator.EntryAggregator<K, V, Map<E, R>> {
+  static groupBy<K = any, V = any, T = any, E = any, R = any> (extractorOrProperty: extractor.ValueExtractor | string, agg: aggregator.EntryAggregator<K, V, T>, filter?: filter.Filter): aggregator.EntryAggregator<K, V, Map<E, R>> {
     return new aggregator.GroupAggregator(extractorOrProperty, agg, filter)
   }
 

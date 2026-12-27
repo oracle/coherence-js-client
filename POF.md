@@ -173,7 +173,7 @@ An unsupported nested control also fails the enclosing request.
 | Filter composition | `and`, `or`, `xor`, `forKeys` | `associatedWith`, `PredicateFilter` |
 | `Extractors` | `identity`, `identityCast`, `extract` for properties or no-argument methods, `chained`, `compose`, `andThen`, `multi` | Parameterized extraction, UniversalUpdater and CompositeUpdater |
 | `Processors` | `extract` | `conditionalPut`, `conditionalPutAll`, `conditionalRemove`, `increment`, `invokeAccessor`, `invokeMutator`, `multiply`, `nop`, `preload`, `script`, `touch`, `update`, `versionedPut`, `versionedPutAll`, `when`, `andThen` |
-| `Aggregators` | `count` | `average`, `distinct`, `groupBy`, `max`, `min`, `priority`, `record`, `reduce`, `script`, `sum`, `top`, `andThen` |
+| `Aggregators` | `average`, `count`, `distinct`, `groupBy`, `max`, `min`, `priority`, `reduce`, `sum`, `top`, `andThen` | `record`, `script` |
 | Comparators | `SafeComparator` for natural order | Custom delegates, extractor and inverse comparators |
 
 `Processors.extract(Extractors.multi('owner,balance'))` returns an ordered array,
@@ -182,6 +182,30 @@ property on an existing Account raises a server error. Collection filters compar
 boxed types, so `1` and `1n` select different values. For `Filters.like`, the JS
 default escape is the digit `'0'`. Pass `'\0'` for no escape, or a single
 non-surrogate Java character. See the [shared fixtures](test/pof/README.md#supplemental-java-controls).
+
+### Aggregation results
+
+With POF, `sum` and `average` return a decimal.js value or null for an empty
+input. The exported `PofDecimal` type includes the original Java `scale` and
+`unscaled` bigint, even when decimal.js would hide trailing zeros. For example,
+`12.50` has scale 2 and unscaled value `1250n`. TypeScript callers can specify
+`cache.aggregate<PofDecimal | null>(Aggregators.sum('balance'))`. The JSON
+path keeps its existing numeric conversions.
+
+`min` and `max` preserve boxed Long results as bigint. Java BigDecimalSum
+converts Long operands through double on the tested releases. For inputs
+2⁶⁰ + 1 and 2⁶⁰ the server returned 2⁶¹. JS preserves that answer as received.
+For exact totals, check whether the server can represent each operand exactly.
+
+`distinct`, `top` and composites return arrays. `groupBy` and `reduce` return
+JS Maps, including null keys and distinct Integer and Long keys. Standard
+JS object identity applies to object keys. Use a single grouping extractor.
+`Aggregators.top(2).orderBy('balance').ascending()` ranks whole records.
+`Aggregators.top(2).extract('balance')` returns the two largest balances.
+Priority timeouts must be safe integer milliseconds, with -1 for no timeout
+and 0 for the default. QueryRecorder needs an additional Java result binding.
+
+### Listener filters
 
 Use `Filters.event(predicate, mask)` for explicit transition masks. Its default
 is KEYSET (`0x1d`). Passing a plain predicate to `addMapListener` requests ALL

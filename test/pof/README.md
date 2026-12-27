@@ -36,6 +36,18 @@ same five CE release lines below, with snapshot build 68 for the new controls.
 | Like 77, Regex 201 | Extractor at 0, pattern at 1. Like writes ignore-case at 2 when true and the escape at 3 when nonzero. |
 | MultiExtractor 54 | Object array of extractors at 0. The projection is an ordered collection. |
 
+The same [fixture pin](https://github.com/oracle/coherence-py-client/tree/22cb3099ddfb419274f14eaa0e8188048c7885dd/tests/fixtures/pof)
+supplies `AggregationFixtures.java` and the 22 cases in `AggregationFixtures.hex`.
+They cover 15 supported requests, six result frames and the unsupported QueryRecorder
+boundary. The five-line aggregation runs use build 68 for the snapshot.
+
+| Aggregator | Java wire layout |
+| --- | --- |
+| Average 20, Sum 23, Distinct 29, Reducer 250, Max 24, Min 25 | Explicit false parallel flag at 0, extractor at 1. Max and Min include a null comparator at 2. |
+| Top 252 | Parallel flag, extractor, natural or property comparator and positive count. |
+| Composite 26, Group 34 | Object array of aggregators, or group extractor, aggregator and optional having predicate. |
+| Priority 39 | Schedule at 0, nonzero execution and request timeouts at 1 and 2, nested aggregator at 10. |
+
 ## Supported controls
 
 The gRPC v0 checks below exercise each listed control on CE 14.1.2-0-10,
@@ -56,7 +68,7 @@ The indexed fields follow the corresponding Java class's `writeExternal(PofWrite
 | MapEventFilter 79 | Mask at 0 and predicate at 1. Public subscriptions with 0x14 lite and 0x29 full, reconnects and cache recreation. |
 
 Unsupported builders, including parameterized extractors, custom comparators and
-other processors and aggregators, fail locally. POF controls cannot be used as
+scripts and QueryRecorder, fail locally. POF controls cannot be used as
 application values. The shared-subscription test combines all-entry lite invalidation,
 two identical pairs of view filters and a full public listener on the same cache.
 It checks the near-cache and view subscription patterns. Their local storage and
@@ -91,7 +103,7 @@ The [JS binding](account.js) uses String, Long and String at indexes 0, 1 and 2.
 ```sh
 export COHERENCE_SERVER_ADDRESS="$HOST:$PORT"
 export S1_MANIFEST
-node_modules/.bin/mocha test/pof/live-tests.js test/pof/control-live-tests.js test/pof/query-live-tests.js test/pof/event-control-live-tests.js test/map-listener-pof-tests.js test/pof/view-live-tests.js test/pof/near-live-tests.js --exit
+node_modules/.bin/mocha test/pof/live-tests.js test/pof/control-live-tests.js test/pof/query-live-tests.js test/pof/aggregation-live-tests.js test/pof/event-control-live-tests.js test/map-listener-pof-tests.js test/pof/view-live-tests.js test/pof/near-live-tests.js --exit
 ```
 
 The live suite allocates random cache names. It exercises both storage services, including
