@@ -160,6 +160,35 @@ full v0 key event can carry exact bytes while the proxy converts them. See the
 and [server optimization](https://github.com/oracle/coherence/issues/227).
 A shared subscription can deliver full values to a lite listener.
 
+### Encoded near caching
+
+On a POF cache, opt in separately for reads that return `PofFrame` values.
+
+```js
+const frames = cache.encoded()
+const near = await frames.near({ maxEntries: 256, maxBytes: 65536 })
+try {
+  const rows = await near.getAll(['a', 'b'])
+  const value = await near.get('a')
+  if (value !== null) console.log(value.toBuffer(), rows.size, near.stats.hits)
+} finally {
+  await near.close()
+}
+```
+
+The front uses typed keys and validates the complete frame before admission.
+It never constructs application values. Hits can share an immutable frame and
+each `toBuffer()` returns a copy. A stored POF null (`1564`) consumes a slot.
+Missing entries do not. The byte limit counts key and value frames including
+both external markers. A stored type unknown to JS can still require registration
+on the server when the storage format differs.
+
+Use `frames` or `cache` for writes. Both invalidate local entries before dispatch
+and on completion, including failures. Direct reads and `cache.hasEntry(key, value)`
+go to the server. A typed `cache.near()` handle has separate entries and counters.
+Closing either handle leaves the other usable. The same [eventual consistency,
+invalidation and lifetime rules](README.md#near-caches) apply to both.
+
 ## Control compatibility
 
 The [builder tests](test/pof-support-tests.js) cover every static method on the

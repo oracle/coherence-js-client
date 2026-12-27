@@ -19,7 +19,7 @@ export interface NearCacheOptions {
   mode?: 'invalidate'
   /** Maximum resident entries. Defaults to 1,000. */
   maxEntries?: number
-  /** Maximum resident key identity and value bytes. Defaults to 16 MiB. */
+  /** Maximum key and value bytes. Encoded handles count both wire frames. Defaults to 16 MiB. */
   maxBytes?: number
   /** Maximum distinct keys being fetched, including bulk reads. Defaults to 256. */
   maxInFlight?: number
@@ -52,13 +52,15 @@ export interface NearCache<K, V> {
 const { RESET, READY } = event.ListenerLifecycleEvent
 const { DESTROYED, RELEASED, TRUNCATED } = event.MapLifecycleEvent
 
+type InvalidationTarget = Pick<NearStore<unknown>, 'invalidate' | 'reset'>
+
 /** @internal Shared by the formats of one cache during one session lifetime.
  * The outgoing protobuf owns the exact keys. Never iterate caller input twice
  * or infer a different serializer's identity from those bytes. */
 export class NearCacheGroup {
-  private readonly stores = new Map<NearStore, KeySpace>()
+  private readonly stores = new Map<InvalidationTarget, KeySpace>()
 
-  attach (store: NearStore, space: KeySpace): () => void {
+  attach (store: InvalidationTarget, space: KeySpace): () => void {
     this.stores.set(store, space)
     return () => this.stores.delete(store)
   }
@@ -77,8 +79,10 @@ export class NearCacheGroup {
 }
 
 /** @internal The cache owns the event stream. This handle owns one listener. */
-export async function openNear<K, V> (cache: NamedCacheClient<K, V>, lifecycle: EventEmitter,
-                                      group: NearCacheGroup, load: NearLoader, options: NearCacheOptions = {}): Promise<NearCache<K, V>> {
+export async function openNear<K, V, T> (
+  cache: NamedCacheClient<K, V>, lifecycle: EventEmitter, group: NearCacheGroup,
+  load: NearLoader<T>, options: NearCacheOptions = {}, bypass?: Pick<NamedCacheClient<K, T>, 'getAll' | 'getOrDefault'>
+): Promise<NearCache<K, T>> {
   if (!cache.active) throw new Error('Cache is inactive')
   if (options.mode !== undefined && options.mode !== 'invalidate') throw new TypeError('Unsupported near cache mode')
   const store = new NearStore(options, load)
@@ -142,41 +146,37 @@ export async function openNear<K, V> (cache: NamedCacheClient<K, V>, lifecycle: 
     try {
       return cache.keySpace.fromKey(key)
     } catch (error) {
-      if (cache.getSerializer().format !== 'json') throw error
+      if (!bypass) throw error
       return undefined
     }
   }
 
-  function decode (bytes: Buffer): V {
-    return cache.getSerializer().deserialize(Buffer.from(bytes))
-  }
-
-  async function getOrDefault (key: K, fallback: V | null): Promise<V | null> {
+  async function getOrDefault (key: K, fallback: T | null): Promise<T | null> {
     check()
     const id = identity(key)
     if (!id) {
       store.bypass(1)
-      return cache.getOrDefault(key, fallback)
+      return bypass!.getOrDefault(key, fallback)
     }
-    const bytes = (await store.read(new Set([id]), false)).get(id)
-    return bytes ? decode(bytes) : fallback
+    const value = (await store.read(new Set([id]), false)).get(id)
+    return value ? value.read() : fallback
   }
 
-  async function getAll (keys: Iterable<K>): Promise<Map<K, V>> {
+  async function getAll (keys: Iterable<K>): Promise<Map<K, T>> {
     check()
     const ids = new Set<KeyIdentity>()
-    const bypass: K[] = []
+    const skipped: K[] = []
     for (const key of keys) {
       const id = identity(key)
       if (id) ids.add(id)
-      else bypass.push(key)
+      else skipped.push(key)
     }
-    store.bypass(bypass.length)
+    store.bypass(skipped.length)
     const [rows, result] = await Promise.all([
       store.read(ids, true),
-      bypass.length ? cache.getAll(bypass) : new PofKeyMap<K, V>(cache.keySpace)
+      skipped.length ? bypass!.getAll(skipped) : new PofKeyMap<K, T>(cache.keySpace)
     ])
-    for (const [id, bytes] of rows) result.set(cache.keySpace.decode<K>(id), decode(bytes))
+    for (const [id, value] of rows) result.set(cache.keySpace.decode<K>(id), value.read())
     return result
   }
 

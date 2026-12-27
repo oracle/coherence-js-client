@@ -68,13 +68,15 @@ def measure(s2, members, core, *, include_json_java=False):
             s2.measure(members, "js-" + mode, "v0", wire, service, invoke, core)
 
 
-def vector_tests(core, env):
+def conformance_tests(core, env):
+    files = ["test/pof/encoded-live-tests.js"]
     # The 14.1.2 line has no CE vector classes or registrations.
     if core.startswith("coherence-14.1.2-"):
         print("Skipping POF vector search on CE 14.1.2", file=sys.stderr)
-        return
+    else:
+        files.append("test/pof/vector-live-tests.js")
     subprocess.run([
-        "node", "node_modules/mocha/bin/mocha.js", "--exit", "test/pof/vector-live-tests.js",
+        "node", "node_modules/mocha/bin/mocha.js", "--exit", *files,
     ], env=env, cwd=HERE.parents[1], stdout=sys.stderr, check=True, timeout=90)
 
 
@@ -108,7 +110,7 @@ def main():
             if args.live:
                 env = dict(os.environ, COHERENCE_SERVER_ADDRESS=f"{s2.HOST}:{port}",
                            S1_MANIFEST=str(args.fixtures.resolve() / "pof/manifest.json"))
-                vector_tests(core, env)
+                conformance_tests(core, env)
                 subprocess.run([
                     "node", "node_modules/mocha/bin/mocha.js", "--exit",
                     "test/pof/live-tests.js", "test/pof/control-live-tests.js", "test/pof/query-live-tests.js",

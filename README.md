@@ -98,6 +98,8 @@ if (current !== null) console.log(current.toBuffer()) // independent copy
 
 A miss returns `null`. A framed POF null (`1564`) remains a frame. `set` returns the previous frame
 or `null` for an empty response. `getAll` omits missing keys and `setAll` takes a Map of frames.
+To cache reads locally, open a separate handle with `await frames.near({ maxBytes: 65536 })`.
+See [encoded near caching](POF.md#encoded-near-caching) for invalidation and ownership.
 Access requires POF format. The server can still convert values for a different storage serializer.
 See the [split-member checks](test/pof/README.md#measuring-binary-pass-through).
 
@@ -304,8 +306,8 @@ The example shows the defaults. Limits are positive integers.
   The cache retains neither misses, caller defaults nor failed responses.
   Concurrent reads share pending requests and bulk reads fetch only missing keys.
 - The least recently used entries leave when either resident limit is reached.
-  `maxBytes` counts the ASCII key identity (cache prefix plus base64) and
-  encoded value bytes. Oversized rows are served without retention. Returned
+  For typed reads, `maxBytes` counts the ASCII key identity (cache prefix plus base64) and
+  encoded value bytes. Encoded POF handles count the two wire frames instead. Oversized rows are served without retention. Returned
   values are decoded separately for each caller. JSON keys without a stable
   wire identity bypass the near cache.
 - `maxInFlight` limits the number of keys in active fills per handle. Larger

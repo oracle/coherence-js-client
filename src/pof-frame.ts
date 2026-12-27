@@ -5,6 +5,7 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
+import type { NearCache, NearCacheOptions } from './near-cache'
 import { defaultPofLimits, PofSerializer } from './pof'
 
 const wire = new PofSerializer()
@@ -37,6 +38,8 @@ export class PofFrame {
 
 /** Value-only encoded access. Keys still use the session's typed bindings. */
 export interface EncodedPofMap<K> {
+  /** Open an independent read-only front for validated frames, including framed null. */
+  near (options?: NearCacheOptions): Promise<NearCache<K, PofFrame>>
   /** A miss returns null. A stored POF null is a frame. */
   get (key: K): Promise<PofFrame | null>
   /** Missing keys are omitted. */

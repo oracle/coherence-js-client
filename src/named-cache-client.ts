@@ -23,6 +23,7 @@ import {
 } from './grpc/messages_pb'
 import { NamedCacheServiceClient } from './grpc/services_grpc_pb'
 import { KeyIdentity, KeySpace } from './key-identity'
+import type { NearValue } from './near-store'
 import { NearCache, NearCacheGroup, NearCacheOptions, openNear } from './near-cache'
 import { EncodedPofMap, PofFrame } from './pof-frame'
 import { PofContext } from './pof-context'
@@ -1275,7 +1276,14 @@ export class NamedCacheClient<K = any, V = any>
     if (this.serializer.format !== 'pof') throw new TypeError('Encoded access requires a POF map')
     const requests = new FrameRequests<K>(this.name, this.session.scope, this.serializer)
     const frame = (bytes: Uint8Array) => new PofFrame(bytes)
+    const prepare = (id: KeyIdentity, bytes: Uint8Array): NearValue<PofFrame> => {
+      const value = frame(bytes)
+      Object.freeze(value)
+      return { size: this.keySpace.bytes(id).length + bytes.length, read: () => value }
+    }
     return {
+      near: options => openNear(this, this.internalEmitter, this.fronts,
+        (ids, bulk) => this.loadNear(ids, bulk, prepare), options),
       get: key => this.read(key).then(r => r.getPresent() ? frame(r.getValue_asU8()) : null),
       getAll: keys => this.readAll(keys, frame),
       set: (key, value, ttl) => this.write(requests, key, value, ttl)
@@ -1311,18 +1319,23 @@ export class NamedCacheClient<K = any, V = any>
   }
 
   near (options?: NearCacheOptions): Promise<NearCache<K, V>> {
-    return openNear(this, this.internalEmitter, this.fronts, (ids, bulk) => this.loadNear(ids, bulk), options)
+    const prepare = (id: KeyIdentity, value: Uint8Array): NearValue<V> => {
+      this.toValue(value)
+      const bytes = Buffer.from(value)
+      return { size: id.length + bytes.length, read: () => this.serializer.deserialize(Buffer.from(bytes)) }
+    }
+    return openNear<K, V, V>(this, this.internalEmitter, this.fronts, (ids, bulk) => this.loadNear(ids, bulk, prepare),
+      options, this.serializer.format === 'json' ? this : undefined)
   }
 
-  private async loadNear (ids: Set<KeyIdentity>, bulk: boolean): Promise<Map<KeyIdentity, Buffer>> {
-    const rows = new Map<KeyIdentity, Buffer>()
+  private async loadNear<T> (ids: Set<KeyIdentity>, bulk: boolean,
+                             prepare: (id: KeyIdentity, bytes: Uint8Array) => NearValue<T>): Promise<Map<KeyIdentity, NearValue<T>>> {
+    const rows = new Map<KeyIdentity, NearValue<T>>()
     const add = (id: KeyIdentity, value: Uint8Array) => {
       if (!ids.has(id)) throw new Error('Unexpected key in near cache response')
       if (rows.has(id)) throw new Error('Duplicate key in near cache response')
-      // Validate before publishing any part of this RPC. Keep the original
-      // frame, including POF widths and the distinction between miss and null.
-      this.toValue(value)
-      rows.set(id, Buffer.from(value))
+      // Prepare the entire response before the store admits any rows.
+      rows.set(id, prepare(id, value))
     }
     if (!bulk) {
       const id = ids.values().next().value!
