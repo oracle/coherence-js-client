@@ -16,10 +16,16 @@ const { scores, fresh } = require('./scenarios')
 async function matches (view, cache, predicate = scores) {
   const expected = await fresh(cache, predicate)
   const deadline = performance.now() + 5000
-  while (view.ready && !isDeepStrictEqual(new Map(view.entries()), expected) && performance.now() < deadline) {
+  while (view.ready && !isDeepStrictEqual(new Map(await Array.fromAsync(view)), expected) && performance.now() < deadline) {
     await delay(5)
   }
-  assert.deepEqual(new Map(view.entries()), expected)
+  assert.deepEqual(new Map(await Array.fromAsync(view.entries())), expected)
+  assert.equal(view.size, expected.size)
+  assert.equal(view.metrics.residentEntries, expected.size)
+  for (const [key, value] of expected) {
+    assert.equal(view.has(key), true)
+    assert.deepEqual(view.get(key), value)
+  }
 }
 
 // Pause only the reader's reconnect. Both mutations complete while the
@@ -31,9 +37,13 @@ async function gap (cache, source, view, cycle) {
   cache.client.waitForReady = (...args) => gate.promise.then(() => wait.apply(cache.client, args))
   try {
     const reset = once(cache.internalEmitter, event.ListenerLifecycleEvent.RESET)
+    const cursor = view.entries()
+    await cursor.next()
     stream.cancel()
     await reset
-    assert.equal(view.ready, false)
+    assert.equal(view.state, 'recovering')
+    assert.equal(view.metrics.lastCause, 'listener-reset')
+    await assert.rejects(cursor.next(), /invalidated/)
     assert.throws(() => view.entries(), /not synchronized/)
     await source.set('a', 8)
     await source.set('b', 24 + cycle)
@@ -42,13 +52,16 @@ async function gap (cache, source, view, cycle) {
     gate.resolve()
   }
   await view.whenReady()
+  assert.equal(view.metrics.resyncCount, cycle + 1)
   assert.notEqual(await cache.mapEventsHandler.ensureStream(), stream)
-  assert.deepEqual(new Map(view.entries()), new Map([['b', 24 + cycle]]))
+  assert.deepEqual(new Map(await Array.fromAsync(view)), new Map([['b', 24 + cycle]]))
   await matches(view, cache)
 }
 
 async function recover ({ cache, source, masks }) {
-  const view = cache.createView(scores)
+  const view = await cache.view(scores)
+  const resets = []
+  view.on('reset', metrics => resets.push(metrics.lastCause))
   try {
     await view.whenReady()
     for (let cycle = 0; cycle < 3; cycle++) {
@@ -67,7 +80,9 @@ async function recover ({ cache, source, masks }) {
     await source.truncate()
     await truncated
     await view.whenReady()
-    assert.deepEqual([...view.entries()], [])
+    assert.deepEqual(await Array.fromAsync(view), [])
+    assert.deepEqual(resets, ['listener-reset', 'listener-reset', 'listener-reset', 'truncate'])
+    assert.equal(view.metrics.resyncCount, 4)
     await source.set('after', 26)
     await matches(view, cache)
   } finally {
@@ -82,11 +97,11 @@ async function lifecycle (format, storage) {
   try {
     const cache = subscriber.getCache(name)
     const source = writer.getCache(name)
-    const first = cache.createView(scores)
-    const second = cache.createView(scores)
     const publicListener = new event.MapListener()
     const selector = Filters.event(scores, 0x29)
-    await Promise.all([first.whenReady(), second.whenReady(), cache.addMapListener(publicListener, selector)])
+    const [first, second] = await Promise.all([
+      cache.view(scores), cache.view(scores), cache.addMapListener(publicListener, selector)
+    ])
     await first.close()
     const inserted = once(publicListener, event.MapEventType.INSERT)
     await source.set('a', 21)
@@ -100,9 +115,8 @@ async function lifecycle (format, storage) {
     await assert.rejects(second.whenReady(), /destroyed/)
     await second.close()
     const replacement = subscriber.getCache(name)
-    const next = replacement.createView(scores)
-    await next.whenReady()
-    assert.deepEqual([...next.entries()], [])
+    const next = await replacement.view(scores)
+    assert.deepEqual(await Array.fromAsync(next), [])
     await writer.getCache(name).set('b', 23)
     await matches(next, replacement)
     assert.throws(() => second.entries(), /destroyed/)

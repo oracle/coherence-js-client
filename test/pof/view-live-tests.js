@@ -23,9 +23,9 @@ async function paused (cache, predicate, write) {
     yield * entries(filter, signal)
     if (queries.length === 1) await write()
   }
-  const view = await cache.bootstrapView(predicate)
+  const view = await cache.view(predicate)
   try {
-    const image = new Map(view.entries())
+    const image = new Map(await Array.fromAsync(view))
     assert.deepEqual(image, await fresh(cache, predicate))
     return { image, queries }
   } finally {
@@ -57,9 +57,8 @@ async function transition (source, expect, { old: before, new: after, action }, 
 }
 
 async function live ({ cache, source, expect }) {
-  const view = cache.createView(scores)
+  const view = await cache.view(scores)
   try {
-    await view.whenReady()
     for (const scenario of events) await transition(source, expect, scenario, () => matches(view, cache))
     await source.set('ttl', 12, 500)
     await expect('ttl', 1, 12)

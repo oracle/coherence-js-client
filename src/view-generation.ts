@@ -7,6 +7,7 @@
 
 import { addAbortListener, EventEmitter } from 'node:events'
 import { setImmediate } from 'node:timers/promises'
+import type { ViewOptions } from './continuous-query-cache'
 import { event } from './events'
 import { filter, Filters } from './filters'
 import type { KeyIdentity } from './key-identity'
@@ -14,16 +15,15 @@ import type { NamedCacheClient } from './named-cache-client'
 import type { util } from './util'
 import { ViewPredicate } from './view-predicate'
 
-export interface ViewOptions {
-  maxEntries?: number
-  maxBytes?: number
-  maxDirtyKeys?: number
-  timeoutMillis?: number
-  signal?: AbortSignal
-}
-
-const invalidations = [...Object.values(event.MapLifecycleEvent), event.ListenerLifecycleEvent.RESET]
+const { DESTROYED, RELEASED, TRUNCATED } = event.MapLifecycleEvent
+const { RESET } = event.ListenerLifecycleEvent
 const masks = filter.MapEventFilter
+
+export class ViewInvalidation extends Error {
+  constructor (readonly kind: 'listener-reset' | 'truncate' | 'destroyed' | 'released' | 'verification') {
+    super('View generation invalidated by ' + kind)
+  }
+}
 
 export class ViewCapacityError extends RangeError {}
 export class ViewOverloadError extends RangeError {}
@@ -63,7 +63,8 @@ export class ViewGeneration<K, V> {
   private dirtyCount = 0
   private pendingSince?: number
   private bytes = 0
-  private resident = 0
+  private projected = 0
+  private committed = 0
   private ready = false
   private wake?: () => void
   private cleanup?: Promise<void>
@@ -82,11 +83,24 @@ export class ViewGeneration<K, V> {
     if (signal) this.abort = addAbortListener(signal, () => this.retire(signal.reason))
   }
 
+  get size (): number { return this.image.size }
+  get residentBytes (): number { return this.committed }
+  get pendingKeys (): number { return this.dirtyCount }
+
+  has (key: K): boolean {
+    return this.image.has(this.cache.keySpace.fromKey(key))
+  }
+
+  get (key: K): V | null | undefined {
+    const bytes = this.image.get(this.cache.keySpace.fromKey(key))
+    return bytes && this.serializer.deserialize(Buffer.from(bytes))
+  }
+
   async start (publish?: () => void): Promise<this> {
     const timer = setTimeout(() => this.retire(new Error('View bootstrap timed out')), this.timeout)
     try {
-      for (const type of invalidations) this.lifecycle.prependListener(type, this.invalidate)
-      this.listener.on(event.ListenerLifecycleEvent.RESET, this.invalidate)
+      for (const [type, invalidate] of this.invalidations) this.lifecycle.prependListener(type, invalidate)
+      this.listener.on(RESET, this.reset)
       for (const type of Object.values(event.MapEventType)) this.listener.on(type, this.record)
       // As in ContinuousQueryCache.configureSynchronization, cover removals
       // first and require updates within the view even if membership is stable.
@@ -94,6 +108,7 @@ export class ViewGeneration<K, V> {
       await this.subscribe(masks.INSERTED | masks.UPDATED_ENTERED | masks.UPDATED_WITHIN, false)
       await this.scan(this.predicate, this.image)
       await this.drain(() => {
+        this.committed = this.projected
         this.ready = true
         publish?.()
       })
@@ -187,7 +202,7 @@ export class ViewGeneration<K, V> {
     this.batch = this.dirty
     this.dirty = new Set()
     let retained = this.image.size
-    let retainedBytes = this.resident
+    let retainedBytes = this.projected
     for (const id of this.batch) {
       const previous = this.image.get(id)
       if (previous) {
@@ -195,14 +210,18 @@ export class ViewGeneration<K, V> {
         retainedBytes -= id.length + previous.length
       }
     }
-    this.resident = retainedBytes
+    this.projected = retainedBytes
     const updates = await this.readBatch()
     this.check()
+    // A new event during any chunk supersedes the provisional answer for
+    // that key. Keep its committed row until a subsequent clean read.
+    retained += this.discardStale(updates)
     if (retained + updates.size > this.maxEntries) throw new ViewCapacityError('View entry limit exceeded')
     // Only a successful complete query proves an omitted key is absent
     // from the view. It may have left, expired or been deleted.
     for (const id of this.batch) {
       this.bytes -= id.length
+      if (this.dirty.has(id)) continue
       const previous = this.image.get(id)
       if (previous) {
         this.bytes -= id.length + previous.length
@@ -213,6 +232,26 @@ export class ViewGeneration<K, V> {
     this.dirtyCount = this.dirty.size
     if (!this.dirtyCount) this.pendingSince = undefined
     for (const [id, bytes] of updates) this.image.set(id, bytes)
+    this.committed = this.projected
+  }
+
+  private discardStale (updates: Map<KeyIdentity, Buffer>): number {
+    let retained = 0
+    for (const id of this.batch) {
+      if (!this.dirty.has(id)) continue
+      const staged = updates.get(id)
+      if (staged) {
+        updates.delete(id)
+        this.projected -= id.length + staged.length
+        this.bytes -= id.length + staged.length
+      }
+      const previous = this.image.get(id)
+      if (previous) {
+        retained++
+        this.projected += id.length + previous.length
+      }
+    }
+    return retained
   }
 
   private async readBatch (): Promise<Map<KeyIdentity, Buffer>> {
@@ -255,8 +294,8 @@ export class ViewGeneration<K, V> {
       if (target.has(id)) throw new Error('Duplicate key in view response')
       if (target.size >= this.maxEntries) throw new ViewCapacityError('View entry limit exceeded')
       const size = id.length + row.valueBytes.length
-      this.resident += size
-      if (this.resident > this.maxBytes) throw new ViewCapacityError('View byte limit exceeded')
+      this.projected += size
+      if (this.projected > this.maxBytes) throw new ViewCapacityError('View byte limit exceeded')
       this.reserve(size)
       target.set(id, Buffer.from(row.valueBytes))
     }
@@ -265,15 +304,22 @@ export class ViewGeneration<K, V> {
   * entries (): IterableIterator<[K, V]> {
     this.signal.throwIfAborted()
     if (!this.ready) throw new Error('View is loading')
-    for (const [id, bytes] of this.image) {
+    // Capture references once. Repairs replace buffers, never mutate them.
+    for (const [id, bytes] of Array.from(this.image)) {
       this.signal.throwIfAborted()
-      yield [this.cache.keySpace.decode<K>(id), this.serializer.deserialize(bytes)]
+      yield [this.cache.keySpace.decode<K>(id), this.serializer.deserialize(Buffer.from(bytes))]
     }
     // A reset can clear the map while the consumer holds a yielded row.
     this.signal.throwIfAborted()
   }
 
-  private readonly invalidate = (): void => this.retire(new Error('View generation invalidated'))
+  private readonly reset = (): void => this.retire(new ViewInvalidation('listener-reset'))
+  private readonly invalidations = new Map<string, () => void>([
+    [RESET, this.reset],
+    [TRUNCATED, () => this.retire(new ViewInvalidation('truncate'))],
+    [DESTROYED, () => this.retire(new ViewInvalidation('destroyed'))],
+    [RELEASED, () => this.retire(new ViewInvalidation('released'))]
+  ])
 
   retire (reason: unknown): void {
     if (this.signal.aborted) return
@@ -282,7 +328,7 @@ export class ViewGeneration<K, V> {
     this.wake = undefined
     this.abort?.[Symbol.dispose]()
     this.listener.removeAllListeners()
-    for (const type of invalidations) this.lifecycle.off(type, this.invalidate)
+    for (const [type, invalidate] of this.invalidations) this.lifecycle.off(type, invalidate)
     this.image.clear()
     this.dirty.clear()
     this.batch.clear()

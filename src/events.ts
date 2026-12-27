@@ -16,6 +16,20 @@ import {ListenerStream} from './listener-stream'
 import type {KeyIdentity, KeySpace} from './key-identity'
 import type {Session} from './session'
 
+// Node wraps once handlers in rawListeners. Invoke each wrapper independently
+// so a throwing or rejected callback cannot block another subscription.
+export function notify (listener: EventEmitter, type: string, value: unknown): void {
+  const warn = (error: unknown) => process.emitWarning(error instanceof Error ? error : String(error))
+  for (const handler of listener.rawListeners(type)) {
+    try {
+      const result = handler.call(listener, value)
+      if (result) Promise.resolve(result).catch(warn)
+    } catch (error) {
+      warn(error)
+    }
+  }
+}
+
 export namespace event {
 
   import Filter = filter.Filter
@@ -232,20 +246,6 @@ export namespace event {
     listeners: Map<MapListener<K, V>, boolean>
     lite: boolean
     filterId: number
-  }
-
-  // Node wraps once handlers in rawListeners. Invoke each wrapper independently
-  // so a throwing or rejected callback cannot block another subscription.
-  function notify (listener: EventEmitter, type: string, value: unknown): void {
-    const warn = (error: unknown) => process.emitWarning(error instanceof Error ? error : String(error))
-    for (const handler of listener.rawListeners(type)) {
-      try {
-        const result = handler.call(listener, value)
-        if (result) Promise.resolve(result).catch(warn)
-      } catch (error) {
-        warn(error)
-      }
-    }
   }
 
   /** @internal One v0 stream per cache handle. Committed memberships survive

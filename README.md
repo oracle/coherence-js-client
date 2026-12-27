@@ -6,6 +6,7 @@ the network transport.
 
 ### Features
 * Familiar `Map`-like interface for manipulating entries
+* [Read-only Continuous Query Caches](#continuous-query-caches) for local reads of a filtered result
 * Cluster-side querying and aggregation of map entries
 * Cluster-side manipulation of map entries using `EntryProcessors`
 * Registration of listeners to be notified of map mutations
@@ -308,6 +309,78 @@ await map.keys(Filters.arrayContains('hobbies', 'gardening'))
 await map.values(Filters.not(Filters.arrayContains('hobbies', 'gardening')))
 // [{name: "Fred Jones", age: 56, hobbies: ["racing", "golf"]}]
 ```
+
+#### Continuous Query Caches
+
+Use `await cache.view(predicate, options)` on a `NamedCache` or `NamedMap` to keep a
+filtered set of entries in memory. Creation waits for the server to acknowledge
+both subscriptions, return the initial query and reconcile changes observed
+during loading. The predicate is captured at creation. Use a supported stateless
+filter such as `Filters.greater` or `Filters.always()`. Event filters, paging and
+key restrictions are unsuitable as view predicates.
+
+```js
+const { Filters, Extractors } = require('@oracle/coherence')
+const scores = session.getCache('scores')
+const view = await scores.view(Filters.greater(Extractors.identity(), 10), {
+  maxEntries: 10000, maxBytes: 8 * 1024 * 1024, maxDirtyKeys: 1000
+})
+try {
+  view.on('reset', metrics => console.log('Reloading', metrics.lastCause))
+  view.on('state', metrics => console.log(metrics.state))
+  console.log(view.size, view.has('Ada'), view.get('Ada'))
+  for await (const [name, score] of view) console.log(name, score)
+} finally {
+  await view.close()
+}
+```
+
+- Reads are synchronous and local. `get` returns `undefined` for absence and
+  `null` for a present null. `has` distinguishes those cases. Changing a returned
+  key or value leaves the view unchanged. Write through the backing cache.
+- `view.entries()` and `for await ... of view` capture the current generation.
+  The first advance snapshots its row references. Ordinary updates leave this
+  iteration stable. A reset or close invalidates the iterator, so discard any
+  partial result and start a new iteration after `await view.whenReady()` succeeds.
+- **Consistency is eventual.** While `ready`, the view serves the last committed
+  data during ordinary repairs. An acknowledged write can precede its event.
+  `whenReady()` waits for a usable view and cannot guarantee read-your-writes.
+  Use a fresh server query when the result must reflect a completed write.
+- A detected event gap, truncate or repair failure withdraws the image. Reads
+  throw while `recovering`. The client rebuilds from the server and signals
+  `ready` after reconciliation. Events have no replay guarantee. Silent losses
+  can leave stale data until a reload. Set `verifyIntervalMillis` to opt into
+  periodic full reloads, which also interrupt reads.
+- Pass an `AbortSignal` as `signal` to cancel creation or close the view.
+  `close()` is idempotent and waits for cleanup. Other views and cache listeners
+  retain their subscriptions. Release, destruction and session close also end
+  the view. Reads throw and `whenReady()` rejects in `closed` and `failed`.
+
+By default a view allows 100,000 entries, 64 MiB of encoded working data and
+4,096 pending keys. `timeoutMillis` defaults to 30,000 for a synchronization
+or repair. Pending work exceeding its budget triggers recovery. Oversized
+resident results, exhausted retries or a synchronization timeout fail the
+view. Creation rejects if the initial load fails.
+
+`view.metrics` is a frozen snapshot. A `state` event carries a snapshot on
+each transition. A `reset` event carries the snapshot at the start of recovery.
+`view.ready` is shorthand for `view.state === 'ready'`.
+
+| Metric | Meaning |
+| --- | --- |
+| `state` | `ready`, `recovering`, `closed` or `failed` |
+| `residentEntries` | Published rows, zero while unavailable |
+| `residentBytes` | ASCII key identities including cache prefix and base64, plus encoded values |
+| `pendingKeys` | Distinct keys queued or in flight, counting a repeated key once |
+| `resyncCount` | Successful full reloads after the initial load |
+| `lastCause` | Most recent recovery trigger or capacity failure, initially `undefined` |
+
+The working byte budget also covers queued keys and staged rows. It excludes
+JavaScript object overhead, caller-owned copies and references retained by open
+iterators. Finish or break out of iterations promptly.
+
+See the runnable [JavaScript](test/view/example.js) and [TypeScript](test/view/example.mts)
+examples and [write churn comparison](test/view/README.md).
 
 #### Aggregation
 

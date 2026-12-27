@@ -103,7 +103,9 @@ concurrent remote destroy because that overlap can stall older v0 servers
 
 The [offline cases](../view-recovery-tests.js) cover interruption of a later query
 chunk, generation retirement during reload, bounded retries, overload, capacity,
-periodic synchronization and cleanup. The view remains internal until #210.
+periodic synchronization and cleanup. The [public API tests](../view-api-tests.js)
+check local reads, metrics, detached values and iteration across resets. See the
+[examples and write churn comparison](../view/README.md) for standalone usage.
 
 Matching event bytes alone cannot establish binary pass-through. See the
 [split-member observations](https://github.com/oracle/coherence/issues/217#issuecomment-8102823642)

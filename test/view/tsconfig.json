@@ -1,0 +1,10 @@
+{
+  "compilerOptions": {
+    "target": "es2022",
+    "module": "node16",
+    "types": ["node"],
+    "strict": true,
+    "noEmit": true
+  },
+  "files": ["types.ts", "example.mts"]
+}

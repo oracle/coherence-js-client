@@ -93,7 +93,7 @@ async function concurrent ({ cache, source, expect, masks }) {
     }
   }
 
-  const loading = cache.bootstrapView(scores)
+  const loading = cache.view(scores)
   // Hold each real ACK until a second session has delivered a change.
   const first = await responses.next()
   const id = stream.pending.request.getFilterid()
@@ -114,7 +114,7 @@ async function concurrent ({ cache, source, expect, masks }) {
   const view = await loading
   try {
     assert.deepEqual(queries, [undefined, new Set(['before', 'b', 'a', 'enter']), new Set(['a'])])
-    const result = new Map(view.entries())
+    const result = new Map(await Array.fromAsync(view))
     assert.deepEqual(result, new Map([['a', 17], ['enter', 14], ['unaffected', 99]]))
     assert.deepEqual(result, await fresh(cache, scores))
   } finally {

@@ -1,0 +1,46 @@
+/*
+ * Copyright (c) 2026, Oracle and/or its affiliates.
+ *
+ * Licensed under the Universal Permissive License v 1.0 as shown at
+ * https://oss.oracle.com/licenses/upl.
+ */
+
+import { Filters } from '../../lib'
+import type { NamedCache, ViewMetrics, ViewOptions, ViewState } from '../../lib'
+
+// Compile against the generated public declarations. Do not execute this file.
+export async function check (cache: NamedCache<number, string>, options: ViewOptions): Promise<void> {
+  const view = await cache.view(Filters.always(), options)
+  const state: ViewState = view.state
+  const count: number = view.size
+  const metrics: ViewMetrics = view.metrics
+  const value: string | null | undefined = view.get(1)
+  const present: boolean = view.has(1)
+  view.on('reset', snapshot => console.log(snapshot.lastCause))
+  console.log(state, count, metrics, value, present)
+  for await (const row of view) {
+    const entry: readonly [number, string | null] = row
+    console.log(entry)
+    // @ts-expect-error Rows are read-only.
+    row[1] = 'changed'
+  }
+  // @ts-expect-error The key is numeric.
+  view.get('1')
+  // @ts-expect-error A local read can miss or contain null.
+  const required: string = view.get(1)
+  // @ts-expect-error A view cannot write to the backing map.
+  view.set(1, required)
+  // @ts-expect-error No deletion.
+  view.delete(1)
+  // @ts-expect-error No bulk mutation.
+  view.clear()
+  // @ts-expect-error No mutable cache handle.
+  view.cache.destroy()
+  // @ts-expect-error The local entry count is read-only.
+  view.size = 0
+  // @ts-expect-error Metrics are read-only snapshots.
+  view.metrics.resyncCount++
+  // @ts-expect-error No arbitrary event names.
+  view.on('insert', () => {})
+  await view.close()
+}
