@@ -167,13 +167,14 @@ describe('Public read-only continuous query cache', () => {
   })
 
   it('closes on abort before, during and after load, including during recovery', async () => {
-    const { cache } = fixture()
+    const { cache, row } = fixture()
     await assert.rejects(cache.view(all, { signal: AbortSignal.abort() }), /abort/i)
     const entered = Promise.withResolvers()
     const loading = new AbortController()
     cache.read = async function * (pass, signal) {
       entered.resolve()
       await once(signal, 'abort')
+      yield row('late', 1)
     }
     const opening = cache.view(all, { signal: loading.signal })
     await entered.promise

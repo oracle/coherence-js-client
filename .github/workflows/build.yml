@@ -83,7 +83,7 @@ jobs:
     # The test cycle compiled the client. Check its declarations once per Node version.
     - name: Check the read-only view API and TypeScript example
       if: matrix.coherence-version == '27.01-SNAPSHOT'
-      run: npx tsc -p test/view
+      run: node_modules/.bin/tsc -p test/view
     - name: Verify Java POF 1.1.0 vectors
       if: matrix.coherence-version == '27.01-SNAPSHOT'
       run: |

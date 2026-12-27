@@ -71,7 +71,7 @@ export interface ContinuousQueryCache<K, V> extends AsyncIterable<readonly [K, V
 
 // Capture the generation at entries() time, even if next() is called later.
 async function * iterate<K, V> (rows: Iterable<[K, V]>): AsyncIterableIterator<readonly [K, V]> {
-  yield * rows
+  for await (const row of rows) yield row
 }
 
 /** @internal Keep the mutable cache, emitter and worker out of the public object. */
