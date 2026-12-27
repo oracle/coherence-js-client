@@ -147,7 +147,7 @@ export class PofControls {
     const result = control(77, this.extract(value['extractor']), { type: 'String', value: value['value'] })
     if (ignoreCase) result.fields.push([2, { type: 'Compact', value: true }])
     // Java writeChar omits NUL and encodes U+FFFF with the compact -1 constant.
-    const code = escapeChar === '\uffff' ? -1 : escapeChar.charCodeAt(0)
+    const code = escapeChar === '\uffff' ? -1 : escapeChar.codePointAt(0)!
     if (code !== 0) {
       result.fields.push([3, code <= 22 ? { type: 'Compact', value: code } : { type: 'Char', value: escapeChar }])
     }

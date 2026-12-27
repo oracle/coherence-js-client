@@ -58,7 +58,8 @@ describe('POF query controls', () => {
     for (const escape of ['', 'xx', '🥁', '\ud800']) {
       assert.throws(() => keys(Filters.like(self, 'a%', escape)), /escape/)
     }
-    assert.equal(JSON.parse(JSON.stringify(Filters.like(self, '%', 'xx'))).escapeChar, '0')
+    const json = new util.JSONSerializer()
+    assert.equal(json.deserialize(json.serialize(Filters.like(self, '%', 'xx'))).escapeChar, '0')
     assert.throws(() => keys(Filters.like(self, 'a%', '!', 1)), /ignoreCase/)
     assert.throws(() => keys(Filters.like(self, 5)), /string/)
     assert.throws(() => keys(Filters.regex(self, 5)), /regex/)

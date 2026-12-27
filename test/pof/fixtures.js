@@ -21,7 +21,7 @@ module.exports = function fixtures (suite, digest) {
 }
 
 module.exports.checkFrames = function (frames, actual) {
-  assert.deepEqual(Object.keys(actual).sort(), Object.keys(frames).sort())
+  assert.deepEqual(new Set(Object.keys(actual)), new Set(Object.keys(frames)))
   const codec = new PofSerializer()
   for (const [name, bytes] of Object.entries(actual)) {
     assert.deepEqual(Buffer.from(bytes), frames[name], name)

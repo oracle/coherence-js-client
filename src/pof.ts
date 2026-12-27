@@ -161,6 +161,14 @@ class Writer extends Budget {
     else this.buffer.writeDoubleBE(value, at)
   }
 
+  private character (value: string): void {
+    if (typeof value !== 'string' || value.length !== 1 || /[\uD800-\uDFFF]/u.test(value)) {
+      throw new TypeError('Invalid POF Char')
+    }
+    this.packed(Tag.Char)
+    for (const b of Buffer.from(value)) this.byte(b)
+  }
+
   private string (value: string): void {
     if (typeof value !== 'string' || /[\uD800-\uDFFF]/u.test(value)) throw new TypeError('Invalid POF string')
     this.packed(Tag.String)
@@ -213,14 +221,7 @@ class Writer extends Budget {
       case 'Float': return this.floatingPoint(Tag.Float, v.value)
       case 'Double': return this.floatingPoint(Tag.Double, v.value)
       case 'String': return this.string(v.value)
-      case 'Char': {
-        if (typeof v.value !== 'string' || v.value.length !== 1 || /[\uD800-\uDFFF]/u.test(v.value)) {
-          throw new TypeError('Invalid POF Char')
-        }
-        this.packed(Tag.Char)
-        for (const b of Buffer.from(v.value)) this.byte(b)
-        return
-      }
+      case 'Char': return this.character(v.value)
       case 'Binary':
       case 'byte[]': return this.octets(v.type, v.value)
       case 'int[]':
