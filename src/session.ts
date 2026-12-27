@@ -18,6 +18,7 @@ import {EventEmitter} from 'events'
 import {PathLike, readFileSync} from 'fs'
 import {event} from './events'
 
+import {NearCacheGroup} from './near-cache'
 import {NamedCache, NamedCacheClient, NamedMap} from './named-cache-client'
 import {util} from './util'
 import {PofContext, PofType} from './pof-context'
@@ -502,6 +503,7 @@ export class Session
    * that the keys are of the form <cache_name>:<serialization_format>.
    */
   private caches = new Map<string, NamedCacheClient>()
+  private readonly groups = new Map<string, { fronts: NearCacheGroup, handles: Set<NamedCacheClient> }>()
 
   /**
    * The {@link Options} used to create this {@link Session}.
@@ -768,7 +770,10 @@ export class Session
 
     let namedCache = this.caches.get(cacheKey)
     if (!namedCache) {
-      namedCache = new NamedCacheClient(name, this, serializer)
+      const group = this.groups.get(name) ?? { fronts: new NearCacheGroup(), handles: new Set<NamedCacheClient>() }
+      namedCache = new NamedCacheClient(name, this, serializer, group.fronts)
+      group.handles.add(namedCache)
+      this.groups.set(name, group)
       this.setupEventHandlers(namedCache)
       this.caches.set(cacheKey, namedCache)
     }
@@ -847,20 +852,23 @@ export class Session
   private setupEventHandlers (cache: NamedCacheClient) {
     const self = this
     cache.on(event.MapLifecycleEvent.DESTROYED, (cacheName: string) => {
-      // A second format's delayed destroy event must not evict a newly opened handle.
-      if (self.caches.get(Session.makeCacheKey(cacheName, cache.getSerializer().format)) !== cache) return
-      // Destroy affects all formats of this cache. Cache names can themselves contain ':'.
-      let removed = false
-      for (const [key, handle] of self.caches) {
-        if (handle.name === cacheName) {
-          self.caches.delete(key)
-          removed = true
-        }
+      const group = self.groups.get(cacheName)
+      if (!group?.handles.has(cache)) return
+      // Retire every format before a callback can reopen the same name.
+      self.groups.delete(cacheName)
+      for (const handle of group.handles) {
+        self.caches.delete(Session.makeCacheKey(cacheName, handle.getSerializer().format))
       }
-      if (removed) self.emit(event.MapLifecycleEvent.DESTROYED, cacheName)
+      for (const handle of group.handles) {
+        if (handle !== cache) handle.notifyDestroyed()
+      }
+      self.emit(event.MapLifecycleEvent.DESTROYED, cacheName)
     })
 
     cache.on(event.MapLifecycleEvent.RELEASED, (cacheName: string, format: string) => {
+      const group = self.groups.get(cacheName)
+      if (!group?.handles.delete(cache)) return
+      if (!group.handles.size) self.groups.delete(cacheName)
       self.caches.delete(Session.makeCacheKey(cacheName, format))
       self.emit(event.MapLifecycleEvent.RELEASED, cacheName, format)
     })
@@ -1203,4 +1211,3 @@ export class CoherenceResolver implements experimental.Resolver {
     return socket
   }
 }
-

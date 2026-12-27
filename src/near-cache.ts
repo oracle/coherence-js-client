@@ -6,9 +6,9 @@
  */
 
 import type { EventEmitter } from 'node:events'
-import { event } from './events'
+import { event, InvalidationListener } from './events'
 import { Filters } from './filters'
-import type { KeyIdentity } from './key-identity'
+import type { KeyIdentity, KeySpace } from './key-identity'
 import type { NamedCacheClient } from './named-cache-client'
 import { NearLoader, NearStore } from './near-store'
 import { PofKeyMap } from './pof-key-map'
@@ -27,9 +27,22 @@ export interface NearCacheOptions {
   ttlMillis?: number
 }
 
+/** Frozen counters for one handle and its current resident footprint. */
+export interface NearCacheStats {
+  readonly hits: number
+  readonly misses: number
+  readonly bypasses: number
+  readonly evictions: number
+  readonly expirations: number
+  readonly invalidations: number
+  readonly residentEntries: number
+  readonly residentBytes: number
+}
+
 /** A separately closable, eventually consistent read handle. Use the backing
  * map for writes, queries and reads that must go to the server. */
 export interface NearCache<K, V> {
+  readonly stats: NearCacheStats
   get (key: K): Promise<V | null>
   getOrDefault (key: K, defaultValue: V): Promise<V | null>
   getAll (keys: Iterable<K>): Promise<Map<K, V>>
@@ -39,13 +52,38 @@ export interface NearCache<K, V> {
 const { RESET, READY } = event.ListenerLifecycleEvent
 const { DESTROYED, RELEASED, TRUNCATED } = event.MapLifecycleEvent
 
+/** @internal Shared by the formats of one cache during one session lifetime.
+ * The outgoing protobuf owns the exact keys. Never iterate caller input twice
+ * or infer a different serializer's identity from those bytes. */
+export class NearCacheGroup {
+  private readonly stores = new Map<NearStore, KeySpace>()
+
+  attach (store: NearStore, space: KeySpace): () => void {
+    this.stores.set(store, space)
+    return () => this.stores.delete(store)
+  }
+
+  invalidate (space: KeySpace, keys?: () => Uint8Array[]): void {
+    if (!this.stores.size) return
+    const ids = keys?.().map(key => space.wireIdentity(key))
+    for (const [store, owner] of this.stores) {
+      if (owner === space && ids?.length) {
+        for (const id of ids) store.invalidate(id)
+      } else {
+        store.reset()
+      }
+    }
+  }
+}
+
 /** @internal The cache owns the event stream. This handle owns one listener. */
 export async function openNear<K, V> (cache: NamedCacheClient<K, V>, lifecycle: EventEmitter,
-                                      load: NearLoader, options: NearCacheOptions = {}): Promise<NearCache<K, V>> {
+                                      group: NearCacheGroup, load: NearLoader, options: NearCacheOptions = {}): Promise<NearCache<K, V>> {
   if (!cache.active) throw new Error('Cache is inactive')
   if (options.mode !== undefined && options.mode !== 'invalidate') throw new TypeError('Unsupported near cache mode')
   const store = new NearStore(options, load)
-  const listener = new event.MapListener<K, V>()
+  const detach = group.attach(store, cache.keySpace)
+  const listener = new InvalidationListener<K, V>()
   const selector = Filters.always()
   let cleanup: Promise<void> | undefined
 
@@ -55,6 +93,7 @@ export async function openNear<K, V> (cache: NamedCacheClient<K, V>, lifecycle: 
 
   function close (): Promise<void> {
     if (!cleanup) {
+      detach()
       store.close()
       listener.removeAllListeners()
       lifecycle.off(TRUNCATED, truncate)
@@ -115,7 +154,10 @@ export async function openNear<K, V> (cache: NamedCacheClient<K, V>, lifecycle: 
   async function getOrDefault (key: K, fallback: V | null): Promise<V | null> {
     check()
     const id = identity(key)
-    if (!id) return cache.getOrDefault(key, fallback)
+    if (!id) {
+      store.bypass(1)
+      return cache.getOrDefault(key, fallback)
+    }
     const bytes = (await store.read(new Set([id]), false)).get(id)
     return bytes ? decode(bytes) : fallback
   }
@@ -129,6 +171,7 @@ export async function openNear<K, V> (cache: NamedCacheClient<K, V>, lifecycle: 
       if (id) ids.add(id)
       else bypass.push(key)
     }
+    store.bypass(bypass.length)
     const [rows, result] = await Promise.all([
       store.read(ids, true),
       bypass.length ? cache.getAll(bypass) : new PofKeyMap<K, V>(cache.keySpace)
@@ -137,5 +180,9 @@ export async function openNear<K, V> (cache: NamedCacheClient<K, V>, lifecycle: 
     return result
   }
 
-  return Object.freeze({ get: (key: K) => getOrDefault(key, null), getOrDefault, getAll, close })
+  return Object.freeze({
+    get stats () { return store.stats },
+    get: (key: K) => getOrDefault(key, null),
+    getOrDefault, getAll, close
+  })
 }

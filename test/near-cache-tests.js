@@ -120,6 +120,8 @@ describe('Invalidating near cache', () => {
     const fresh = near.get('🥁')
     single[3].found(5)
     assert.equal(await fresh, 5)
+    assert.equal(near.stats.bypasses, 3)
+    assert.equal(near.stats.misses, 2)
     await near.close()
   })
 
@@ -224,6 +226,10 @@ describe('Invalidating near cache', () => {
       assert.equal(await near.get('a'), 1)
       await put('b')
       assert.deepEqual(single.map(r => r.key), ['a', 'b', 'c', 'b'])
+      assert.deepEqual(near.stats, {
+        hits: 2, misses: 4, bypasses: 0, evictions: 2, invalidations: 0,
+        expirations: 0, residentEntries: 2, residentBytes: cost * 2
+      })
       await near.close()
     }
     const tiny = await cache.near({ maxBytes: cost - 1 })
@@ -249,6 +255,8 @@ describe('Invalidating near cache', () => {
     const expired = near.get('recent')
     single[2].found(13)
     assert.equal(await expired, 13)
+    assert.equal(near.stats.expirations, 1)
+    assert.equal(near.stats.invalidations, 0)
     await near.close()
   })
 

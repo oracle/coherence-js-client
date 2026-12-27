@@ -142,6 +142,9 @@ async function recover (format, storage) {
       assert.equal(await near.get('key'), 10)
       assert.equal(await near.get('key'), 10)
       assert.equal(calls, 3)
+      assert.equal(near.stats.bypasses, 2)
+      assert.equal(near.stats.invalidations, 1)
+      assert.equal(near.stats.residentBytes, 0)
       acknowledge()
       await ready
       assert.equal(await near.get('key'), 10)
@@ -152,6 +155,9 @@ async function recover (format, storage) {
       await deleted
       assert.equal(await near.get('key'), null)
       assert.equal(calls, 5)
+      assert.equal(near.stats.misses, 3)
+      assert.equal(near.stats.hits, 2)
+      assert.equal(near.stats.invalidations, 2)
     } finally {
       await near.close()
     }
@@ -162,4 +168,134 @@ async function recover (format, storage) {
   }
 }
 
-module.exports = { run, recover }
+// Use a second session and an acknowledged listener as an event barrier.
+// Include the same-key marker after each S3 transition.
+async function changes (format, storage, events = []) {
+  const reader = new Session({ format })
+  const writer = new Session({ format })
+  const name = storage + '-near-change-' + randomUUID()
+  const cache = reader.getCache(name)
+  const source = writer.getCache(name)
+  const listener = new event.MapListener()
+  try {
+    await cache.addMapListener(listener)
+    const near = await cache.near()
+    const check = async (type, value, write) => {
+      // The public listener was registered first. Even a read started
+      // synchronously inside its callback must see the invalidation.
+      let reentrant
+      listener.once(type, () => { reentrant = near.get('k') })
+      const received = once(listener, type)
+      await write()
+      assert.equal((await received)[0].key, 'k')
+      assert.equal(await reentrant, value)
+      assert.equal(await cache.get('k'), value)
+    }
+    for (const { old: before, new: after } of events) {
+      if (before !== null) await check(INSERT, before, () => source.set('k', before))
+      if (after === null) await check(DELETE, null, () => source.delete('k'))
+      else await check(before === null ? INSERT : UPDATE, after, () => source.set('k', after))
+      await check(after === null ? INSERT : UPDATE, 31, () => source.set('k', 31))
+      await check(DELETE, null, () => source.delete('k'))
+    }
+    await check(INSERT, 41, () => source.set('k', 41))
+    await check(DELETE, null, () => source.clear())
+    await check(INSERT, 42, () => source.set('k', 42))
+    const truncated = once(cache, event.MapLifecycleEvent.TRUNCATED)
+    const inserted = once(listener, INSERT)
+    await source.truncate()
+    await source.set('k', 43)
+    await Promise.all([truncated, inserted])
+    assert.equal(near.stats.residentBytes, 0)
+    assert.equal(await near.get('k'), 43)
+    await near.close()
+    await cache.removeMapListener(listener)
+    await cache.destroy()
+  } finally {
+    await Promise.all([reader.close(), writer.close()])
+  }
+}
+
+// Delay a completed write across destroy and recreation. Its final invalidation
+// must belong to the retired handle even if the name and key are reused.
+async function lifecycle (format, storage) {
+  const reader = new Session({ format })
+  const writer = new Session({ format })
+  const name = storage + '-near-life-' + randomUUID()
+  try {
+    const cache = reader.getCache(name)
+    const source = writer.getCache(name)
+    const old = await cache.near()
+    const sent = Promise.withResolvers()
+    const put = cache.client.put.bind(cache.client)
+    cache.client.put = (request, metadata, options, callback) => {
+      put(request, metadata, options, (err, result) => {
+        if (err) sent.reject(err)
+        else sent.resolve(() => callback(null, result))
+      })
+    }
+    const pending = cache.set('a', 12)
+    const complete = await sent.promise
+    assert.equal(await old.get('a'), 12)
+    const destroyed = once(cache, event.MapLifecycleEvent.DESTROYED)
+    await source.destroy()
+    await destroyed
+    await assert.rejects(old.get('a'), /closed/)
+    const replacement = reader.getCache(name)
+    const current = await replacement.near()
+    assert.equal(await current.get('a'), null)
+    const listener = new event.MapListener()
+    await replacement.addMapListener(listener, null, true)
+    const inserted = once(listener, INSERT)
+    await replacement.set('a', 13)
+    await inserted
+    assert.equal(await current.get('a'), 13)
+    complete()
+    await pending
+    await old.close()
+    assert.equal(await current.get('a'), 13)
+    assert.equal(current.stats.hits, 1)
+    await replacement.removeMapListener(listener)
+    await replacement.release()
+    await assert.rejects(current.get('a'), /closed/)
+    const next = await reader.getCache(name).near()
+    assert.equal(await next.get('a'), 13)
+    await reader.close()
+    await assert.rejects(next.get('a'), /closed/)
+    assert.equal(next.stats.residentBytes, 0)
+    await writer.getCache(name).clear()
+  } finally {
+    await Promise.all([reader.close(), writer.close()])
+  }
+}
+
+async function siblings (storage) {
+  const session = new Session()
+  const name = storage + '-near:formats-' + randomUUID()
+  const json = session.getCache(name, 'json')
+  const pof = session.getCache(name, 'pof')
+  try {
+    await json.set('a', 'first')
+    const left = await json.near()
+    const right = await pof.near()
+    assert.equal(await left.get('a'), 'first')
+    assert.equal(await right.get('a'), 'first')
+    // Even an unrelated key must purge the other format synchronously.
+    const changed = pof.set('other', 'second')
+    assert.equal(left.stats.residentEntries, 0)
+    assert.equal(right.stats.residentEntries, 1)
+    await changed
+    await json.set('a', 'last')
+    assert.equal(right.stats.residentEntries, 0)
+    assert.equal(await right.get('a'), 'last')
+    await json.release()
+    await assert.rejects(left.get('a'), /closed/)
+    assert.equal(await right.get('a'), 'last')
+    await right.close()
+    await pof.clear()
+  } finally {
+    await session.close()
+  }
+}
+
+module.exports = { run, recover, changes, lifecycle, siblings }

@@ -6,7 +6,7 @@
  */
 
 import type { KeyIdentity } from './key-identity'
-import type { NearCacheOptions } from './near-cache'
+import type { NearCacheOptions, NearCacheStats } from './near-cache'
 
 type Rows = Map<KeyIdentity, Buffer>
 export type NearLoader = (keys: Set<KeyIdentity>, bulk: boolean) => Promise<Rows>
@@ -27,6 +27,7 @@ export class NearStore {
   private readonly maxBytes: number
   private readonly maxInFlight: number
   private readonly ttl: number
+  private readonly counts = { hits: 0, misses: 0, bypasses: 0, evictions: 0, expirations: 0, invalidations: 0 }
   private residents = 0
   private bytes = 0
   private generation = 0
@@ -42,7 +43,16 @@ export class NearStore {
     this.ttl = limit(options.ttlMillis ?? 60000)
   }
 
+  get stats (): NearCacheStats {
+    return Object.freeze({ ...this.counts, residentEntries: this.residents, residentBytes: this.bytes })
+  }
+
+  bypass (count: number): void {
+    this.counts.bypasses += count
+  }
+
   reset (): void {
+    if (!this.closed) this.counts.invalidations += this.residents
     this.generation++
     this.slots.clear()
     this.residents = 0
@@ -57,9 +67,10 @@ export class NearStore {
     this.available?.resolve()
   }
 
-  invalidate (id: KeyIdentity): void {
+  invalidate (id: KeyIdentity, reason: 'invalidations' | 'evictions' | 'expirations' = 'invalidations'): void {
     const slot = this.slots.get(id)
     if (slot && 'bytes' in slot) {
+      this.counts[reason]++
       this.residents--
       this.bytes -= id.length + slot.bytes.length
     }
@@ -70,7 +81,7 @@ export class NearStore {
     const slot = this.slots.get(id)
     if (slot && 'bytes' in slot) {
       if (performance.now() >= slot.expires) {
-        this.invalidate(id)
+        this.invalidate(id, 'expirations')
         return undefined
       }
       this.slots.delete(id)
@@ -103,10 +114,13 @@ export class NearStore {
       const slot = this.lookup(id)
       if (!slot) {
         if (this.active + misses.size >= this.maxInFlight) break
+        this.counts[this.enabled ? 'misses' : 'bypasses']++
         misses.add(id)
       } else if ('bytes' in slot) {
+        this.counts.hits++
         rows.set(id, slot.bytes)
       } else {
+        this.counts.misses++
         work.push(slot.promise.then(result => {
           const bytes = result.get(id)
           if (bytes) rows.set(id, bytes)
@@ -162,7 +176,7 @@ export class NearStore {
     this.residents++
     this.bytes += size
     while (this.residents > this.maxEntries || this.bytes > this.maxBytes) {
-      this.invalidate(this.slots.keys().next().value!)
+      this.invalidate(this.slots.keys().next().value!, 'evictions')
     }
   }
 }
