@@ -96,7 +96,7 @@ describe('POF vectors and similarity search', () => {
   })
 
   it('validates vector dimensions, metadata and finite binary32 values locally', () => {
-    for (const invalid of [[], [true], ['1'], [NaN], [Infinity], [1e50], new Float64Array([1])]) {
+    for (const invalid of [[], [true], ['1'], [Number.NaN], [Infinity], [1e50], new Float64Array([1])]) {
       assert.throws(() => new FloatVector(invalid))
     }
     for (const invalid of [[], [1.5], [-129], [128], ['1'], [false]]) assert.throws(() => new ByteVector(invalid))
@@ -107,7 +107,7 @@ describe('POF vectors and similarity search', () => {
     assert.throws(() => new DocumentChunk('x', new Map([[1, 2]])))
     assert.throws(() => new DocumentChunk('x', { [Symbol('key')]: true }))
     const bad = new FloatVector([1])
-    bad.array[0] = NaN
+    bad.array[0] = Number.NaN
     assert.throws(() => pof.serialize(bad))
     assert.throws(() => pof.serialize(new DocumentChunk('x', { bad: {} })))
   })

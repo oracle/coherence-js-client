@@ -20,12 +20,12 @@ export async function check (cache: NamedCache<bigint, DocumentChunk>): Promise<
   const byFilter: typeof rows = await cache.aggregate(Filters.always(), search)
   const distance: number = rows[0].distance
   const text: string | undefined = rows[0].value?.text
-  console.log(distance, text, byKey, byFilter)
   await cache.removeIndex(index)
   // @ts-expect-error Result keys retain the cache's key type.
   const invalid: string = rows[0].key
+  console.log(distance, text, byKey, byFilter, invalid)
   // @ts-expect-error A document accepts only a float vector.
-  new DocumentChunk('first', {}, new ByteVector([1, 0]))
+  await cache.set(2n, new DocumentChunk('first', {}, new ByteVector([1, 0])))
   // @ts-expect-error An unknown algorithm is never a valid search option.
-  new SimilaritySearch('vector', query, 1, { algorithm: 'unsupported' })
+  await cache.aggregate(new SimilaritySearch('vector', query, 1, { algorithm: 'unsupported' }))
 }
