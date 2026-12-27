@@ -57,6 +57,9 @@ class Evidence extends EventEmitter {
 }
 
 class Subscription {
+  routes = []
+  history = new Map()
+
   constructor (cache, format, { subscriptionId, filters, view = false }) {
     this.cache = cache
     this.format = format
@@ -66,8 +69,6 @@ class Subscription {
     this.openView = view
     this.filters = filters
     this.filter = predicate(format, filters[0]?.predicate)
-    this.routes = []
-    this.history = new Map()
     this.nextGeneration()
   }
 

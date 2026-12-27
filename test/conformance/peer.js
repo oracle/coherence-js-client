@@ -26,7 +26,8 @@ function options ([host, port, cache, format, role, ...extra]) {
 
 function hello ({ format, role }, { contractVersion, protocol }) {
   if (contractVersion !== 1 || protocol !== 'v0') throw fault('UNSUPPORTED', 'Expected contract 1 and protocol v0')
-  const revision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: __dirname, encoding: 'utf8', timeout: 3000 }).trim()
+  const git = process.platform === 'win32' ? 'C:\\Program Files\\Git\\cmd\\git.exe' : '/usr/bin/git'
+  const revision = execFileSync(git, ['rev-parse', 'HEAD'], { cwd: __dirname, encoding: 'utf8', timeout: 3000 }).trim()
   const accountV1Edit = format === 'pof'
   return { contractVersion, protocol, format, role, client: { name: 'js', version, revision }, fixture,
     node: process.version, capabilities: {
@@ -69,7 +70,8 @@ async function dispatch (line, execute) {
     return op === 'close'
   } catch (error) {
     const codes = ['INVALID_REQUEST', 'UNSUPPORTED', 'INTERRUPTED', 'TIMEOUT', 'CLOSED', 'CURSOR_EXPIRED']
-    const code = error.code === 4 ? 'TIMEOUT' : codes.includes(error.code) ? error.code : 'RPC'
+    const mapped = error.code === 4 ? 'TIMEOUT' : error.code
+    const code = codes.includes(mapped) ? mapped : 'RPC'
     const phase = typeof op === 'string' ? op : 'request'
     await send({ ok: false, error: { code, message: error.message, phase } })
     if (code === 'TIMEOUT' || (op === 'close' && code !== 'INVALID_REQUEST')) throw error

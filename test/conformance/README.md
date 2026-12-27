@@ -55,12 +55,14 @@ env -u COHERENCE_VERSION python3 -B test/conformance/matrix.py "$fixtures" /path
 
 ## Invoke a peer from the joint runner
 
-The S4 v1 contract used here has SHA-256
+The [S4 v1 contract](https://github.com/oracle/coherence/issues/219#issuecomment-8110922453) used here has SHA-256
 `f893d54696944c7536bb0e99b48b4847b1804cf7ddf047d3a747e9a7666b2176`.
 It is separate from the S1 1.1.0 wire manifest with SHA-256
 `dfff94c06b9dc453cb5e7ffbdc80435aeb95841a749d1aa83bb58c6ebdda3c19`.
 
-Use a checkout at the revision being tested. Run `npm ci` and `npm run compile`
+Use a checkout at the revision being tested. The peer reads the revision
+with `/usr/bin/git` on Linux and macOS or the standard Git for Windows
+installation in `C:\Program Files\Git\cmd`. Run `npm ci` and `npm run compile`
 once. For each role, start a separate process using the plaintext proxy in the
 default scope. Use a fresh cache named `pof-s4-<runId>-scores` or
 `java-s4-<runId>-evolution` (letters, digits, hyphen and underscore). The prefix
