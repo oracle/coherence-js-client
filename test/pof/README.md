@@ -160,6 +160,12 @@ The suite also checks all eight S3 transitions with same-key markers, reads
 from a public listener, clear, truncate with immediate insertion, sibling
 formats and a held write callback across destroy and same-name recreation.
 
+The [encoded near checks](encoded-live-tests.js) run in CI and locally with
+`--live`. They read an unknown POF type on matching storage and use a Java
+Account when conversion is required. They also check framed null, remote
+invalidation, full callbacks without local bindings, reconnect, truncate and
+server-side `hasEntry` comparisons for JSON and POF on both storage services.
+
 The [view checks](view-live-tests.js) run with JSON and POF sessions on both services.
 They hold each subscription acknowledgement until a second writer delivers an event, then
 change entries during the initial query and a repair. They compare the complete result with

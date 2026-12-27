@@ -8,10 +8,16 @@
 import type { KeyIdentity } from './key-identity'
 import type { NearCacheOptions, NearCacheStats } from './near-cache'
 
-type Rows = Map<KeyIdentity, Buffer>
-export type NearLoader = (keys: Set<KeyIdentity>, bulk: boolean) => Promise<Rows>
-type Resident = { bytes: Buffer, expires: number }
-type Fill = PromiseWithResolvers<Rows>
+/** @internal A validated row. Typed reads decode a copy, encoded reads share an immutable frame. */
+export interface NearValue<T> {
+  readonly size: number
+  read (): T
+}
+
+type Rows<T> = Map<KeyIdentity, NearValue<T>>
+export type NearLoader<T> = (keys: Set<KeyIdentity>, bulk: boolean) => Promise<Rows<T>>
+type Resident<T> = { value: NearValue<T>, expires: number }
+type Fill<T> = PromiseWithResolvers<Rows<T>>
 
 function limit (value: number): number {
   if (!Number.isSafeInteger(value) || value < 1) throw new RangeError('Near cache limits must be positive integers')
@@ -20,9 +26,9 @@ function limit (value: number): number {
 
 /** @internal Pending keys share the LRU order with residents. A slow fill
  * cannot displace newer reads merely because its response arrived last. */
-export class NearStore {
-  private readonly slots = new Map<KeyIdentity, Resident | Fill>()
-  private readonly reads = new Set<Fill>()
+export class NearStore<T> {
+  private readonly slots = new Map<KeyIdentity, Resident<T> | Fill<T>>()
+  private readonly reads = new Set<Fill<T>>()
   private readonly maxEntries: number
   private readonly maxBytes: number
   private readonly maxInFlight: number
@@ -36,7 +42,7 @@ export class NearStore {
   private closed = false
   enabled = false
 
-  constructor (options: NearCacheOptions, private readonly load: NearLoader) {
+  constructor (options: NearCacheOptions, private readonly load: NearLoader<T>) {
     this.maxEntries = limit(options.maxEntries ?? 1000)
     this.maxBytes = limit(options.maxBytes ?? 16 * 1024 * 1024)
     this.maxInFlight = limit(options.maxInFlight ?? 256)
@@ -69,17 +75,17 @@ export class NearStore {
 
   invalidate (id: KeyIdentity, reason: 'invalidations' | 'evictions' | 'expirations' = 'invalidations'): void {
     const slot = this.slots.get(id)
-    if (slot && 'bytes' in slot) {
+    if (slot && 'value' in slot) {
       this.counts[reason]++
       this.residents--
-      this.bytes -= id.length + slot.bytes.length
+      this.bytes -= slot.value.size
     }
     this.slots.delete(id)
   }
 
-  private lookup (id: KeyIdentity): Resident | Fill | undefined {
+  private lookup (id: KeyIdentity): Resident<T> | Fill<T> | undefined {
     const slot = this.slots.get(id)
-    if (slot && 'bytes' in slot) {
+    if (slot && 'value' in slot) {
       if (performance.now() >= slot.expires) {
         this.invalidate(id, 'expirations')
         return undefined
@@ -90,8 +96,8 @@ export class NearStore {
     return slot
   }
 
-  async read (remaining: Set<KeyIdentity>, bulk: boolean): Promise<Rows> {
-    const rows: Rows = new Map()
+  async read (remaining: Set<KeyIdentity>, bulk: boolean): Promise<Rows<T>> {
+    const rows: Rows<T> = new Map()
     while (remaining.size) {
       if (this.closed) throw new Error('Near cache closed')
       const work = this.plan(remaining, rows, bulk)
@@ -107,7 +113,7 @@ export class NearStore {
     return rows
   }
 
-  private plan (remaining: Set<KeyIdentity>, rows: Rows, bulk: boolean): Promise<void>[] {
+  private plan (remaining: Set<KeyIdentity>, rows: Rows<T>, bulk: boolean): Promise<void>[] {
     const work: Promise<void>[] = []
     const misses = new Set<KeyIdentity>()
     for (const id of remaining) {
@@ -116,14 +122,14 @@ export class NearStore {
         if (this.active + misses.size >= this.maxInFlight) break
         this.counts[this.enabled ? 'misses' : 'bypasses']++
         misses.add(id)
-      } else if ('bytes' in slot) {
+      } else if ('value' in slot) {
         this.counts.hits++
-        rows.set(id, slot.bytes)
+        rows.set(id, slot.value)
       } else {
         this.counts.misses++
         work.push(slot.promise.then(result => {
-          const bytes = result.get(id)
-          if (bytes) rows.set(id, bytes)
+          const value = result.get(id)
+          if (value) rows.set(id, value)
         }))
       }
       remaining.delete(id)
@@ -132,8 +138,8 @@ export class NearStore {
     return work
   }
 
-  private start (ids: Set<KeyIdentity>, bulk: boolean, rows: Rows): Promise<void> {
-    const fill = Promise.withResolvers<Rows>()
+  private start (ids: Set<KeyIdentity>, bulk: boolean, rows: Rows<T>): Promise<void> {
+    const fill = Promise.withResolvers<Rows<T>>()
     this.active += ids.size
     this.reads.add(fill)
     if (this.enabled) {
@@ -141,17 +147,17 @@ export class NearStore {
     }
     void this.fetch(ids, bulk, fill)
     return fill.promise.then(result => {
-      for (const [id, bytes] of result) rows.set(id, bytes)
+      for (const [id, value] of result) rows.set(id, value)
     })
   }
 
-  private async fetch (ids: Set<KeyIdentity>, bulk: boolean, fill: Fill): Promise<void> {
+  private async fetch (ids: Set<KeyIdentity>, bulk: boolean, fill: Fill<T>): Promise<void> {
     const generation = this.generation
     try {
       const result = await this.load(ids, bulk)
       if (this.enabled && generation === this.generation) {
-        for (const [id, bytes] of result) {
-          if (this.slots.get(id) === fill) this.retain(id, bytes)
+        for (const [id, value] of result) {
+          if (this.slots.get(id) === fill) this.retain(id, value)
         }
       }
       fill.resolve(result)
@@ -169,10 +175,10 @@ export class NearStore {
     }
   }
 
-  private retain (id: KeyIdentity, bytes: Buffer): void {
-    const size = id.length + bytes.length
+  private retain (id: KeyIdentity, value: NearValue<T>): void {
+    const { size } = value
     if (size > this.maxBytes) return
-    this.slots.set(id, { bytes, expires: performance.now() + this.ttl })
+    this.slots.set(id, { value, expires: performance.now() + this.ttl })
     this.residents++
     this.bytes += size
     while (this.residents > this.maxEntries || this.bytes > this.maxBytes) {

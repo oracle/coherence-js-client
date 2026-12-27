@@ -5,7 +5,7 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
-import type { NamedMap, NearCache, NearCacheOptions, NearCacheStats } from '../../lib'
+import type { PofFrame, NamedMap, NearCache, NearCacheOptions, NearCacheStats } from '../../lib'
 
 // Check the consumer-facing declarations without opening a connection.
 export async function check (map: NamedMap<string, number>): Promise<void> {
@@ -29,4 +29,12 @@ export async function check (map: NamedMap<string, number>): Promise<void> {
   // @ts-expect-error Writes go through the ordinary cache.
   await near.set('one', 2)
   await near.close()
+
+  const raw: NearCache<string, PofFrame> = await map.encoded().near(options)
+  const frame: PofFrame | null = await raw.get('one')
+  const frames: Map<string, PofFrame> = await raw.getAll(['one'])
+  console.log(frame?.toBuffer(), frames.size)
+  // @ts-expect-error Typed default values cannot be mixed into encoded reads.
+  await raw.getOrDefault('one', 1)
+  await raw.close()
 }
