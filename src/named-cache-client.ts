@@ -26,8 +26,9 @@ import { PofKeyMap } from './pof-key-map'
 import { processor } from './processors'
 import { Session } from './session'
 import { util } from './util'
-import { ViewGeneration, ViewOptions } from './view-generation'
-import { LiveView, LiveViewOptions } from './live-view'
+import { ContinuousQueryCache, openView, ViewOptions } from './continuous-query-cache'
+import { ViewGeneration } from './view-generation'
+import { LiveView } from './live-view'
 import AbstractDoubleAggregator = aggregator.AbstractDoubleAggregator
 import EntryAggregator = aggregator.EntryAggregator
 import PriorityAggregator = aggregator.PriorityAggregator
@@ -68,6 +69,13 @@ type ListenerSelector<K> = K | Filter | null
  *
  */
 export interface NamedMap<K, V> {
+
+  /**
+   * Create a read-only local view of entries matching a stateless predicate.
+   * Resolves after listener acknowledgement, initial load and reconciliation.
+   * Close the view when it is no longer needed.
+   */
+  view (predicate: Filter, options?: ViewOptions): Promise<ContinuousQueryCache<K, V>>
 
   /** Access already framed values on this POF map. Throws for other formats. */
   encoded (): EncodedPofMap<K>
@@ -1054,13 +1062,17 @@ export class NamedCacheClient<K = any, V = any>
     })
   }
 
+  view (predicate: Filter, options?: ViewOptions): Promise<ContinuousQueryCache<K, V>> {
+    return openView(this, predicate, options)
+  }
+
   /** @internal One acknowledged subscription and snapshot generation. */
   async bootstrapView (predicate: Filter, options?: ViewOptions): Promise<ViewGeneration<K, V>> {
     return new ViewGeneration(this, this.serializer, this.internalEmitter, predicate, options).start()
   }
 
   /** @internal Start a managed view. Its owner can cancel even during initial load. */
-  createView (predicate: Filter, options?: LiveViewOptions): LiveView<K, V> {
+  createView (predicate: Filter, options?: ViewOptions): LiveView<K, V> {
     if (!this.active) throw new Error('Cache is inactive')
     return LiveView.start(this, this.serializer, this.internalEmitter, predicate, options)
   }

@@ -80,7 +80,10 @@ jobs:
     - run: npm run test-cycle
     # run tests using TLS
     - run: npm run test-cycle-tls
-    # The test cycle compiled the client. Replay the pinned S1 pack once per Node version.
+    # The test cycle compiled the client. Check its declarations once per Node version.
+    - name: Check the read-only view API and TypeScript example
+      if: matrix.coherence-version == '27.01-SNAPSHOT'
+      run: npx tsc -p test/view
     - name: Verify Java POF 1.1.0 vectors
       if: matrix.coherence-version == '27.01-SNAPSHOT'
       run: |

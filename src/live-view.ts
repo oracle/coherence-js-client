@@ -7,20 +7,16 @@
 
 import { addAbortListener, EventEmitter } from 'node:events'
 import { setTimeout as delay } from 'node:timers/promises'
-import { event } from './events'
+import type { ViewMetrics, ViewOptions, ViewState } from './continuous-query-cache'
+import { event, notify } from './events'
 import type { filter } from './filters'
 import type { NamedCacheClient } from './named-cache-client'
 import type { util } from './util'
-import { limit, ViewCapacityError, ViewGeneration, ViewOptions, ViewOverloadError } from './view-generation'
+import { limit, ViewCapacityError, ViewGeneration, ViewInvalidation, ViewOverloadError } from './view-generation'
 import { ViewPredicate } from './view-predicate'
 
-export interface LiveViewOptions extends ViewOptions {
-  /** Periodic full synchronization for changes that emitted no event. Off by default. */
-  verifyIntervalMillis?: number
-}
-
 const { DESTROYED, RELEASED } = event.MapLifecycleEvent
-const verification = new Error('Periodic view verification')
+const verification = new ViewInvalidation('verification')
 
 /**
  * @internal One worker per view, with at most one generation and one read
@@ -35,7 +31,12 @@ export class LiveView<K, V> {
   private readonly signal = this.controller.signal
   private readonly abort?: Disposable
   private worker?: Promise<void>
+  readonly events = new EventEmitter()
+  private active?: ViewGeneration<K, V>
   private published?: ViewGeneration<K, V>
+  private terminal?: 'failed' | 'closed'
+  private synchronized = 0
+  private lastCause?: string
   private waiting?: PromiseWithResolvers<void>
   private deadline?: NodeJS.Timeout
   private expiresAt = 0
@@ -44,7 +45,7 @@ export class LiveView<K, V> {
   private publishedAt = 0
 
   static start<K, V> (cache: NamedCacheClient<K, V>, serializer: util.Serializer, lifecycle: EventEmitter,
-                      predicate: filter.Filter, options: LiveViewOptions = {}): LiveView<K, V> {
+                      predicate: filter.Filter, options: ViewOptions = {}): LiveView<K, V> {
     const view = new LiveView(cache, serializer, lifecycle, predicate, options)
     view.armDeadline()
     view.worker = view.run().catch(error => view.stop(error))
@@ -52,7 +53,7 @@ export class LiveView<K, V> {
   }
 
   private constructor (private readonly cache: NamedCacheClient<K, V>, private readonly serializer: util.Serializer,
-                       private readonly lifecycle: EventEmitter, predicate: filter.Filter, options: LiveViewOptions) {
+                       private readonly lifecycle: EventEmitter, predicate: filter.Filter, options: ViewOptions) {
     const { signal, verifyIntervalMillis, ...limits } = options
     signal?.throwIfAborted()
     this.timeout = limit(limits.timeoutMillis ?? 30000)
@@ -61,7 +62,32 @@ export class LiveView<K, V> {
     this.options = { ...limits, signal: this.signal }
     this.lifecycle.prependListener(DESTROYED, this.destroy)
     this.lifecycle.prependListener(RELEASED, this.release)
-    if (signal) this.abort = addAbortListener(signal, () => this.stop(signal.reason))
+    if (signal) this.abort = addAbortListener(signal, () => this.stop(signal.reason, 'closed'))
+  }
+
+  get state (): ViewState {
+    return this.terminal ?? (this.ready ? 'ready' : 'recovering')
+  }
+
+  get metrics (): ViewMetrics {
+    return Object.freeze({
+      state: this.state,
+      residentEntries: this.published?.size ?? 0,
+      residentBytes: this.published?.residentBytes ?? 0,
+      pendingKeys: this.active?.pendingKeys ?? 0,
+      resyncCount: Math.max(0, this.synchronized - 1),
+      lastCause: this.lastCause
+    })
+  }
+
+  private changed (reset = false): void {
+    const metrics = this.metrics
+    // Do not run user callbacks inside the listener stream or a commit.
+    queueMicrotask(() => {
+      notify(this.events, 'state', metrics)
+      if (reset) notify(this.events, 'reset', metrics)
+      if (metrics.state === 'closed' || metrics.state === 'failed') this.events.removeAllListeners()
+    })
   }
 
   get ready (): boolean {
@@ -75,15 +101,20 @@ export class LiveView<K, V> {
     return this.waiting.promise
   }
 
-  entries (): IterableIterator<[K, V]> {
+  get current (): ViewGeneration<K, V> {
     this.signal.throwIfAborted()
     if (!this.published) throw new Error('View is not synchronized')
-    return this.published.entries()
+    return this.published
+  }
+
+  entries (): IterableIterator<[K, V]> {
+    return this.current.entries()
   }
 
   private async run (): Promise<void> {
     while (!this.signal.aborted) {
       const generation = new ViewGeneration(this.cache, this.serializer, this.lifecycle, this.predicate, this.options)
+      this.active = generation
       const reset = addAbortListener(generation.signal, () => this.withdraw(generation))
       try {
         await generation.start(() => this.publish(generation))
@@ -109,6 +140,8 @@ export class LiveView<K, V> {
     this.deadline = undefined
     this.publishedAt = performance.now()
     this.published = generation
+    this.synchronized++
+    if (this.synchronized > 1) this.changed()
     this.waiting?.resolve()
     this.waiting = undefined
     if (this.interval) {
@@ -118,11 +151,22 @@ export class LiveView<K, V> {
   }
 
   private withdraw (generation: ViewGeneration<K, V>): void {
+    this.active = undefined
     if (this.published !== generation) return
     this.published = undefined
     clearTimeout(this.verify)
     if (generation.caughtUpSince(this.publishedAt)) this.failures = 0
-    if (!this.signal.aborted) this.armDeadline()
+    const reason = generation.signal.reason
+    if (this.signal.aborted || reason instanceof ViewCapacityError) return
+    if (reason instanceof ViewInvalidation) {
+      // The owner handles these terminal transitions in the same event turn.
+      if (reason.kind === 'released' || reason.kind === 'destroyed') return
+      this.lastCause = reason.kind
+    } else {
+      this.lastCause = reason instanceof ViewOverloadError ? 'overload' : 'reconciliation'
+    }
+    this.armDeadline()
+    this.changed(true)
   }
 
   private armDeadline (): void {
@@ -143,12 +187,15 @@ export class LiveView<K, V> {
     await delay(millis, undefined, { signal: this.signal })
   }
 
-  private readonly destroy = (): void => this.stop(new Error('Backing cache destroyed'))
-  private readonly release = (): void => this.stop(new Error('Backing cache released'))
+  private readonly destroy = (): void => this.stop(new Error('Backing cache destroyed'), 'closed')
+  private readonly release = (): void => this.stop(new Error('Backing cache released'), 'closed')
 
-  private stop (reason: unknown): void {
+  private stop (reason: unknown, state: 'failed' | 'closed' = 'failed'): void {
     if (this.signal.aborted) return
+    this.terminal = state
+    if (reason instanceof ViewCapacityError) this.lastCause = 'capacity'
     this.controller.abort(reason)
+    this.changed()
     clearTimeout(this.deadline)
     clearTimeout(this.verify)
     this.abort?.[Symbol.dispose]()
@@ -159,7 +206,7 @@ export class LiveView<K, V> {
   }
 
   async close (): Promise<void> {
-    this.stop(new Error('View closed'))
+    this.stop(new Error('View closed'), 'closed')
     await this.worker
   }
 }
