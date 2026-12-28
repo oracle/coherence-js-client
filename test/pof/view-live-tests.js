@@ -16,9 +16,9 @@ const { events, masks } = require('./manifest')(readFileSync(process.env.S1_MANI
 // Pause the first snapshot after reading its rows but before reporting EOF.
 // A second session changes membership, so publication must await repair.
 async function paused (cache, predicate, write) {
-  const entries = cache.streamEntries.bind(cache)
+  const entries = cache.streamViewEntries.bind(cache)
   const queries = []
-  cache.streamEntries = async function * (filter, signal) {
+  cache.streamViewEntries = async function * (filter, signal) {
     queries.push(filter.keys)
     yield * entries(filter, signal)
     if (queries.length === 1) await write()

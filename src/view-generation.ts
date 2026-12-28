@@ -285,7 +285,7 @@ export class ViewGeneration<K, V> {
 
   private async scan (query: filter.Filter, target: Map<KeyIdentity, Buffer>, requested?: Set<KeyIdentity>): Promise<void> {
     this.check()
-    for await (const row of this.cache.streamEntries(query, this.signal)) {
+    for await (const row of this.cache.streamViewEntries(query, this.signal)) {
       this.check()
       const id = row.identity
       if (!row.valueBytes.length) throw new Error('Missing value in view response')

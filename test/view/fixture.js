@@ -29,7 +29,7 @@ function fixture (serializer = json) {
       assert.equal(listener, this.listener)
       this.listener = undefined
     },
-    async * streamEntries (query, signal) {
+    async * streamViewEntries (query, signal) {
       queries.push(query)
       yield * this.read(queries.length, signal)
     },

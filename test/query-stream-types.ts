@@ -1,0 +1,20 @@
+/*
+ * Copyright (c) 2026, Oracle and/or its affiliates.
+ *
+ * Licensed under the Universal Permissive License v 1.0 as shown at
+ * https://oss.oracle.com/licenses/upl.
+ */
+
+import {
+  Filters, InverseComparator, type MapEntry, type NamedMap, type QueryStreamOptions
+} from '../lib'
+
+export function check (map: NamedMap<number, string | null>, signal: AbortSignal) {
+  const options: QueryStreamOptions = { comparator: new InverseComparator(), signal }
+  const values: AsyncIterable<string | null> = map.streamValues(Filters.always(), options)
+  const entries: AsyncIterable<MapEntry<number, string | null>> = map.streamEntries()
+  const keys: AsyncIterable<number> = map.streamKeys(undefined, { signal })
+  // @ts-expect-error The keySet RPC has no comparator.
+  map.streamKeys(Filters.always(), { comparator: options.comparator })
+  return { entries, keys, values }
+}

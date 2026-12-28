@@ -67,9 +67,9 @@ async function concurrent ({ cache, source, expect, masks }) {
     else acknowledge(response)
   }
 
-  const entries = cache.streamEntries.bind(cache)
+  const entries = cache.streamViewEntries.bind(cache)
   const queries = []
-  cache.streamEntries = async function * (predicate, signal) {
+  cache.streamViewEntries = async function * (predicate, signal) {
     assert.deepEqual(masks, [[0x14, true], [0x29, false]])
     queries.push(predicate.keys)
     for await (const row of entries(predicate, signal)) {
