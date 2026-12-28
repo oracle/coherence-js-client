@@ -6,7 +6,7 @@
 
 const assert = require('node:assert/strict')
 const { describe, it } = require('mocha')
-const { util, Filters, Extractors, Processors } = require('../lib')
+const { util, filter, Filters, Extractors, Processors } = require('../lib')
 const { PofContext } = require('../lib/pof-context')
 const { PofSerializer } = require('../lib/pof')
 const fixtures = require('./pof/fixtures')
@@ -28,8 +28,8 @@ describe('POF query controls', () => {
       containsAny: Filters.containsAny(self, values),
       emptyAll: Filters.containsAll(self, new Set()),
       emptyAny: Filters.containsAny(self, new Set()),
-      likeDefault: Filters.like(self, 'A%', '\0'),
-      likeZero: Filters.like(self, 'A%'),
+      likeDefault: Filters.like(self, 'A%'),
+      likeZero: Filters.like(self, 'A%', '0'),
       likeCase: Filters.like(self, 'a%', '\0', true),
       likeEscape: Filters.like(self, 'a!_%', '!', true),
       likeUnicode: Filters.like(self, 'a£_%', '£'),
@@ -54,12 +54,31 @@ describe('POF query controls', () => {
     assert.deepEqual(factory.invokeAll(Filters.always(), Processors.extract(multi)).getProcessor_asU8(), frames.extractMulti)
   })
 
-  it('keeps the JSON fallback and rejects invalid POF escapes, patterns and character bytes', () => {
-    for (const escape of ['', 'xx', '🥁', '\ud800']) {
-      assert.throws(() => keys(Filters.like(self, 'a%', escape)), /escape/)
-    }
+  it('omits the default escape and preserves an explicit zero in JSON and POF', () => {
     const json = new util.JSONSerializer()
-    assert.equal(json.deserialize(json.serialize(Filters.like(self, '%', 'xx'))).escapeChar, '0')
+    for (const like of [Filters.like, (...args) => new filter.LikeFilter(...args)]) {
+      for (const escape of [undefined, '\0', '0']) {
+        const predicate = like(self, 'A%', escape)
+        const wire = json.deserialize(json.serialize(predicate))
+        assert.equal(wire.escapeChar, escape === '0' ? '0' : undefined)
+        assert.deepEqual(keys(predicate), escape === '0' ? frames.likeZero : frames.likeDefault)
+      }
+    }
+  })
+
+  it('rejects invalid escapes at construction and after mutation in both formats', () => {
+    const json = new util.JSONSerializer()
+    for (const escape of ['', 'xx', '🥁', '\ud800', '\udfff', null, 0]) {
+      assert.throws(() => Filters.like(self, 'a%', escape), /escape/)
+      assert.throws(() => new filter.LikeFilter(self, 'a%', escape), /escape/)
+      const predicate = Filters.like(self, 'a%')
+      predicate.escapeChar = escape
+      assert.throws(() => json.serialize(predicate), /escape/)
+      assert.throws(() => keys(predicate), /escape/)
+    }
+  })
+
+  it('rejects invalid POF flags, patterns and character bytes', () => {
     assert.throws(() => keys(Filters.like(self, 'a%', '!', 1)), /ignoreCase/)
     assert.throws(() => keys(Filters.like(self, 5)), /string/)
     assert.throws(() => keys(Filters.regex(self, 5)), /regex/)

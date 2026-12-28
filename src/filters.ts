@@ -712,19 +712,27 @@ export namespace filter {
      * @param extractorOrMethod  the extractor.ValueExtractor to use by this filter or the name
      *                           of the method to invoke via reflection
      * @param pattern            the string pattern to compare the result with
-     * @param escapeChar         the escape character for escaping `%` and `_`
+     * @param escapeChar         one Java character to escape `%` and `_`. Defaults to no escape.
      * @param ignoreCase         `true` to be case-insensitive
      */
-    constructor (extractorOrMethod: extractor.ValueExtractor | string, pattern: string, escapeChar: string = '0', ignoreCase: boolean = false) {
+    constructor (extractorOrMethod: extractor.ValueExtractor | string, pattern: string, escapeChar: string = '\0', ignoreCase: boolean = false) {
       super(filterName('LikeFilter'), extractorOrMethod, pattern)
 
+      LikeFilter.validateEscape(escapeChar)
       this.escapeChar = escapeChar
       this.ignoreCase = ignoreCase
     }
 
-    /** Keep the JSON fallback while allowing POF to validate the original escape. */
+    /** @internal Validate again when serializing a mutable filter. */
+    static validateEscape (escape: string): void {
+      if (typeof escape !== 'string' || escape.length !== 1 || /[\uD800-\uDFFF]/u.test(escape)) {
+        throw new TypeError('LIKE escape must be one non-surrogate Java character')
+      }
+    }
+
     toJSON () {
-      return { ...this, escapeChar: this.escapeChar.length === 1 ? this.escapeChar : '0', ignoreCase: this.ignoreCase || false }
+      LikeFilter.validateEscape(this.escapeChar)
+      return { ...this, escapeChar: this.escapeChar === '\0' ? undefined : this.escapeChar }
     }
   }
 
@@ -1228,7 +1236,7 @@ export class Filters {
    * @param extractorOrMethod  the {@link extractor.ValueExtractor} used by this filter or the name of the method to invoke
    *                           via reflection
    * @param pattern            the string pattern to compare the result with
-   * @param escape             the escape character for escaping '%' and '_'
+   * @param escape             one Java character to escape `%` and `_`. Defaults to no escape.
    * @param ignoreCase         true to be case-insensitive
    *
    * @return a LikeFilter

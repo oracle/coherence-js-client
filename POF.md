@@ -256,9 +256,13 @@ An unsupported nested control also fails the enclosing request.
 `Processors.extract(Extractors.multi('owner,balance'))` returns an ordered array,
 such as `['Ada', 42n]`. On a missing key it returns `[null, null]`. An unknown
 property on an existing Account raises a server error. Collection filters compare
-boxed types, so `1` and `1n` select different values. For `Filters.like`, the JS
-default escape is the digit `'0'`. Pass `'\0'` for no escape, or a single
-non-surrogate Java character. See the [shared fixtures](test/pof/README.md#supplemental-java-controls).
+boxed types, so `1` and `1n` select different values.
+
+`Filters.like` and `new filter.LikeFilter` default to no escape in JSON and POF.
+For example, `'0%'` matches strings starting with zero. To retain the earlier
+JS behavior, pass the digit `'0'` explicitly as the escape. Then `'0%'` matches
+a literal percent sign. An escape must be one non-surrogate Java character.
+The Java default `'\0'` is omitted on the wire. See the [shared fixtures](test/pof/README.md#supplemental-java-controls).
 
 ### Key and POF field extraction
 
