@@ -19,6 +19,19 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 
 
+def compile_fixture(s2, deps, temp, extras):
+    """Verify edits by the JS Account v1 binding and range filters on this CE classpath."""
+    cp = s2.compile_fixture(deps, temp, [*extras, HERE / "EvolutionFixtures.java", HERE / "BetweenFixtures.java"])
+    frames = subprocess.check_output(["node", HERE / "evolution.js"], text=True, timeout=30).split()
+    subprocess.run(["java", "-cp", cp, "grpc.client.interop.EvolutionFixtures", *frames],
+                   check=True, timeout=60, stdout=sys.stderr)
+    bounds = subprocess.check_output(["java", "-cp", cp, "grpc.client.interop.BetweenFixtures"], timeout=60)
+    if bounds != (HERE / "BetweenFixtures.hex").read_bytes():
+        raise ValueError("Unexpected Java BetweenFilter frames")
+    print("Verified five Account v3 edits and five BetweenFilter frames in Java", file=sys.stderr)
+    return cp
+
+
 def add_key(s2, temp, *, versionable=False):
     # Extend the temporary registry and keep S2's instrumented Account.
     config = Path(temp) / "grpc/client/interop/conversion/pof-config.xml"
@@ -78,6 +91,7 @@ def conformance_tests(core, env, deps):
     env = dict(env, CE_SORTED_RESULTS=str(fixed).lower())
     files = ["test/pof/encoded-live-tests.js", "test/pof/width-live-tests.js", "test/pof/path-live-tests.js"]
     files.extend(["test/pof/comparator-live-tests.js", "test/pof/query-stream-live-tests.js"])
+    files.append("test/pof/between-live-tests.js")
     # The 14.1.2 line has no CE vector classes or registrations.
     if core.startswith("coherence-14.1.2-"):
         print("Skipping POF vector search on CE 14.1.2", file=sys.stderr)
@@ -109,7 +123,7 @@ def main():
         ]
         if args.live:
             extras.append(HERE / "ProcessorFixtures.java")
-        cp = s2.compile_fixture(deps, temp, extras)
+        cp = compile_fixture(s2, deps, temp, extras)
         add_key(s2, temp, versionable=args.live)
         with s2.cluster(cp, "grpc.client.interop.KeyPeer") as members:
             exchange(s2, members, json.loads(raw))

@@ -351,21 +351,21 @@ export namespace filter {
    * are equal to null, the <tt>evaluate</tt> test yields <tt>false</tt>.
    * This approach is equivalent to the way the NULL values are handled by SQL.
    */
-  export class BetweenFilter
+  export class BetweenFilter<E = number>
     extends AndFilter {
 
     /**
      * Lower bound of range.
      */
-    protected from: number
+    protected from: E
 
     /**
      * Upper bound of range.
      */
-    protected to: number
+    protected to: E
 
     /**
-     * Construct a BetweenFilter for testing "Between" condition.
+     * Include both bounds by default. Pass false for either bound to exclude it.
      *
      * @param extractorOrMethod  the {@link extractor.ValueExtractor} used by this filter or the name of the method to invoke
      *                           via reflection
@@ -374,8 +374,8 @@ export namespace filter {
      * @param includeLowerBound  a flag indicating whether values matching the lower bound evaluate to true
      * @param includeUpperBound  a flag indicating whether values matching the upper bound evaluate to true
      */
-    constructor (extractorOrMethod: extractor.ValueExtractor | string, from: number, to: number,
-                 includeLowerBound: boolean = false, includeUpperBound: boolean = false) {
+    constructor (extractorOrMethod: extractor.ValueExtractor | string, from: E, to: E,
+                 includeLowerBound: boolean = true, includeUpperBound: boolean = true) {
       super(includeLowerBound
         ? new GreaterEqualsFilter(extractorOrMethod, from)
         : new GreaterFilter(extractorOrMethod, from),
@@ -1036,7 +1036,8 @@ export class Filters {
   }
 
   /**
-   * Return a filter that tests if the extracted value is `between` the specified values (inclusive).
+   * Include both bounds by default. Pass false for either bound to exclude it.
+   * Use bigint bounds for POF Long fields.
    *
    * @param extractorOrMethod  the {@link extractor.ValueExtractor} used by this filter or the name of the method to invoke
    *                           via reflection
@@ -1047,8 +1048,8 @@ export class Filters {
    *
    * @return  a filter that tests if the extracted value is between the specified values
    */
-  static between (extractorOrMethod: extractor.ValueExtractor | string, from: number, to: number,
-                  includeLowerBound: boolean = true, includeUpperBound: boolean = true): filter.Filter {
+  static between<E = number> (extractorOrMethod: extractor.ValueExtractor | string, from: E, to: E,
+                              includeLowerBound?: boolean, includeUpperBound?: boolean): filter.Filter {
     return new filter.BetweenFilter(extractorOrMethod, from, to, includeLowerBound, includeUpperBound)
   }
 

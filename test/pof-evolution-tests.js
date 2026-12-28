@@ -8,7 +8,8 @@
 const assert = require('node:assert/strict')
 const { describe, it } = require('mocha')
 const { PofContext } = require('../lib/pof-context')
-const { PofSerializer } = require('../lib/pof')
+const editAccounts = require('./pof/evolution')
+const { PofSerializer, defaultPofLimits } = require('../lib/pof')
 const { KeySpace } = require('../lib/key-identity')
 const { PofKeyMap } = require('../lib/pof-key-map')
 const { Account } = require('./pof/account')
@@ -51,6 +52,64 @@ describe('Portable object compatibility', () => {
     assert.deepEqual(old.serialize(value), wire.serialize(node))
     assert.throws(() => old.deserialize(wire.serialize(future)), /Unregistered/)
     assert.throws(() => old.deserialize(wire.serialize({ ...node, version: 1 })), /Unknown POF property/)
+  })
+
+  it('retains all five shared v3 remainders through an edit by the v1 binding', () => {
+    assert.equal(editAccounts().length, 5)
+  })
+
+  it('rejects references, duplicate or unordered fields and truncation in an unread suffix', () => {
+    for (const tail of ['025f00', '025e00', '0242010261', '024e05ff', '03610261']) {
+      assert.throws(() => old.deserialize(bytes('15929c0103004e03416461' + tail + '40')),
+        /Unsupported POF type|property index|Truncated POF input/)
+    }
+  })
+
+  it('skips application readers for future fields and preserves the following list element', () => {
+    let reads = 0
+    class Future {
+      constructor () { reads++ }
+    }
+    const future = {
+      typeId: 10003, version: 0, ctor: Future, properties: [{ index: 0, name: 'n', type: 'Integer' }]
+    }
+    const context = new PofContext([v1, future])
+    const frame = bytes('155502929c0103004e0341646101422a03939c0100004160404061')
+    const values = context.deserialize(frame)
+    assert.equal(values.length, 2)
+    assert.deepEqual(values[0], new AccountV1('Ada', 42n))
+    assert.deepEqual(context.serialize(values), frame)
+    assert.equal(reads, 0)
+    // In a schema that reads property 3 the nested constructor must run.
+    const reader = { ...v1, properties: [...v1.properties, { index: 3, name: 'extra', type: 10003 }] }
+    const [account] = new PofContext([reader, future]).deserialize(frame)
+    assert.equal(reads, 1)
+    assert.equal(account.extra.n, -33)
+  })
+
+  it('charges the known and future fields to a single wire budget on read and write', () => {
+    const { maxElements, maxBytes, maxDepth } = defaultPofLimits
+    function atLimit (field, expected) {
+      // The known zero balance is omitted until the edit.
+      const frame = wire.serialize({ type: 'UserType', typeId: v1.typeId, version: 3,
+        fields: [[0, { type: 'String', value: 'Ada' }], [3, field]] })
+      const value = old.deserialize(frame)
+      assert.deepEqual(old.serialize(value), frame)
+      // A containing list adds one element and one nesting level to the same root budget.
+      const list = Buffer.concat([Buffer.of(0x15, 0x55, 1), frame.subarray(1)])
+      assert.throws(() => old.deserialize(list), expected)
+      assert.throws(() => old.serialize([value]), expected)
+      value.balance = 43n
+      return value
+    }
+    const items = atLimit({ type: 'int[]', value: new Array(maxElements - 2).fill(0) }, /element count/)
+    assert.throws(() => old.serialize(items), /element count/)
+    // Header, owner, property 3, Binary tag and length, and terminator occupy 18 bytes.
+    const blob = atLimit({ type: 'Binary', value: Buffer.alloc(maxBytes - 18) }, /byte limit/)
+    assert.throws(() => old.serialize(blob), /byte limit/)
+    let child = { type: 'null' }
+    for (let i = 1; i < maxDepth; i++) child = { type: 'List', value: [child] }
+    atLimit(child, /nesting limit/)
   })
 
   it('writes the first indexed default explicitly, omits later defaults and retains empty strings', () => {

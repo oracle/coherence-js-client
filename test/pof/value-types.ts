@@ -5,9 +5,15 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
-import { pof, PofFrame, type NamedCache } from '../../lib'
+import { Extractors, filter, Filters, pof, PofFrame, type NamedCache } from '../../lib'
 
 // Compile the documented public paths against the package declarations.
+export async function ranges (cache: NamedCache<string, bigint>): Promise<void> {
+  const identity = Extractors.identity()
+  await cache.keys(Filters.between(identity, 1n, 3n))
+  await cache.keys(new filter.BetweenFilter(identity, 1n, 3n, undefined, false))
+}
+
 export async function check (cache: NamedCache<pof.Int16, pof.Float32>): Promise<void> {
   const id = new pof.Int16(1)
   await cache.set(id, new pof.Float32(0.1))
