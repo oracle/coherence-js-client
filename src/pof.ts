@@ -9,10 +9,12 @@ import { endianness } from 'node:os'
 import { TextDecoder } from 'node:util'
 import { defaultPofLimits, maxPropertyIndex, PofLimits } from './pof-limits'
 import { decimalBits, decimalWidth } from './pof-decimal'
+import { Tag, checkArrayType, checkUniformType, uniformTags, uniformType, UniformArrayType, UniformType } from './pof-tags'
 import { checkChar } from './pof-values'
 import { PofDate, Time, Timestamp, DayTimeInterval, TimeInterval, YearMonthInterval } from './pof-temporal'
 import type { util } from './util'
 
+export { extractionTypes } from './pof-tags'
 export { defaultPofLimits, maxPropertyIndex, PofLimits } from './pof-limits'
 
 /**
@@ -31,7 +33,8 @@ export type PofValue =
   | YearMonthInterval | TimeInterval | DayTimeInterval
   | { type: 'String', value: string }
   | { type: 'Char', value: string }
-  | { type: 'Binary' | 'byte[]', value: Uint8Array }
+  | { type: 'Binary', value: Uint8Array }
+  | { type: 'byte[]', value: Uint8Array }
   | { type: 'RawArray', width: 4 | 8, value: Uint8Array }
   | { type: 'boolean[]', value: readonly boolean[] }
   | { type: 'char[]', value: string }
@@ -39,29 +42,31 @@ export type PofValue =
   | { type: 'long[]', value: readonly bigint[] }
   | { type: 'float[]', value: Float32Array }
   | { type: 'double[]', value: Float64Array }
-  | { type: 'SparseArray', size: number, fields: [number, PofValue][] }
-  | { type: 'List' | 'Object[]', value: PofValue[] }
+  | { type: 'SparseArray', size: number, fields: [number, PofValue][], elementType?: UniformType }
+  | { type: 'List', value: PofValue[] }
+  | { type: 'Object[]', value: PofValue[], elementType?: UniformArrayType }
+  | { type: 'UniformCollection', value: PofValue[], elementType: UniformType }
+  | { type: 'UniformMap', value: [PofValue, PofValue][], keyType: UniformType, valueType?: UniformType }
   | { type: 'Map', value: [PofValue, PofValue][] }
   | { type: 'UserType', typeId: number, version: number, fields: [number, PofValue][] }
   | { type: 'Compact', value: boolean | number | '' | [] }
 
-// Coherence PofConstants. Positive IDs (and zero) introduce sparse user types.
-const enum Tag {
-  Short = -1, Integer = -2, Long = -3, BigInteger = -4, Float = -5, Double = -6,
-  Decimal32 = -8, Decimal64 = -9, Decimal128 = -10,
-  Boolean = -11, Octet = -12, Binary = -13, Char = -14, String = -15,
-  Date = -16, YearMonth = -17, Time = -18, TimeInterval = -19, Timestamp = -20, DayTime = -21,
-  List = -22, Array = -24, UniformArray = -25, SparseArray = -26, Map = -28,
-  False = -33, True = -34, EmptyString = -35, EmptyCollection = -36, Null = -37,
-  PositiveInfinity = -38, NegativeInfinity = -39, NaN = -40,
-  MinusOne = -41, Zero = -42, TwentyTwo = -64
-}
+type Scalar = Extract<PofValue, { type: UniformType }>
+type UniformMapNode = Extract<PofValue, { type: 'UniformMap' }>
 
-/** Scalar result hints understood by the Java PofExtractor. */
-export const extractionTypes = Object.freeze({
-  Short: Tag.Short, Integer: Tag.Integer, Long: Tag.Long, Float: Tag.Float, Double: Tag.Double,
-  Boolean: Tag.Boolean, Octet: Tag.Octet, Binary: Tag.Binary, String: Tag.String
-})
+// One declared key type per map. Compare binary contents, preserve signed
+// zeros and treat all NaNs as equal, as Java Float/Double keys do.
+const negativeZero = Symbol('negative zero')
+
+function checkUniformKey (seen: Set<unknown>, key: PofValue, type: UniformType): void {
+  if (key.type !== type) throw new TypeError('Expected uniform POF key of type ' + type)
+  const value = key.value
+  let id: unknown = value
+  if (Object.is(value, -0)) id = negativeZero
+  if (value instanceof Uint8Array) id = Buffer.from(value).toString('base64')
+  if (seen.has(id)) throw new TypeError('Duplicate uniform POF map key')
+  seen.add(id)
+}
 
 const FMT_EXT = 0x15
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
@@ -177,11 +182,9 @@ class Writer extends Budget {
   private integer (tag: Tag.Short | Tag.Integer | Tag.Long, value: number | bigint): void {
     if (tag === Tag.Long) {
       if (typeof value !== 'bigint') throw new TypeError('POF Long requires bigint')
-      this.packed(tag)
       return this.packed(value, 64)
     }
     if (typeof value !== 'number') throw new TypeError('Expected a number')
-    this.packed(tag)
     this.packed(value, tag === Tag.Short ? 16 : 32)
   }
 
@@ -190,7 +193,6 @@ class Writer extends Budget {
     if (typeof value !== 'number' || (single && !Object.is(Math.fround(value), value))) {
       throw new RangeError('Value cannot be represented at the declared POF precision')
     }
-    this.packed(tag)
     const at = this.reserve(single ? 4 : 8)
     if (single) this.buffer.writeFloatBE(value, at)
     else this.buffer.writeDoubleBE(value, at)
@@ -198,13 +200,11 @@ class Writer extends Budget {
 
   private character (value: string): void {
     checkChar(value)
-    this.packed(Tag.Char)
     for (const b of Buffer.from(value)) this.byte(b)
   }
 
   private string (value: string): void {
     if (typeof value !== 'string' || /[\uD800-\uDFFF]/u.test(value)) throw new TypeError('Invalid POF string')
-    this.packed(Tag.String)
     const n = Buffer.byteLength(value)
     this.packed(n)
     const at = this.reserve(n)
@@ -213,8 +213,7 @@ class Writer extends Budget {
 
   private octets (type: 'Binary' | 'byte[]' | 'RawArray', value: Uint8Array, width = 1): void {
     if (!(value instanceof Uint8Array)) throw new TypeError('Expected POF octets')
-    if (type === 'Binary') this.packed(Tag.Binary)
-    else {
+    if (type !== 'Binary') {
       this.packed(Tag.UniformArray)
       this.packed(Tag.Octet)
     }
@@ -288,48 +287,84 @@ class Writer extends Budget {
     this.fields(v.fields, depth)
   }
 
-  private fields (fields: [number, PofValue][], depth: number, size = 0x7fffffff): void {
+  private fields (fields: [number, PofValue][], depth: number, size = 0x7fffffff, elementType?: UniformType): void {
     let last = -1
     for (const [index, field] of fields) {
       checkIndex(index, last)
       if (index >= size) throw new RangeError('Invalid sparse POF index')
       this.packed(index)
-      this.value(field, depth + 1)
+      this.value(field, depth + 1, elementType)
       last = index
     }
     this.packed(-1)
   }
 
-  private value (v: PofValue, depth: number): void {
-    this.checkDepth(depth)
+  private declaration (type: UniformType): void {
+    checkUniformType(type)
+    this.packed(uniformTags[type])
+  }
+
+  private sequence (tag: Tag, values: PofValue[], depth: number, elementType?: UniformType): void {
+    this.count(values.length)
+    this.packed(tag)
+    if (elementType !== undefined) this.declaration(elementType)
+    this.packed(values.length)
+    for (const item of values) this.value(item, depth + 1, elementType)
+  }
+
+  private uniformMap (map: UniformMapNode, depth: number): void {
+    this.count(map.value.length * 2)
+    this.packed(map.valueType === undefined ? Tag.UniformKeysMap : Tag.UniformMap)
+    this.declaration(map.keyType)
+    if (map.valueType !== undefined) this.declaration(map.valueType)
+    this.packed(map.value.length)
+    const seen = new Set()
+    for (const [key, value] of map.value) {
+      this.value(key, depth + 1, map.keyType)
+      checkUniformKey(seen, key, map.keyType)
+      this.value(value, depth + 1, map.valueType)
+    }
+  }
+
+  private scalar (v: Scalar): void {
     switch (v.type) {
-      case 'null': return this.packed(Tag.Null)
-      case 'Compact': return this.packed(compactTag(v.value))
       case 'Boolean':
         if (typeof v.value !== 'boolean') throw new TypeError('Expected POF Boolean')
-        this.packed(Tag.Boolean)
         return this.byte(v.value ? 1 : 0)
       case 'Octet':
         if (!Number.isInteger(v.value) || v.value < 0 || v.value > 255) throw new RangeError('Invalid POF octet')
-        this.packed(Tag.Octet)
         return this.byte(v.value)
       case 'Short': return this.integer(Tag.Short, v.value)
       case 'Integer': return this.integer(Tag.Integer, v.value)
       case 'Long': return this.integer(Tag.Long, v.value)
       case 'BigInteger':
-        this.packed(Tag.BigInteger)
         return this.packed(v.value, 128)
       case 'Float': return this.floatingPoint(Tag.Float, v.value)
       case 'Double': return this.floatingPoint(Tag.Double, v.value)
+      case 'String': return this.string(v.value)
+      case 'Char': return this.character(v.value)
+      case 'Binary': return this.octets(v.type, v.value)
+    }
+  }
+
+  private value (v: PofValue, depth: number, declared?: UniformType): void {
+    this.checkDepth(depth)
+    if (declared !== undefined && v.type !== declared) {
+      throw new TypeError('Expected uniform POF element of type ' + declared)
+    }
+    switch (v.type) {
+      case 'null': return this.packed(Tag.Null)
+      case 'Compact': return this.packed(compactTag(v.value))
+      case 'Boolean': case 'Octet': case 'Char': case 'String': case 'Binary':
+      case 'Short': case 'Integer': case 'Long': case 'BigInteger': case 'Float': case 'Double':
+        if (declared === undefined) this.packed(uniformTags[v.type])
+        return this.scalar(v)
       case 'Decimal32': case 'Decimal64': case 'Decimal128':
         checkedDecimal(v)
         this.packed(decimalTags[v.type])
         this.packed(v.unscaled, 128)
         return this.packed(v.scale)
-      case 'String': return this.string(v.value)
-      case 'Char': return this.character(v.value)
       case 'RawArray': return this.octets(v.type, v.value, v.width)
-      case 'Binary':
       case 'byte[]': return this.octets(v.type, v.value)
       case 'Date':
         this.packed(Tag.Date)
@@ -354,9 +389,10 @@ class Writer extends Budget {
         return this.packed(v.nanos)
       case 'SparseArray':
         this.count(v.size)
-        this.packed(Tag.SparseArray)
+        this.packed(v.elementType === undefined ? Tag.SparseArray : Tag.UniformSparseArray)
+        if (v.elementType !== undefined) this.declaration(v.elementType)
         this.packed(v.size)
-        return this.fields(v.fields, depth, v.size)
+        return this.fields(v.fields, depth, v.size, v.elementType)
       case 'boolean[]':
         this.arrayHeader(Tag.Boolean, v.value.length)
         for (const b of v.value) this.byte(b ? 1 : 0)
@@ -365,13 +401,13 @@ class Writer extends Budget {
       case 'short[]': case 'int[]': case 'long[]':
         return this.integers(v.type, v.value)
       case 'float[]': case 'double[]': return this.floats(v.value)
+      case 'UniformCollection':
+        return this.sequence(Tag.UniformCollection, v.value, depth, v.elementType)
       case 'Object[]':
-      case 'List':
-        this.count(v.value.length)
-        this.packed(v.type === 'List' ? Tag.List : Tag.Array)
-        this.packed(v.value.length)
-        for (const item of v.value) this.value(item, depth + 1)
-        return
+        if (v.elementType !== undefined) checkArrayType(v.elementType)
+        return this.sequence(v.elementType === undefined ? Tag.Array : Tag.UniformArray, v.value, depth, v.elementType)
+      case 'List': return this.sequence(Tag.List, v.value, depth)
+      case 'UniformMap': return this.uniformMap(v, depth)
       case 'Map':
         this.count(v.value.length * 2)
         this.packed(Tag.Map)
@@ -495,7 +531,27 @@ class Reader extends Budget {
       : { type: 'double[]', value: new Float64Array(buffer) }
   }
 
-  private uniformArray (): PofValue {
+  private elements (tag: number, length: number, depth: number): PofValue[] {
+    return Array.from({ length }, () => this.value(tag, depth + 1))
+  }
+
+  private uniformMap (tag: number, depth: number): UniformMapNode {
+    const keyTag = this.int()
+    const keyType = uniformType(keyTag)
+    const valueTag = tag === Tag.UniformMap ? this.int() : undefined
+    const valueType = valueTag === undefined ? undefined : uniformType(valueTag)
+    const length = this.length(2)
+    const seen = new Set()
+    const value: [PofValue, PofValue][] = []
+    for (let i = 0; i < length; i++) {
+      const key = this.value(keyTag, depth + 1)
+      checkUniformKey(seen, key, keyType)
+      value.push([key, this.value(valueTag ?? this.int(), depth + 1)])
+    }
+    return { type: 'UniformMap', keyType, valueType, value }
+  }
+
+  private uniformArray (depth: number): PofValue {
     const kind = this.int()
     if (kind === Tag.Octet) return { type: 'byte[]', value: Buffer.from(this.bytes()) }
     const length = this.length()
@@ -506,7 +562,11 @@ class Reader extends Budget {
       case Tag.Integer: return { type: 'int[]', value: Array.from({ length }, () => this.int()) }
       case Tag.Long: return { type: 'long[]', value: Array.from({ length }, () => this.packed(64)) }
       case Tag.Float: case Tag.Double: return this.floats(kind, length)
-      default: throw new Error('Unsupported POF array type')
+      default: {
+        const elementType = uniformType(kind)
+        checkArrayType(elementType)
+        return { type: 'Object[]', elementType, value: this.elements(kind, length, depth) }
+      }
     }
   }
 
@@ -526,17 +586,18 @@ class Reader extends Budget {
     return new Time(hour, minute, second, nanos, zone === 1 ? 'UTC' : null)
   }
 
-  private sparse (depth: number): PofValue {
+  private sparse (depth: number, tag?: number): PofValue {
+    const elementType = tag === undefined ? undefined : uniformType(tag)
     const size = this.int()
     this.count(size)
     const fields: [number, PofValue][] = []
     let last = -1
     for (let i = this.int(); i !== -1; i = this.int()) {
       if (i <= last || i >= size) throw new RangeError('Invalid sparse POF index')
-      fields.push([i, this.value(this.int(), depth + 1)])
+      fields.push([i, this.value(tag ?? this.int(), depth + 1)])
       last = i
     }
-    return { type: 'SparseArray', size, fields }
+    return { type: 'SparseArray', size, fields, elementType }
   }
 
   // Java writes raw float[] and long[] with an octet tag but a word count.
@@ -607,7 +668,13 @@ class Reader extends Budget {
       case Tag.String: return { type: 'String', value: utf8.decode(this.bytes()) }
       case Tag.Char: return { type: 'Char', value: this.character() }
       case Tag.Binary: return { type: 'Binary', value: Buffer.from(this.bytes()) }
-      case Tag.UniformArray: return this.uniformArray()
+      case Tag.UniformArray: return this.uniformArray(depth)
+      case Tag.UniformSparseArray: return this.sparse(depth, this.int())
+      case Tag.UniformCollection: {
+        const kind = this.int()
+        return { type: 'UniformCollection', elementType: uniformType(kind), value: this.elements(kind, this.length(), depth) }
+      }
+      case Tag.UniformKeysMap: case Tag.UniformMap: return this.uniformMap(tag, depth)
       case Tag.Array:
       case Tag.List: {
         const n = this.length()

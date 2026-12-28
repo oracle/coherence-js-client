@@ -102,8 +102,9 @@ describe('Public POF values', () => {
     assert.deepEqual(pof.decode(pof.encode(last)), last)
   })
 
-  it('preserves all 259 supplemental Java frames independently of typed decoding', () => {
+  it('preserves all 281 supplemental Java frames independently of typed decoding', () => {
     const suites = {
+      Uniform: require('./pof/uniform').digest,
       Future: require('./pof/future').digest,
       Type: '195ca3c07339596b3ea190c8b3770f186caaa03e48f77439f547a9221565677c',
       Control: '5c47e24004e43becf5e939018888e98d4de5cf07ca5077c0f5da436244115be9',
@@ -123,7 +124,7 @@ describe('Public POF values', () => {
         total++
       }
     }
-    assert.equal(total, 259)
+    assert.equal(total, 281)
   })
 
   it('accepts one BMP character and bounds arrays and decimal roots without materializing them', () => {

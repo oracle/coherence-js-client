@@ -30,6 +30,25 @@ const intervals = {
   day_time: new pof.DayTimeInterval(1, 4, 5, 6, 700)
 }
 
+function editAccount (context, name, bytes, root) {
+  const input = Buffer.from(bytes)
+  const account = context.deserialize(input)
+  input.fill(0)
+  assert.equal(account.balance, 42n)
+  assert.deepEqual(context.serialize(account), bytes, name)
+  account.balance++
+  const edited = context.serialize(account)
+  const suffix = root.subarray(1)
+  const expected = Buffer.concat([Buffer.from('15929c0103004e0341646101422b024e0345555203', 'hex'), suffix, Buffer.of(0x40)])
+  assert.deepEqual(edited, expected, name)
+  // Rebuild the same v3 record with a typed property, independent of opaque forwarding.
+  const value = pof.decode(new PofFrame(root))
+  const typed = new pof.UserType(10002, 3, [[0, 'Ada'], [1, 43n], [2, 'EUR'], [3, value]])
+  const rebuilt = pof.encode(typed).toBuffer()
+  assert.deepEqual(rebuilt, edited, name)
+  return rebuilt.toString('hex')
+}
+
 // Feed the edited records to FutureFixtures in the Java generator's order.
 function editFuture () {
   const context = new PofContext([v2])
@@ -37,27 +56,11 @@ function editFuture () {
   const edits = []
   for (const [name, bytes] of Object.entries(frames)) {
     if (!name.startsWith('suffix_')) continue
-    const input = Buffer.from(bytes)
-    const account = context.deserialize(input)
-    input.fill(0)
-    assert.equal(account.balance, 42n)
-    assert.deepEqual(context.serialize(account), bytes, name)
-    account.balance++
-    const edited = context.serialize(account)
-    const root = frames[name.slice(7)]
-    const suffix = root.subarray(1)
-    const expected = Buffer.concat([Buffer.from('15929c0103004e0341646101422b024e0345555203', 'hex'), suffix, Buffer.of(0x40)])
-    assert.deepEqual(edited, expected, name)
-    // Rebuild the same v3 record with a typed property, independent of opaque forwarding.
-    const value = pof.decode(new PofFrame(root))
-    const typed = new pof.UserType(10002, 3, [[0, 'Ada'], [1, 43n], [2, 'EUR'], [3, value]])
-    const rebuilt = pof.encode(typed).toBuffer()
-    assert.deepEqual(rebuilt, edited, name)
-    edits.push(rebuilt.toString('hex'))
+    edits.push(editAccount(context, name, bytes, frames[name.slice(7)]))
   }
   assert.equal(edits.length, 33)
   return edits
 }
 
 if (require.main === module) console.log(editFuture().join(' '))
-module.exports = { digest, editFuture, tagged, intervals }
+module.exports = { digest, editAccount, editFuture, tagged, intervals }

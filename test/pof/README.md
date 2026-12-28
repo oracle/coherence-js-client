@@ -21,9 +21,9 @@ It compares 12 control fields from actual gRPC requests with the Java frames and
 the original 49 frames for independent Java decoding.
 
 The verifier and `test/pof-values-tests.js` independently check that `PofFrame`
-preserves all 315 Java frames (49 original, 7 portable, 44 control, 18 query,
+preserves all 337 Java frames (49 original, 7 portable, 44 control, 18 query,
 22 aggregation, 21 processor, 22 vector, 31 path, 9 comparator, 5 range, 9 key identity,
-66 future and 12 type fixtures) and rejects the five invalid cases.
+66 future, 12 type and 22 uniform fixtures) and rejects the five invalid cases.
 Structural forwarding is independent of support for typed application values.
 
 [FutureFixtures.java](FutureFixtures.java) and [its 66 frames](FutureFixtures.hex)
@@ -42,21 +42,33 @@ checks the eight Java Character, BigDecimal, Object[] and sparse cases against
 both POF and Java storage. It verifies single and bulk reads, exact encoded
 frames and overwrite results. The three raw interval cases use POF storage.
 
+[UniformFixtures.java](UniformFixtures.java) and its [22 frames](UniformFixtures.hex)
+come unchanged from [Python #403](https://github.com/oracle/coherence-py-client/tree/802283090607261fac1620f2141b812b3bc1bb35/tests/fixtures/pof).
+The SHA-256 of the hex file is
+`3b09e5ce6cf71033af94934d0e4c7f61fce364a0ebf7abdf60a920061262cb92`.
+The [JS tests](../pof-uniform-tests.js) construct every value independently,
+including the tagged fallbacks for nullable data. Java reads each edited v3
+Account from [uniform.js](uniform.js) and checks its balance and future field.
+Live checks compare exact POF storage frames and the typed contents of
+individually tagged containers returned by Java storage. An additional map
+checks that Character keys survive conversion.
+
 [TypeFixtures.java](TypeFixtures.java) generates and reads another
 [12 frames](TypeFixtures.hex), SHA-256
 `195ca3c07339596b3ea190c8b3770f186caaa03e48f77439f547a9221565677c`.
 They cover primitive bounds, signed int128 limits, nanoseconds and test-only
-record 10006 with typed array, BigInteger and calendar properties. Both
+record 10006 with typed array, BigInteger and calendar properties. The temporal
 generators use UTC. To regenerate with a CE classpath from this directory,
 run the following with a temporary class directory.
 
 ```sh
 classes=$(mktemp -d)
-javac -proc:none -cp "$cp" -d "$classes" FutureFixtures.java TypeFixtures.java
-for name in FutureFixtures TypeFixtures; do
+javac -proc:none -cp "$cp" -d "$classes" FutureFixtures.java TypeFixtures.java UniformFixtures.java
+for name in FutureFixtures TypeFixtures UniformFixtures; do
   java -cp "$classes:$cp" "grpc.client.interop.$name" | cmp - "$name.hex"
 done
 java -cp "$classes:$cp" grpc.client.interop.FutureFixtures $(node future.js)
+java -cp "$classes:$cp" grpc.client.interop.UniformFixtures $(node uniform.js)
 ```
 
 The [live type checks](types-live-tests.js) cover all eight arrays and

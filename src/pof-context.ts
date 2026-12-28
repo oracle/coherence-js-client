@@ -8,13 +8,14 @@
 import { BigDecimal, decimalBits, decimalResult } from './pof-decimal'
 import { checkKeyBinding, checkPofKeyBytes, validatePofKey } from './key-identity'
 import { defaultPofLimits, maxPropertyIndex, PofSerializer, PofValue } from './pof'
+import { isUniformType } from './pof-tags'
 import { ControlKind, PofControls } from './pof-controls'
 import type { util } from './util'
 import { prepareQueryResult, prepareVector, vectorRecord } from './pof-vectors'
 import { DayTimeInterval, PofDate, Time, TimeInterval, Timestamp, YearMonthInterval } from './pof-temporal'
 import {
   BigInteger, BooleanArray, Character, CharArray, Compact, ExplicitValue, Float32, Float64,
-  Int16, ObjectArray, Octet, SparseArray, UserType as RecordValue
+  Int16, ObjectArray, Octet, SparseArray, UniformCollection, UniformMap, UserType as RecordValue
 } from './pof-values'
 import { VectorValue } from './vectors'
 
@@ -23,7 +24,7 @@ export type { PofDecimal } from './pof-decimal'
 const referenceTypes = [
   'BigInteger', 'Date', 'Time', 'Timestamp', 'boolean[]', 'byte[]', 'short[]', 'int[]',
   'long[]', 'float[]', 'double[]', 'char[]', 'Char', 'BigDecimal', 'Object[]', 'SparseArray',
-  'YearMonthInterval', 'TimeInterval', 'DayTimeInterval'
+  'YearMonthInterval', 'TimeInterval', 'DayTimeInterval', 'UniformCollection', 'UniformMap'
 ] as const
 
 type ReferenceType = typeof referenceTypes[number]
@@ -56,7 +57,7 @@ export interface PofType {
 
 type UserType = Extract<PofValue, { type: 'UserType' }>
 type ReadPlan = { hasFuture: boolean, resultKeys?: Map<PofValue, Uint8Array> }
-type Container = VectorValue | unknown[] | Map<unknown, unknown> | RecordValue | ObjectArray | SparseArray
+type Container = VectorValue | unknown[] | Map<unknown, unknown> | RecordValue | ObjectArray | SparseArray | UniformCollection | UniformMap
 type GraphBudget = { ancestors: Set<object>, remaining: number }
 type FutureData = { binding: PofType, version: number, fields: UserType['fields'] }
 
@@ -269,7 +270,8 @@ export class PofContext implements util.Serializer {
     if (this.byPrototype.has(Object.getPrototypeOf(value))) return this.record(value, budget)
     const reference = referenceValue(value, budget)
     if (reference) return reference
-    if (value instanceof ObjectArray || value instanceof SparseArray || value instanceof VectorValue ||
+    if (value instanceof UniformMap || value instanceof UniformCollection || value instanceof ObjectArray ||
+        value instanceof SparseArray || value instanceof VectorValue ||
         Array.isArray(value) || value instanceof Map || (this.unbound && value instanceof RecordValue)) {
       return this.container(value, budget)
     }
@@ -283,13 +285,23 @@ export class PofContext implements util.Serializer {
     const encode = (item: unknown) => this.data(item, budget)
     try {
       if (value instanceof VectorValue) return vectorRecord(value, encode, budget)
+      if (value instanceof UniformMap) {
+        consume(budget, value.entries.length * 2)
+        return { type: 'UniformMap', keyType: value.keyType, valueType: value.valueType,
+          value: value.entries.map(([key, item]) => [encode(key), encode(item)]) }
+      }
+      if (value instanceof UniformCollection) {
+        consume(budget, value.values.length)
+        return { type: 'UniformCollection', elementType: value.elementType, value: value.values.map(encode) }
+      }
       if (value instanceof ObjectArray) {
         consume(budget, value.values.length)
-        return { type: 'Object[]', value: value.values.map(encode) }
+        return { type: 'Object[]', elementType: value.elementType, value: value.values.map(encode) }
       }
       if (value instanceof SparseArray) {
         consume(budget, value.length)
-        return { type: 'SparseArray', size: value.length, fields: value.entries.map(([i, item]) => [i, encode(item)]) }
+        return { type: 'SparseArray', size: value.length, elementType: value.elementType,
+          fields: value.entries.map(([i, item]) => [i, encode(item)]) }
       }
       if (value instanceof RecordValue) {
         consume(budget, value.fields.length)
@@ -313,7 +325,7 @@ export class PofContext implements util.Serializer {
     const seen = new Set<string>()
     let remaining = defaultPofLimits.maxBytes
     for (const [key] of entries) {
-      if (!['null', 'Boolean', 'Short', 'Integer', 'Long', 'BigInteger', 'Float', 'Double', 'Octet', 'String', 'Binary'].includes(key.type)) {
+      if (key.type !== 'null' && !isUniformType(key.type)) {
         throw new TypeError('Expected scalar POF map key')
       }
       const bytes = this.codec.serializeRaw(key)
@@ -407,9 +419,18 @@ export class PofContext implements util.Serializer {
       case 'int[]': return () => Int32Array.from(node.value)
       case 'long[]': return () => BigInt64Array.from(node.value)
       case 'float[]': case 'double[]': return () => node.value
+      case 'UniformMap': {
+        const entries = node.value.map(([key, value]) =>
+          [this.prepareValue(key, plan, false), this.prepareValue(value, plan, false)] as const)
+        return () => new UniformMap(node.keyType, entries.map(([key, value]) => [key(), value()] as const), node.valueType)
+      }
+      case 'UniformCollection': {
+        const values = node.value.map(item => this.prepareValue(item, plan, false))
+        return () => new UniformCollection(node.elementType, values.map(create => create()))
+      }
       case 'SparseArray': {
         const fields = node.fields.map(([i, item]) => [i, this.prepareValue(item, plan, false)] as const)
-        return () => new SparseArray(node.size, fields.map(([i, create]) => [i, create()] as const))
+        return () => new SparseArray(node.size, fields.map(([i, create]) => [i, create()] as const), node.elementType)
       }
       case 'Object[]': case 'List': case 'Map':
         return this.prepareCollection(node, item => this.prepareValue(item, plan, false))
@@ -440,7 +461,7 @@ export class PofContext implements util.Serializer {
     if (node.type !== 'Map') {
       const elements = node.value.map(prepare)
       const createArray = () => elements.map(create => create())
-      return !result && node.type === 'Object[]' ? () => new ObjectArray(createArray()) : createArray
+      return !result && node.type === 'Object[]' ? () => new ObjectArray(createArray(), node.elementType) : createArray
     }
     if (!result) this.checkMapKeys(node.value)
     const entries = node.value.map(([key, value]) => {
@@ -464,7 +485,10 @@ export class PofContext implements util.Serializer {
     switch (node.type) {
       case 'Decimal32': case 'Decimal64': case 'Decimal128':
         return () => decimalResult(node.unscaled, node.scale)
-      case 'Object[]': case 'List': case 'Map': return this.prepareCollection(node, prepare, true)
+      case 'Object[]':
+        if (node.elementType !== undefined) return undefined
+        return this.prepareCollection(node, prepare, true)
+      case 'List': case 'Map': return this.prepareCollection(node, prepare, true)
       case 'UserType':
         // NullImplementation.getSet() and getMap() have no indexed properties.
         if (node.typeId === 11 || node.typeId === 17) {
