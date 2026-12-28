@@ -54,8 +54,11 @@ def main():
     with tempfile.TemporaryDirectory() as temp:
         recovery = s2.MAIN / "java/grpc/client/interop/recovery"
         cp = s2.compile_fixture(deps, temp, [
-            recovery / "InteropBarriers.java", recovery / "InteropReferenceCache.java", HERE / "Peer.java"
+            recovery / "InteropBarriers.java", recovery / "InteropReferenceCache.java", HERE / "Peer.java",
+            s2.MAIN / "java/grpc/client/interop/PortableFixtures.java",
         ])
+        # Binary key extraction and the delegated tenant lookup share the S1 key.
+        interop.add_key(s2, temp)
         with s2.cluster(cp, "grpc.client.interop.Peer") as members:
             events = json.loads(manifest.read_bytes())["view"]["events"]
             for service in ("pof", "java"):

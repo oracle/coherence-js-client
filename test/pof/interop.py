@@ -44,7 +44,7 @@ def exchange(s2, members, manifest):
     storage, _, port = members
     name = "pof-peer-" + uuid.uuid4().hex
     vectors = {v["id"]: v["framedHex"] for v in manifest["vectors"]}
-    keys = [("integer", "integer-one", 43), ("long", "long-one", 42),
+    keys = [("integer", "integer-one", 43), ("long", "long-one", 43),
             ("boolean", "boolean-true", 44), ("composite", "composite-key", 43)]
     for key, vector, _ in keys:
         result = storage.request(f"exchange {name} {key} - 42", "KEY")
@@ -69,7 +69,7 @@ def measure(s2, members, core, *, include_json_java=False):
 
 
 def conformance_tests(core, env):
-    files = ["test/pof/encoded-live-tests.js", "test/pof/width-live-tests.js"]
+    files = ["test/pof/encoded-live-tests.js", "test/pof/width-live-tests.js", "test/pof/path-live-tests.js"]
     # The 14.1.2 line has no CE vector classes or registrations.
     if core.startswith("coherence-14.1.2-"):
         print("Skipping POF vector search on CE 14.1.2", file=sys.stderr)

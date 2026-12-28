@@ -244,7 +244,7 @@ An unsupported nested control also fails the enclosing request.
 | --- | --- | --- |
 | `Filters` | `all`, `always`, `any`, `between`, `equal`, `event`, `greater`, `greaterEqual`, `in`, `isNotNull`, `isNull`, `less`, `lessEqual`, `never`, `not`, `notEqual`, `present`, `arrayContains`, `arrayContainsAll`, `arrayContainsAny`, `contains`, `containsAll`, `containsAny`, `like`, `regex` | — |
 | Filter composition | `and`, `or`, `xor`, `forKeys` | `associatedWith`, `PredicateFilter` |
-| `Extractors` | `identity`, `identityCast`, `extract` for properties or no-argument methods, `chained`, `compose`, `andThen`, `multi` | Parameterized extraction |
+| `Extractors` | `identity`, `identityCast`, `extract` for properties or no-argument methods, `chained`, `compose`, `andThen`, `multi`, `key`, `pof` | Parameterized extraction |
 | `Processors` | `extract`, `conditionalPut`, `conditionalPutAll`, `conditionalRemove`, `increment`, `multiply`, `nop`, `preload`, `touch`, `update`, `versionedPut`, `versionedPutAll`, `when`, `andThen` | `invokeAccessor`, `invokeMutator`, `script` |
 | `Aggregators` | `average`, `count`, `distinct`, `groupBy`, `max`, `min`, `priority`, `reduce`, `sum`, `top`, `andThen` | `record`, `script` |
 | Comparators | `SafeComparator` for natural order | Custom delegates, extractor and inverse comparators |
@@ -255,6 +255,45 @@ property on an existing Account raises a server error. Collection filters compar
 boxed types, so `1` and `1n` select different values. For `Filters.like`, the JS
 default escape is the digit `'0'`. Pass `'\0'` for no escape, or a single
 non-surrogate Java character. See the [shared fixtures](test/pof/README.md#supplemental-java-controls).
+
+### Key and POF field extraction
+
+`Extractors.key()` selects the whole key. Pass a property name, a dotted path
+or a value extractor to inspect the materialized key, for example
+`Extractors.key('tenant')`. This works with JSON and POF clients on either
+storage format.
+
+With a POF client **and POF storage**, use property indexes to read a binary
+key or value and to update a field in place. For a cache with CompositeKey
+(tenant at 0, id at 1) and Account (owner at 0, balance at 1, currency at 2) use
+
+```js
+const { extractor, Extractors, Filters, Processors } = require('@oracle/coherence')
+const id = Extractors.pof(1, 'Long').fromKey()
+const balance = Extractors.pof(1, 'Long')
+const projection = Extractors.multi([id, Extractors.pof(0, 'String'), balance])
+const [keyId, owner, oldBalance] = await accounts.invoke(key, Processors.extract(projection))
+const selected = await accounts.keys(Filters.greater(balance, 41n))
+await accounts.invoke(key, Processors.update(new extractor.PofUpdater(1), 43n))
+```
+
+`Extractors.key(Extractors.pof(1, 'Long'))` also targets the binary key.
+Use a path of 1–64 nonnegative indexes below 2147483647 for nested values.
+For example, `[0, 1]` selects the balance in the first Account in a list.
+Use the same path with `PofUpdater`. A binary extractor needs the entry, so
+place it first in a chain or directly in a projection.
+
+The optional hint accepts `Short`, `Integer`, `Long`, `Float`, `Double`,
+`Boolean`, `Octet`, `Binary` or `String`. Without a hint, a compact integer
+can return `1` even for a Long field. Use `'Long'` to get `1n`. On an existing
+entry an absent field returns null without a hint and can return a primitive
+default with a hint, such as 0 for Integer. A single extraction on a missing
+entry returns null.
+
+JSON serialization rejects binary paths locally. The v0 protocol does not
+advertise the storage format. With a POF client on Java storage a single
+binary extraction or update raises a server error. Use ordinary property
+extractors and updaters there.
 
 ### Aggregation results
 

@@ -7,7 +7,7 @@
 
 // Runs outside the measured S2 intervals. Java has seeded four distinct keys.
 const assert = require('node:assert/strict')
-const { Session, PofFrame } = require('../../lib')
+const { Session, PofFrame, Processors, extractor } = require('../../lib')
 const { accountType, Account } = require('./account')
 const { keyType, CompositeKey } = require('./portable')
 
@@ -38,6 +38,10 @@ async function exchange (cache) {
   const typed = await cache.getAll(keys)
   assert.deepEqual([1, 1n, true, key()].map(k => typed.get(k)), [43, 42, 44, 43].map(account))
   assert.equal(await cache.size, 4)
+
+  // Java checks the updated Long-keyed Account before removing it.
+  assert.equal(await cache.invoke(1n, Processors.update(new extractor.PofUpdater(1), 43n)), true)
+  assert.equal((await raw.get(1n)).toBuffer().toString('hex'), next)
 }
 
 async function validate (cache, matching) {

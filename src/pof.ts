@@ -41,6 +41,12 @@ const enum Tag {
   MinusOne = -41, Zero = -42, TwentyTwo = -64
 }
 
+/** Scalar result hints understood by the Java PofExtractor. */
+export const extractionTypes = Object.freeze({
+  Short: Tag.Short, Integer: Tag.Integer, Long: Tag.Long, Float: Tag.Float, Double: Tag.Double,
+  Boolean: Tag.Boolean, Octet: Tag.Octet, Binary: Tag.Binary, String: Tag.String
+})
+
 const FMT_EXT = 0x15
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 const zero = BigInt(0)
