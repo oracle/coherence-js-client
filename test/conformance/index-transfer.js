@@ -80,12 +80,19 @@ async function duringJoin (cases, request) {
     }
   }
   await Promise.all(retained.map(queryPair))
-  let querying = true
-  const reply = request('JOIN').finally(() => { querying = false })
+  // Finish the current pair on settlement. Bound the series independently
+  // of the coordinator's ownership deadline if its reply never arrives.
+  const stop = new AbortController()
+  const deadline = performance.now() + 50000
+  const reply = request('JOIN').finally(() => stop.abort())
   const loops = retained.map(async (c, i) => {
-    while (querying) await queryPair(c, i)
+    while (performance.now() < deadline) {
+      if (stop.signal.aborted) return
+      await queryPair(c, i)
+    }
+    assert.fail('Timed out querying ' + c.name + ' during transfer')
   })
-  const [settled] = await Promise.all([reply, ...loops]).finally(() => { querying = false })
+  const [settled] = await Promise.all([reply, ...loops]).finally(() => stop.abort())
   const queries = retained.map(({ format, store }, i) => {
     const commits = settled.commits[store]
     const calls = times[i]
