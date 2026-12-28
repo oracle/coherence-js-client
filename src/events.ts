@@ -13,7 +13,7 @@ import {NamedCacheServiceClient} from './grpc/services_grpc_pb'
 import {NamedCache, NamedMap} from './named-cache-client'
 import {util} from './util'
 import {ListenerStream} from './listener-stream'
-import type {KeyIdentity, KeySpace} from './key-identity'
+import {deserializeKey, type KeyIdentity, type KeySpace} from './key-identity'
 import type {Session} from './session'
 
 // Node wraps once handlers in rawListeners. Invoke each wrapper independently
@@ -178,7 +178,7 @@ export namespace event {
      */
     get key (): K {
       if (this._key === undefined) {
-        this._key = this.serializer.deserialize(this.keyBytes)
+        this._key = deserializeKey<K>(this.serializer, this.keyBytes)
       }
       if (this._key == null) {
         throw new Error('unable to deserialize key using format: ' + this.serializer.format)

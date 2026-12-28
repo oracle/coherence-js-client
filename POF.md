@@ -138,7 +138,13 @@ await accounts.encoded().set('a', frame)
 Portable properties support String, Integer, Long, Boolean or a registered nested
 type ID. Use a no-argument constructor with writable fields or a `create(fields)`
 factory returning a fresh object. For append-only changes use `evolvable: true`.
-Missing numbers default to zero, booleans to false and reference fields to null.
+Missing primitive numbers default to zero, booleans to false and reference fields to null.
+For a scalar written using Java `writeObject`, set `boxed: true` on its property.
+For example, `{ index: 1, name: 'id', type: 'Long', boxed: true }` preserves
+the explicit Long type even for `0n` and `1n`. Boxed fields allow `null` and
+default to `null` when absent. Use the default primitive binding for `writeLong`.
+The two bindings can produce different keys for the same small number.
+
 Edit the same decoded instance to preserve the original data version and
 appended fields. The reader validates those fields against the same wire limits
 as the rest of the object, without calling their application factories.
@@ -161,9 +167,15 @@ not support Java Object[], character, decimal, temporal or 128-bit numbers.
 Keep keys immutable. Full serialized key bytes determine bulk lookup and event
 identity. The Java peer checked Integer 1, Long 1, Boolean true and the S1
 CompositeKey (`west`, `9007199254740993n`). Equal keys built independently work
-in `getAll` results. Duplicate wire keys in `setAll` reject. Java's internal
-integer decoration stays on the server. Custom association and partition routing
-are unsupported. A `PofFrame` cannot substitute for a typed key.
+in `getAll` results. Use deterministic constructors and factories. Before
+sending a registered key the client checks that decoding it preserves the
+key's class, enumerable data and serialized bytes. Every received key must
+reproduce its exact bytes, including keys in events and similarity results.
+Ordinary application values remain readable across compatible bindings.
+A mismatch raises `TypeError`. Bulk requests and key restrictions reject
+duplicate POF wire keys. Near-cache reads coalesce repeated identities.
+Java's internal integer decoration stays on the server. Custom association and
+partition routing are unsupported. A `PofFrame` cannot substitute for a typed key.
 
 ## Verified operations
 

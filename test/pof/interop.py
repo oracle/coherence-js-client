@@ -20,15 +20,18 @@ HERE = Path(__file__).resolve().parent
 
 
 def compile_fixture(s2, deps, temp, extras):
-    """Verify edits by the JS Account v1 binding and range filters on this CE classpath."""
-    cp = s2.compile_fixture(deps, temp, [*extras, HERE / "EvolutionFixtures.java", HERE / "BetweenFixtures.java"])
+    """Verify JS evolution edits and regenerate Java range and key fixtures on this classpath."""
+    suites = ["BetweenFixtures", "KeyIdentityFixtures"]
+    sources = [HERE / (name + ".java") for name in suites]
+    cp = s2.compile_fixture(deps, temp, [*extras, HERE / "EvolutionFixtures.java", *sources])
     frames = subprocess.check_output(["node", HERE / "evolution.js"], text=True, timeout=30).split()
     subprocess.run(["java", "-cp", cp, "grpc.client.interop.EvolutionFixtures", *frames],
                    check=True, timeout=60, stdout=sys.stderr)
-    bounds = subprocess.check_output(["java", "-cp", cp, "grpc.client.interop.BetweenFixtures"], timeout=60)
-    if bounds != (HERE / "BetweenFixtures.hex").read_bytes():
-        raise ValueError("Unexpected Java BetweenFilter frames")
-    print("Verified five Account v3 edits and five BetweenFilter frames in Java", file=sys.stderr)
+    for name in suites:
+        actual = subprocess.check_output(["java", "-cp", cp, "grpc.client.interop." + name], timeout=60)
+        if actual != (HERE / (name + ".hex")).read_bytes():
+            raise ValueError(f"Unexpected Java {name} frames")
+        print(f"Verified Java {name}", file=sys.stderr)
     return cp
 
 
@@ -92,6 +95,7 @@ def conformance_tests(core, env, deps):
     files = ["test/pof/encoded-live-tests.js", "test/pof/width-live-tests.js", "test/pof/path-live-tests.js"]
     files.extend(["test/pof/comparator-live-tests.js", "test/pof/query-stream-live-tests.js"])
     files.extend(["test/pof/between-live-tests.js", "test/pof/index-live-tests.js"])
+    files.append("test/pof/key-identity-live-tests.js")
     # The 14.1.2 line has no CE vector classes or registrations.
     if core.startswith("coherence-14.1.2-"):
         print("Skipping POF vector search on CE 14.1.2", file=sys.stderr)

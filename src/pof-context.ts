@@ -6,6 +6,7 @@
  */
 
 import Decimal from 'decimal.js'
+import { checkKeyBinding, checkPofKeyBytes, validatePofKey } from './key-identity'
 import { defaultPofLimits, maxPropertyIndex, PofSerializer, PofValue } from './pof'
 import { ControlKind, PofControls } from './pof-controls'
 import type { util } from './util'
@@ -30,6 +31,8 @@ export interface PofProperty {
   readonly index: number
   readonly name: string
   readonly type: 'String' | 'Integer' | 'Long' | 'Boolean' | number
+  /** Use Java writeObject for a nullable scalar, preserving its explicit type even for zero. */
+  readonly boxed?: boolean
 }
 
 /** Session-local binding. Use a factory for immutable classes or a no-argument constructor. */
@@ -46,6 +49,7 @@ export interface PofType {
 }
 
 type UserType = Extract<PofValue, { type: 'UserType' }>
+type ReadPlan = { hasFuture: boolean, resultKeys?: Map<PofValue, Uint8Array> }
 type GraphBudget = { ancestors: Set<object>, remaining: number }
 type FutureData = { binding: PofType, version: number, fields: UserType['fields'] }
 
@@ -58,7 +62,7 @@ function compatible (a: PofType, b: PofType): boolean {
   return a.typeId === b.typeId && a.version === b.version && !!b.evolvable &&
     a.properties.length === b.properties.length && a.properties.every((field, i) => {
       const other = b.properties[i]
-      return field.index === other.index && field.name === other.name && field.type === other.type
+      return field.index === other.index && field.name === other.name && field.type === other.type && field.boxed === other.boxed
     })
 }
 
@@ -89,10 +93,11 @@ function scalar (value: unknown): PofValue {
 // The first indexed write is explicit even if its index is nonzero. Later
 // primitive writes omit defaults and compact small numbers and true.
 function property (field: PofProperty, value: unknown, first: boolean): PofValue | undefined {
+  if (field.boxed && value === null) return { type: 'null' }
   if (value === null && field.type === 'String') return first ? { type: 'null' } : undefined
   const node = scalar(value)
   if (node.type !== field.type) throw new TypeError('Expected POF ' + field.type + ' for ' + field.name)
-  if (first) return node
+  if (first || field.boxed) return node
   if (value === false || value === 0 || value === BigInt(0)) return undefined
   if (value === true) return { type: 'Compact', value }
   if ((typeof value === 'number' || typeof value === 'bigint') && value >= -1 && value <= 22) {
@@ -104,6 +109,7 @@ function property (field: PofProperty, value: unknown, first: boolean): PofValue
 const fieldDefaults = { Boolean: false, Integer: 0, Long: BigInt(0), String: null }
 
 function readProperty (field: PofProperty, node?: PofValue): unknown {
+  if (field.boxed && (!node || node.type === 'null')) return null
   if (!node) return typeof field.type === 'number' ? null : fieldDefaults[field.type]
   if (node.type === field.type) return node.value
   if (node.type === 'null' && field.type === 'String') return null
@@ -158,15 +164,16 @@ export class PofContext implements util.Serializer {
     const names = new Set<string>()
     const fields = Array.from(properties, field => {
       if (!field) throw new TypeError('Invalid POF property')
-      const { index: id, name, type } = field
+      const { index: id, name, type, boxed } = field
       if (!validIndex(id) || id > maxPropertyIndex || indexes.has(id) || typeof name !== 'string' || !name || names.has(name) ||
           ['__proto__', 'prototype', 'constructor'].includes(name) ||
+          (boxed !== undefined && (typeof boxed !== 'boolean' || (boxed && typeof type === 'number'))) ||
           (typeof type !== 'number' && !['String', 'Integer', 'Long', 'Boolean'].includes(type))) {
         throw new TypeError('Invalid or duplicate POF property')
       }
       indexes.add(id)
       names.add(name)
-      return Object.freeze({ index: id, name, type })
+      return Object.freeze({ index: id, name, type, ...(boxed && { boxed }) })
     }).sort((a, b) => a.index - b.index)
     const binding = Object.freeze({ typeId, version, ctor, properties: Object.freeze(fields),
       ...(create && { create }), ...(evolvable !== undefined && { evolvable }),
@@ -186,6 +193,11 @@ export class PofContext implements util.Serializer {
       if (node.type !== 'UserType' || !this.byId.get(node.typeId)?.versionable) {
         throw new TypeError('Expected a registered POF Versionable value')
       }
+      return node
+    }, key => {
+      validatePofKey(key)
+      const node = this.data(key, budget)
+      if (node.type === 'UserType') checkKeyBinding(this, key, this.codec.serialize(node))
       return node
     })
     return this.codec.serialize(controls.encode(kind, value))
@@ -297,9 +309,9 @@ export class PofContext implements util.Serializer {
   private decode (bytes: Uint8Array, result: boolean): unknown {
     // v0 uses an empty byte sequence for absent event values. A POF null is framed.
     if (bytes.length === 0) return null
-    const node = this.codec.deserialize(bytes)
+    const plan: ReadPlan = { hasFuture: false, resultKeys: result ? new Map() : undefined }
+    const node = this.codec.deserialize(bytes, undefined, plan.resultKeys)
     // Validate the complete response before invoking any application factories.
-    const plan = { hasFuture: false }
     const create = this.prepareValue(node, plan, result)
     if (plan.hasFuture && !this.codec.serialize(node).equals(bytes)) {
       throw new Error('Cannot reproduce POF future data exactly')
@@ -307,7 +319,7 @@ export class PofContext implements util.Serializer {
     return create()
   }
 
-  private prepareValue (node: PofValue, plan: { hasFuture: boolean }, result: boolean): () => unknown {
+  private prepareValue (node: PofValue, plan: ReadPlan, result: boolean): () => unknown {
     if (result) {
       const compound = this.prepareResult(node, plan)
       if (compound) return compound
@@ -334,7 +346,13 @@ export class PofContext implements util.Serializer {
           const fields = node.fields.map(([index, item]) => [index, prepare(item)] as const)
           return () => new RecordValue(node.typeId, node.version, fields.map(([index, create]) => [index, create()]))
         }
-        if (result && node.typeId === 936) return prepareQueryResult(node, prepare)
+        if (result && node.typeId === 936) {
+          return prepareQueryResult(node, prepare, (field, key) => {
+            const bytes = plan.resultKeys?.get(field)
+            if (!bytes) throw new TypeError('Missing POF query key bytes')
+            checkPofKeyBytes(this, key, bytes, true)
+          })
+        }
         return prepareVector(node, prepare) ?? this.prepare(node, plan)
       }
       default: throw new TypeError('Unsupported POF application type ' + node.type)
@@ -364,7 +382,7 @@ export class PofContext implements util.Serializer {
     }
   }
 
-  private prepareResult (node: PofValue, plan: { hasFuture: boolean }): (() => unknown) | undefined {
+  private prepareResult (node: PofValue, plan: ReadPlan): (() => unknown) | undefined {
     const prepare = (item: PofValue) => this.prepareValue(item, plan, true)
     switch (node.type) {
       case 'Decimal32': case 'Decimal64': case 'Decimal128':
@@ -380,7 +398,7 @@ export class PofContext implements util.Serializer {
     return undefined
   }
 
-  private prepare (node: UserType, plan: { hasFuture: boolean }): () => object {
+  private prepare (node: UserType, plan: ReadPlan): () => object {
     const binding = this.byId.get(node.typeId)
     if (!binding) throw new TypeError('Unregistered POF type ID ' + node.typeId)
     if (!binding.evolvable && node.version !== binding.version) {
@@ -407,7 +425,7 @@ export class PofContext implements util.Serializer {
     }
   }
 
-  private prepareField (field: PofProperty, item: PofValue | undefined, plan: { hasFuture: boolean }): () => unknown {
+  private prepareField (field: PofProperty, item: PofValue | undefined, plan: ReadPlan): () => unknown {
     if (typeof field.type !== 'number') {
       const decoded = readProperty(field, item)
       return () => decoded
