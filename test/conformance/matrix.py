@@ -53,7 +53,7 @@ def main():
                           image=os.environ.get("CE_IMAGE_DIGEST"))), flush=True)
     with tempfile.TemporaryDirectory() as temp:
         recovery = s2.MAIN / "java/grpc/client/interop/recovery"
-        cp = s2.compile_fixture(deps, temp, [
+        cp = interop.compile_fixture(s2, deps, temp, [
             recovery / "InteropBarriers.java", recovery / "InteropReferenceCache.java", HERE / "Peer.java",
             s2.MAIN / "java/grpc/client/interop/PortableFixtures.java",
         ])

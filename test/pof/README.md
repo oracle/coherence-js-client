@@ -21,9 +21,22 @@ It compares 12 control fields from actual gRPC requests with the Java frames and
 the original 49 frames for independent Java decoding.
 
 The verifier and `test/pof-values-tests.js` independently check that `PofFrame`
-preserves all 223 Java frames (49 original, 7 portable, 44 control, 18 query,
-22 aggregation, 21 processor, 22 vector, 31 path and 9 comparator) and rejects the five invalid cases.
+preserves all 228 Java frames (49 original, 7 portable, 44 control, 18 query,
+22 aggregation, 21 processor, 22 vector, 31 path, 9 comparator and 5 range) and rejects the five invalid cases.
 Structural forwarding is independent of support for typed application values.
+
+The [shared Python fixtures](https://github.com/oracle/coherence-py-client/tree/e6913df9e08d97d747658b97d7145fb405fc33ab/tests/fixtures/pof)
+supply `EvolutionFixtures.java`, `BetweenFixtures.java` and `BetweenFixtures.hex`.
+The conformance runner passes the five JS-edited v3 Accounts from
+[evolution.js](evolution.js) to Java. It checks the data version, the v1
+reader's balance edit from 42L to 43L, and the exact remaining fields,
+including a nested unregistered type, a character and decimal array, and
+an explicit null. Java also regenerates the range filters and checks their
+endpoints. The expected stdout SHA-256 is
+`03491fa8297185ef6d7e82e9dc0580a99ed07f9422d5e22a7496d7829fec38aa`.
+The [live range tests](between-live-tests.js) cover both JS builders and both
+storage formats, including adjacent Long values above the safe integer range
+for POF.
 
 The 44 controls come from
 [ControlFixtures.java](https://github.com/oracle/coherence-py-client/blob/2dc41ab99833741b9174dd57ac2a9cad3805422d/tests/fixtures/pof/ControlFixtures.java).

@@ -115,6 +115,16 @@ const count = await scores.aggregate(high, Aggregators.count())
 const values = await scores.values(high, new SafeComparator())
 ```
 
+### Range filters
+
+`Filters.between('age', 17, 21)` and `new filter.BetweenFilter('age', 17, 21)`
+include both endpoints. Each omitted flag defaults to `true`. The direct
+constructor previously excluded omitted bounds. To keep the old open interval,
+pass `false, false`. For ages 17 through 20, pass `true, false`.
+
+Use `bigint` bounds for POF Long fields, for example
+`Filters.between('balance', 42n, 100n)`.
+
 ### Ordering query results
 
 JSON and POF support natural order, property extraction, reversal and tie breakers.

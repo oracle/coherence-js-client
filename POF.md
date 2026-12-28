@@ -139,8 +139,12 @@ Portable properties support String, Integer, Long, Boolean or a registered neste
 type ID. Use a no-argument constructor with writable fields or a `create(fields)`
 factory returning a fresh object. For append-only changes use `evolvable: true`.
 Missing numbers default to zero, booleans to false and reference fields to null.
-Edit the same decoded instance to preserve newer data versions and unknown
-fields. See the [immutable key and versioned bindings](test/pof/portable.js).
+Edit the same decoded instance to preserve the original data version and
+appended fields. The reader validates those fields against the same wire limits
+as the rest of the object, without calling their application factories.
+A nested type used only in an unread suffix needs no registration. Copying
+known properties into a new instance loses the suffix. See the
+[immutable key and versioned bindings](test/pof/portable.js).
 Unknown fields and version mismatches otherwise fail. Cycles and object identity
 references are unsupported.
 
