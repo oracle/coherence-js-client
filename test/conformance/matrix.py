@@ -15,6 +15,7 @@ import tempfile
 import time
 
 import scenarios
+import transfer
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -26,6 +27,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("fixtures", type=Path)
     parser.add_argument("classpath", type=Path)
+    parser.add_argument("--transfer-only", action="store_true", help="run only the two-storage index checks")
+    parser.add_argument("--strict-index", action="store_true", help="require direct lookup even on pre-#244 builds")
     args = parser.parse_args()
     fixtures = args.fixtures.resolve()
     if os.environ.get("CE_FIXTURE_REVISION", REVISION) != REVISION:
@@ -52,10 +55,14 @@ def main():
                           coreSha256=hashlib.sha256(core.read_bytes()).hexdigest(),
                           image=os.environ.get("CE_IMAGE_DIGEST"))), flush=True)
     with tempfile.TemporaryDirectory() as temp:
+        member = HERE / "IndexMember.java"
+        if args.transfer_only:
+            transfer.run(s2, s2.compile_fixture(deps, temp, [member]), core, args.strict_index)
+            return
         recovery = s2.MAIN / "java/grpc/client/interop/recovery"
         cp = interop.compile_fixture(s2, deps, temp, [
             recovery / "InteropBarriers.java", recovery / "InteropReferenceCache.java", HERE / "Peer.java",
-            s2.MAIN / "java/grpc/client/interop/PortableFixtures.java",
+            s2.MAIN / "java/grpc/client/interop/PortableFixtures.java", member,
         ])
         # Binary key extraction and the delegated tenant lookup share the S1 key.
         interop.add_key(s2, temp)
@@ -71,6 +78,7 @@ def main():
             interop.conformance_tests(core.name, env, deps)
             subprocess.run(["node", HERE / "stress.js"], cwd=ROOT, env=env, timeout=195, check=True)
             subprocess.run(["node", HERE / "json-lists.js"], cwd=ROOT, env=env, timeout=90, check=True)
+        transfer.run(s2, cp, core, args.strict_index)
 
 
 if __name__ == "__main__":

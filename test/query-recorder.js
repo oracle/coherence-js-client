@@ -8,7 +8,9 @@
 const assert = require('node:assert/strict')
 const { aggregator, Aggregators } = require('../lib')
 
-function checkLookup (lookup, mode) {
+function checkLookup (lookup, property, mode) {
+  // Older CE versions prefix the extractor name with a dot.
+  assert.ok(lookup.extractor === property || lookup.extractor === '.' + property, JSON.stringify(lookup))
   assert.equal(lookup.ordered, mode === 'ordered', JSON.stringify(lookup))
   if (mode === 'none') {
     assert.ok(!lookup.index, JSON.stringify(lookup))
@@ -17,29 +19,55 @@ function checkLookup (lookup, mode) {
   }
 }
 
-// A lookup record exists even for a scan. Check the index itself and aggregate
-// counts across partial results, excluding any subsequent entry scan.
-async function checkIndex (cache, predicate, property, mode, total, matched) {
-  const { EXPLAIN, TRACE } = aggregator.RecordType
-  for (const type of [EXPLAIN, TRACE]) {
-    const record = await cache.aggregate(predicate, Aggregators.record(type))
-    assert.equal(record.type.enum, aggregator.RecordType[type])
-    let before = 0
-    let after = 0
-    for (const step of record.results.flatMap(result => result.steps)) {
-      // Older CE versions prefix the extractor name with a dot.
-      const lookup = step.indexLookupRecords.find(r => r.extractor === property || r.extractor === '.' + property)
-      if (!lookup) continue
-      checkLookup(lookup, mode)
-      before += step.keySetSizePre
-      after += step.keySetSizePost
+function checkCount (n, limit) {
+  assert.ok(Number.isInteger(n) && n >= 0 && n <= limit, 'unexpected candidate count ' + n)
+}
+
+// For a single predicate each partial has one lookup, possibly followed
+// by a residual scan. Coherence may merge equivalent partials across members.
+function inspect (record, type, property, mode, total) {
+  assert.equal(record.type.enum, aggregator.RecordType[type])
+  let before = 0
+  const cost = { retained: 0, scanned: 0, scanMatches: 0 }
+  for (const { steps } of record.results) {
+    const [lookup, scan] = steps
+    assert.ok(lookup?.indexLookupRecords.length, 'missing ' + property + ' lookup')
+    for (const entry of lookup.indexLookupRecords) checkLookup(entry, property, mode)
+    checkCount(lookup.keySetSizePre, total)
+    before += lookup.keySetSizePre
+    // EXPLAIN estimates cost. Only TRACE measures actual key reduction.
+    if (type === aggregator.RecordType.EXPLAIN) {
+      assert.equal(steps.length, 1, 'unexpected additional EXPLAIN steps')
+      continue
     }
-    assert.equal(before, total, 'candidate keys at the ' + property + ' lookup')
-    // EXPLAIN estimates cost. TRACE measures actual key reduction.
-    if (type === TRACE) {
-      assert.equal(after, mode === 'none' ? total : matched, 'keys after ' + property + ' lookup')
+    assert.ok(steps.length <= 2, 'unexpected additional TRACE steps')
+    checkCount(lookup.keySetSizePost, lookup.keySetSizePre)
+    if (mode === 'none') assert.equal(lookup.keySetSizePost, lookup.keySetSizePre)
+    cost.retained += lookup.keySetSizePost
+    if (scan) {
+      assert.equal(scan.indexLookupRecords.length, 0)
+      assert.equal(scan.keySetSizePre, lookup.keySetSizePost)
+      checkCount(scan.keySetSizePost, scan.keySetSizePre)
+      cost.scanned += scan.keySetSizePre
+      cost.scanMatches += scan.keySetSizePost
     }
   }
+  assert.equal(before, total, 'candidate keys at the ' + property + ' lookup')
+  return cost
+}
+
+async function observe (cache, predicate, property, mode, total) {
+  const { EXPLAIN, TRACE } = aggregator.RecordType
+  const explain = await cache.aggregate(predicate, Aggregators.record(EXPLAIN))
+  inspect(explain, EXPLAIN, property, mode, total)
+  const trace = await cache.aggregate(predicate, Aggregators.record(TRACE))
+  return inspect(trace, TRACE, property, mode, total)
+}
+
+async function checkIndex (cache, predicate, property, mode, total, matched) {
+  const cost = await observe(cache, predicate, property, mode, total)
+  assert.equal(cost.retained, mode === 'none' ? total : matched, 'keys after ' + property + ' lookup')
 }
 
 module.exports = checkIndex
+module.exports.observe = observe

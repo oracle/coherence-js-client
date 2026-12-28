@@ -53,6 +53,46 @@ node test/pof/verify.js < "$fixtures/pof/manifest.json" > "$tck/js-frames.json"
 env -u COHERENCE_VERSION python3 -B test/conformance/matrix.py "$fixtures" /path/to/cp.txt
 ```
 
+### Ordered indexes during partition transfer
+
+The matrix also starts a fresh pair of storage members using the S2 mappings,
+following [Go #193](https://github.com/oracle/coherence-go-client/pull/193).
+The first member serves gRPC and initially owns all partitions. Before the
+second member joins the services, the JS client seeds four independent caches
+for every JSON/POF client and Java/POF storage combination. One retains its
+ordered Account balance index, one removes its last index, one runs a single
+unindexed equality query, and one receives only writes.
+
+While partitions move, the client repeatedly checks the exact equality and
+range key sets on the retained caches. Each query series must span a primary
+transfer commit notification on its service. The `index-transfer` record
+also counts calls whose interval contains a notification. That count is
+diagnostic because delivery and client scheduling vary.
+
+Both members must agree for one second on the primary, distinct backup and
+version of every partition on both services, with 129/128 primaries. The
+runner checks that ownership is unchanged at the end. After the join it
+installs the missing indexes and checks the owned and unscoped index views
+on each member. A JSON observer reads EXPLAIN and TRACE on the same cache.
+The original client independently checks exact keys for equality, range,
+an update and removal.
+
+[Java #244](https://github.com/oracle/coherence/issues/244) can leave the
+original member's unscoped view partial after last-index removal or an
+unindexed read. Only the four affected `TransferControl` class hashes in
+[`transfer.py`](transfer.py) permit this outcome. Both owned views must be
+complete and the residual scan must match the original owner's key count
+and matching rows exactly. `knownIssue244` counts affected caches. Other
+bytecode requires complete indexes and zero residual scans while indexed.
+
+To run just this regression and require direct lookups on every build, use
+the same pinned fixtures and a complete classpath from one CE build.
+
+```bash
+env -u COHERENCE_VERSION python3 -B test/conformance/matrix.py \
+  "$fixtures" /path/to/cp.txt --transfer-only --strict-index
+```
+
 ## Invoke a peer from the joint runner
 
 The [S4 v1 contract](https://github.com/oracle/coherence/issues/219#issuecomment-8110922453) used here has SHA-256
