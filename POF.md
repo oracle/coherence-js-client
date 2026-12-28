@@ -247,7 +247,7 @@ An unsupported nested control also fails the enclosing request.
 | `Extractors` | `identity`, `identityCast`, `extract` for properties or no-argument methods, `chained`, `compose`, `andThen`, `multi`, `key`, `pof` | Parameterized extraction |
 | `Processors` | `extract`, `conditionalPut`, `conditionalPutAll`, `conditionalRemove`, `increment`, `multiply`, `nop`, `preload`, `touch`, `update`, `versionedPut`, `versionedPutAll`, `when`, `andThen` | `invokeAccessor`, `invokeMutator`, `script` |
 | `Aggregators` | `average`, `count`, `distinct`, `groupBy`, `max`, `min`, `priority`, `reduce`, `sum`, `top`, `andThen` | `record`, `script` |
-| Comparators | `SafeComparator` for natural order | Custom delegates, extractor and inverse comparators |
+| Comparators | [Safe, extractor, inverse and chained comparators](README.md#ordering-query-results) | Custom POF delegates and sorting by binary entry paths |
 
 `Processors.extract(Extractors.multi('owner,balance'))` returns an ordered array,
 such as `['Ada', 42n]`. On a missing key it returns `[null, null]`. An unknown
