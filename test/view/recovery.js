@@ -28,32 +28,38 @@ async function matches (view, cache, predicate = scores) {
   }
 }
 
-// Pause only the reader's reconnect. Both mutations complete while the
-// subscription is absent, so event replay alone cannot repair the view.
-async function gap (cache, source, view, cycle) {
+// Hold the reader's reconnect until the peer has completed its writes.
+// The view must load the missed changes from a new snapshot.
+async function duringGap (cache, view, write) {
   const stream = await cache.mapEventsHandler.ensureStream()
   const wait = cache.client.waitForReady
   const gate = Promise.withResolvers()
   cache.client.waitForReady = (...args) => gate.promise.then(() => wait.apply(cache.client, args))
   try {
     const reset = once(cache.internalEmitter, event.ListenerLifecycleEvent.RESET)
-    const cursor = view.entries()
-    await cursor.next()
     stream.cancel()
     await reset
     assert.equal(view.state, 'recovering')
     assert.equal(view.metrics.lastCause, 'listener-reset')
-    await assert.rejects(cursor.next(), /invalidated/)
     assert.throws(() => view.entries(), /not synchronized/)
-    await source.set('a', 8)
-    await source.set('b', 24 + cycle)
+    await write()
   } finally {
     cache.client.waitForReady = wait
     gate.resolve()
   }
   await view.whenReady()
-  assert.equal(view.metrics.resyncCount, cycle + 1)
   assert.notEqual(await cache.mapEventsHandler.ensureStream(), stream)
+}
+
+async function gap (cache, source, view, cycle) {
+  const cursor = view.entries()
+  await cursor.next()
+  await duringGap(cache, view, async () => {
+    await assert.rejects(cursor.next(), /invalidated/)
+    await source.set('a', 8)
+    await source.set('b', 24 + cycle)
+  })
+  assert.equal(view.metrics.resyncCount, cycle + 1)
   assert.deepEqual(new Map(await Array.fromAsync(view)), new Map([['b', 24 + cycle]]))
   await matches(view, cache)
 }
@@ -134,4 +140,4 @@ async function lifecycle (format, storage) {
   }
 }
 
-module.exports = { matches, recover, lifecycle }
+module.exports = { duringGap, matches, recover, lifecycle }
