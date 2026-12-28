@@ -16,6 +16,10 @@ const { NamedCacheClient } = require('../lib/named-cache-client')
 const { Entry } = require('../lib/grpc/messages_pb')
 const { PofContext } = require('../lib/pof-context')
 
+function enqueue (call, ...rows) {
+  for (const row of rows) call.push(row)
+}
+
 function stub (serializer = new util.JSONSerializer(), read = () => {}) {
   const call = new Readable({ objectMode: true, highWaterMark: 3, read })
   const requests = []
@@ -88,12 +92,14 @@ describe('Streaming queries', () => {
     const { cache, call, cancellations, bytes } = stub(undefined, function () {
       this.push(bytes(produced++))
     })
+    let seen = 0
     for await (const value of cache.streamValues()) {
-      assert.equal(value, 0)
+      assert.equal(value, seen++)
       await tick()
-      assert.ok(produced <= 1 + call.readableHighWaterMark)
-      break
+      assert.ok(produced <= seen + call.readableHighWaterMark)
+      if (seen === 2) break
     }
+    assert.equal(seen, 2)
     await tick()
     assert.equal(cancellations(), 1)
     assert.equal(call.readableLength, 0)
@@ -108,10 +114,8 @@ describe('Streaming queries', () => {
       call.push(encode(1))
       assert.equal((await rows.next()).done, false)
       const error = Object.assign(new Error('partial result'), { code: 13 })
-      call.push(encode(2))
-      call.push(encode(3))
       // grpc-js delivers the final error just after push(null).
-      call.push(null)
+      enqueue(call, encode(2), encode(3), null)
       call.emit('error', error)
       await tick()
       for (const n of [2, 3]) {
@@ -149,8 +153,8 @@ describe('Streaming queries', () => {
       const { cache, call, cancellations, entry, bytes } = stub()
       const rows = cache[method]()
       const bad = Buffer.from([21, 123])
-      call.push(method === 'streamEntries' ? entry('a', 1).setValue(bad) : new BytesValue().setValue(bad))
-      call.push(bytes('discard'))
+      const malformed = method === 'streamEntries' ? entry('a', 1).setValue(bad) : new BytesValue().setValue(bad)
+      enqueue(call, malformed, bytes('discard'))
       await assert.rejects(rows.next(), SyntaxError)
       assert.equal(cancellations(), 1)
       assert.equal(call.readableLength, 0)
@@ -186,8 +190,7 @@ describe('Streaming queries', () => {
       const rows = cache.streamValues(undefined, { signal })
       const first = rows.next()
       if (stage === 'paused') {
-        call.push(bytes(0))
-        call.push(bytes(false))
+        enqueue(call, bytes(0), bytes(false))
         assert.equal((await first).value, 0)
       }
       await tick()

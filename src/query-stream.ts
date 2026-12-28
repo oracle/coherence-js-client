@@ -6,7 +6,7 @@
  */
 
 import type { ClientReadableStream } from '@grpc/grpc-js'
-import { addAbortListener } from 'events'
+import { addAbortListener } from 'node:events'
 
 /**
  * Pull directly from grpc-js's object-mode Readable. There is no second queue.

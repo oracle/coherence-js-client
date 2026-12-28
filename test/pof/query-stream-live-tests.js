@@ -10,6 +10,8 @@ const { randomUUID } = require('node:crypto')
 const { describe, it, beforeEach, afterEach } = require('mocha')
 const { Session, Filters, Extractors, SafeComparator, InverseComparator } = require('../../lib')
 
+const alphabetical = (a, b) => a.localeCompare(b)
+
 for (const format of ['json', 'pof']) {
   for (const storage of ['pof', 'java']) {
     describe(format + ' query streams on ' + storage + ' storage', function () {
@@ -29,9 +31,10 @@ for (const format of ['json', 'pof']) {
         const entries = await Array.fromAsync(cache.streamEntries())
         assert.equal(entries.length, data.size)
         assert.deepEqual(new Map(entries.map(e => [e.key, e.value])), data)
-        assert.deepEqual((await Array.fromAsync(cache.streamKeys())).sort(), [...data.keys()])
+        assert.deepEqual((await Array.fromAsync(cache.streamKeys())).sort(alphabetical), [...data.keys()])
         const values = await Array.fromAsync(cache.streamValues())
-        assert.deepEqual(values.map(v => JSON.stringify(v)).sort(), [...data.values()].map(v => JSON.stringify(v)).sort())
+        assert.deepEqual(values.map(v => JSON.stringify(v)).sort(alphabetical),
+          [...data.values()].map(v => JSON.stringify(v)).sort(alphabetical))
       })
 
       it('can stop a partial query and issue another on the same cache', async () => {
@@ -61,7 +64,7 @@ for (const format of ['json', 'pof']) {
         for (const comparator of [new SafeComparator(), new InverseComparator()]) {
           const expected = comparator instanceof SafeComparator ? [-9, 7, 7, 300] : [300, 7, 7, -9]
           const entries = await Array.fromAsync(cache.streamEntries(filter, { comparator }))
-          assert.deepEqual(entries.map(e => e.key).sort(), ['a', 'b', 'c', 'd'])
+          assert.deepEqual(entries.map(e => e.key).sort(alphabetical), ['a', 'b', 'c', 'd'])
           assert.deepEqual(entries.map(e => e.value), expected)
           assert.deepEqual(await Array.fromAsync(cache.streamValues(filter, { comparator })), expected)
         }
