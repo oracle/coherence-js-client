@@ -21,8 +21,8 @@ It compares 12 control fields from actual gRPC requests with the Java frames and
 the original 49 frames for independent Java decoding.
 
 The verifier and `test/pof-values-tests.js` independently check that `PofFrame`
-preserves all 183 Java frames (49 original, 7 portable, 44 control, 18 query,
-22 aggregation, 21 processor and 22 vector) and rejects the five invalid cases.
+preserves all 214 Java frames (49 original, 7 portable, 44 control, 18 query,
+22 aggregation, 21 processor, 22 vector and 31 path) and rejects the five invalid cases.
 Structural forwarding is independent of support for typed application values.
 
 The 44 controls come from
@@ -76,6 +76,30 @@ storage. The other processor scenarios run on both POF and Java storage.
 | Updater 100 | UniversalUpdater 193 or CompositeUpdater 51 at 0, operand at 1. Numeric processors also accept PropertyManipulator 99. |
 | VersionedPut 101, VersionedPutAll 102 | Registered Versionable or map at 0, optional insert and return flags at 1 and 2. |
 
+### Path fixtures
+
+[PathFixtures.java](PathFixtures.java) generates 31 supplemental controls with
+`ExternalizableHelper.toBinary` and checks Java decoding and byte-for-byte
+re-encoding. With the CE classpath in `cp`, run from the repository root
+
+```sh
+out=$(mktemp -d)
+javac -proc:none -cp "$cp" -d "$out" test/pof/PathFixtures.java
+java -cp "$out:$cp" grpc.client.interop.PathFixtures > "$out/PathFixtures.hex"
+cmp test/pof/PathFixtures.hex "$out/PathFixtures.hex"
+```
+
+All five lines through 27.01 build 69 produced SHA-256
+`d37ce5bfa4bd81815dfcf21ca850b33d8d6a5d35e8abcabd1f49aabcce590b09`.
+The offline tests compare request fields and nested controls against these
+frames. The live tests exercise key extraction with both JSON and POF clients
+and both storage formats. On POF storage they check composite key ID 2^53+1,
+typed compact values, missing fields, explicit null, index maintenance and
+nested updates. The Java peer independently checks the Long-keyed Account
+after the JS binary update from 42 to 43. The JS framed read also checks
+the version and untouched owner and currency. Java storage rejects binary
+paths on single invokes and retains the original Account.
+
 ### Vector fixtures
 
 [VectorFixtures.java](https://github.com/oracle/coherence-py-client/blob/745790e35cf7c0006464419aa7be488d26b08fad/tests/fixtures/pof/VectorFixtures.java)
@@ -99,14 +123,17 @@ not measure approximate search recall. See the [version limits](../../POF.md#vec
 
 ## Supported controls
 
-The gRPC v0 checks below exercise each listed control on CE 14.1.2-0-10,
-15.1.1-0-6, 26.1.0-0-0, 26.10 and 27.01-SNAPSHOT build 64 with both POF and
-Java storage. Each type uses version 0.
+The gRPC v0 checks cover CE 14.1.2-0-10, 15.1.1-0-6, 26.1.0-0-0, 26.10 and
+27.01-SNAPSHOT (build 64 for the initial controls and build 69 for the new
+path controls). Binary paths require POF storage. The other controls here
+work on both POF and Java storage. Each type uses version 0.
 The IDs come from [coherence-pof-config.xml](https://github.com/oracle/coherence/blob/a2163b9e3d960a980196788d77a8d71c0c643625/prj/coherence-core/src/main/resources/coherence-pof-config.xml).
 The indexed fields follow the corresponding Java class's `writeExternal(PofWriter)`.
 
 | Java controls and type IDs | Wire fields and checked operations |
 | --- | --- |
+| KeyExtractor 53 | Delegate extractor at 0, defaulting to IdentityExtractor. |
+| PofExtractor 58, PofUpdater 59, SimplePofPath 140 | The path stores an int array at 0. The extractor writes target 0 (value) or 1 (key), path and optional Long type offset from T_UNKNOWN. The updater writes the path at 0. |
 | IdentityExtractor 52, UniversalExtractor 192, ChainedExtractor 50 | Identity has no fields. Field 0 holds a property or no-argument method name, or an array of extractors for a chain. Tested with queries, index add/remove and extraction. |
 | AlwaysFilter 61, NeverFilter 80, PresentFilter 84 | No fields. Count over filtered entries. |
 | Equals 68, GreaterEquals 69, Greater 70, In 71, IsNotNull 73, IsNull 74, LessEquals 75, Less 76, NotEquals 81 | Extractor at 0 and boxed operand at 1, including explicit null or an In collection. Tested on keys, entries, values and filtered Count. |

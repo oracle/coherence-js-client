@@ -92,6 +92,8 @@ describe('POF builder compatibility', () => {
     extract: [['balance'], 192],
     identity: [[], 52],
     identityCast: [[], 52],
+    key: [[], 53],
+    pof: [[0, 'String'], 58],
     multi: [['owner,balance'], 54]
   })
 

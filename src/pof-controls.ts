@@ -11,7 +11,7 @@ import { SafeComparator } from './comparators'
 import { extractor, Extractors } from './extractors'
 import { filter } from './filters'
 import { validatePofKey } from './key-identity'
-import { defaultPofLimits, PofSerializer, PofValue } from './pof'
+import { defaultPofLimits, extractionTypes, PofSerializer, PofValue } from './pof'
 import { processor } from './processors'
 import { ViewPredicate } from './view-predicate'
 
@@ -58,6 +58,19 @@ function exact<T extends object> (value: unknown, cls: { prototype: T }): value 
 
 function control (typeId: number, ...values: PofValue[]): Extract<PofValue, { type: 'UserType' }> {
   return { type: 'UserType', typeId, version: 0, fields: values.map((value, i) => [i, value]) }
+}
+
+function navigator (path: readonly number[]): PofValue {
+  return control(140, { type: 'int[]', value: path.slice() })
+}
+
+function binaryExtractor (value: extractor.PofExtractor): PofValue {
+  const result = control(58, { type: 'Integer', value: value.target === 'key' ? 1 : 0 }, navigator(value.path))
+  if (value.type !== undefined) {
+    // PofExtractor.writeExternal stores the type ID relative to T_UNKNOWN (-65).
+    result.fields.push([2, { type: 'Long', value: BigInt(extractionTypes[value.type] + 65) }])
+  }
+  return result
 }
 
 function flag (value: unknown): boolean {
@@ -174,9 +187,10 @@ export class PofControls {
   }
 
   private updater (value: unknown): PofValue {
+    if (exact(value, extractor.PofUpdater)) return control(59, navigator(value.path))
     if (exact(value, extractor.CompositeUpdater)) {
       const child = value.getUpdater()
-      if (exact(child, extractor.UniversalUpdater)) return control(51, this.extract(value.getExtractor()), this.updater(child))
+      if (exact(child, extractor.UniversalUpdater)) return control(51, this.extract(value.getExtractor(), false), this.updater(child))
     }
     if (exact(value, extractor.UniversalUpdater)) return control(193, propertyName(value['name']))
     throw new TypeError('Unsupported POF updater')
@@ -312,14 +326,18 @@ export class PofControls {
     return result
   }
 
-  private sequence (type: 'List' | 'Object[]', items: unknown, encode: (item: unknown) => PofValue): PofValue {
+  private sequence (type: 'List' | 'Object[]', items: unknown, encode: (item: unknown, index: number) => PofValue): PofValue {
     if (!Array.isArray(items)) throw new TypeError('Invalid POF control operands')
     this.remaining -= items.length
     if (this.remaining < 0) throw new RangeError('Excessive POF element count')
     return { type, value: Array.from(items, encode) }
   }
 
-  private extract (value: unknown): PofValue {
+  private extract (value: unknown, entry = true): PofValue {
+    if (entry && exact(value, extractor.PofExtractor)) return binaryExtractor(value)
+    if (entry && exact(value, extractor.KeyExtractor)) {
+      return this.visit(value, () => control(53, this.extract(value.extractor, false)))
+    }
     if (exact(value, extractor.IdentityExtractor)) return control(52)
     if (exact(value, extractor.UniversalExtractor)) {
       const name = value['name']
@@ -328,11 +346,18 @@ export class PofControls {
       }
     }
     if (exact(value, extractor.ChainedExtractor) || exact(value, extractor.MultiExtractor)) {
-      const id = exact(value, extractor.MultiExtractor) ? 54 : 50
-      if (!value.extractors?.length) throw new TypeError('Empty POF extractor')
-      return this.visit(value, () => control(id, this.sequence('Object[]', value.extractors, x => this.extract(x))))
+      return this.compositeExtractor(value, entry)
     }
     throw new TypeError('Unsupported POF extractor')
+  }
+
+  private compositeExtractor (value: extractor.ChainedExtractor | extractor.MultiExtractor, entry: boolean): PofValue {
+    if (!value.extractors?.length) throw new TypeError('Empty POF extractor')
+    // MultiExtractor delegates each field to the entry. A chain only passes
+    // the original entry to its first step.
+    const multi = exact(value, extractor.MultiExtractor)
+    return this.visit(value, () => control(multi ? 54 : 50, this.sequence('Object[]', value.extractors,
+      (x, index) => this.extract(x, entry && (multi || index === 0)))))
   }
 
   private predicate (value: unknown, allowKeySet = true): PofValue {

@@ -10,7 +10,7 @@ const { readFileSync } = require('node:fs')
 const { join } = require('node:path')
 const { PofSerializer } = require('../../lib/pof')
 
-// Java-generated output from oracle/coherence-py-client. See README.md for the pins.
+// See README.md for Java fixture sources and pins.
 module.exports = function fixtures (suite, digest) {
   const data = readFileSync(join(__dirname, suite + 'Fixtures.hex'))
   assert.equal(createHash('sha256').update(data).digest('hex'), digest)

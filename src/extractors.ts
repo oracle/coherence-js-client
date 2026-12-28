@@ -1,11 +1,12 @@
 /*
- * Copyright (c) 2020, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2020, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
 
 import { util } from './util'
+import { defaultPofLimits, extractionTypes, maxPropertyIndex } from './pof'
 
 export namespace extractor {
 
@@ -188,6 +189,59 @@ export namespace extractor {
     }
   }
 
+  /** A property index or a path of indexes, from the root to the field. */
+  export type PofPath = number | readonly number[]
+
+  /** Expected Java result type. Omit the hint to infer it from the encoded field. */
+  export type PofTypeHint = 'Short' | 'Integer' | 'Long' | 'Float' | 'Double' | 'Boolean' | 'Octet' | 'Binary' | 'String'
+
+  function copyPath (path: PofPath): readonly number[] {
+    const indexes = typeof path === 'number' ? [path] : path
+    if (!Array.isArray(indexes) || !indexes.length || indexes.length > defaultPofLimits.maxDepth) {
+      throw new TypeError('Expected a non-empty POF path within the nesting limit')
+    }
+    return Object.freeze(Array.from(indexes, index => {
+      if (!Number.isInteger(index) || index < 0 || index > maxPropertyIndex) {
+        throw new RangeError('Invalid POF property index')
+      }
+      return index
+    }))
+  }
+
+  /** Extract a field directly from a POF binary entry on the server. */
+  export class PofExtractor extends ValueExtractor {
+    readonly path: readonly number[]
+
+    constructor (path: PofPath, readonly type?: PofTypeHint, readonly target: 'value' | 'key' = 'value') {
+      super(extractorName('PofExtractor'))
+      this.path = copyPath(path)
+      if (type !== undefined && (typeof type !== 'string' || !Object.keys(extractionTypes).includes(type))) {
+        throw new TypeError('Invalid POF extraction type')
+      }
+      if (target !== 'value' && target !== 'key') throw new TypeError('Invalid POF extraction target')
+      Object.freeze(this)
+    }
+
+    /** Navigate the binary key directly, before any key object is materialized. */
+    fromKey (): PofExtractor {
+      return this.target === 'key' ? this : new PofExtractor(this.path, this.type, 'key')
+    }
+
+    toJSON (): never {
+      throw new TypeError('PofExtractor requires a POF cache')
+    }
+  }
+
+  /** Apply an ordinary extractor to the entry key, or return the key itself. */
+  export class KeyExtractor extends ValueExtractor {
+    constructor (readonly extractor: ValueExtractor = IdentityExtractor.INSTANCE) {
+      super(extractorName('KeyExtractor'))
+      if (!(extractor instanceof ValueExtractor) || extractor instanceof PofExtractor || extractor instanceof KeyExtractor) {
+        throw new TypeError('Expected a value extractor for the materialized key')
+      }
+      Object.freeze(this)
+    }
+  }
 
   /**
    * Composite ValueExtractor implementation based on an array of extractors.
@@ -251,6 +305,21 @@ export namespace extractor {
      */
     protected constructor (clz: string) {
       this['@class'] = clz
+    }
+  }
+
+  /** Update a field of a POF binary value using Processors.update. */
+  export class PofUpdater extends ValueUpdater {
+    readonly path: readonly number[]
+
+    constructor (path: PofPath) {
+      super(extractorName('PofUpdater'))
+      this.path = copyPath(path)
+      Object.freeze(this)
+    }
+
+    toJSON (): never {
+      throw new TypeError('PofUpdater requires a POF cache')
     }
   }
 
@@ -380,6 +449,22 @@ export namespace extractor {
  * of {@link extractor.ValueExtractor} classes.
  */
 export class Extractors {
+  /** Extract a POF field by index. Supply a type for compact or ambiguous values. */
+  static pof (path: extractor.PofPath, type?: extractor.PofTypeHint): extractor.PofExtractor {
+    return new extractor.PofExtractor(path, type)
+  }
+
+  /** Extract a key or a property of the key. A POF path uses the binary key directly. */
+  static key (value?: extractor.ValueExtractor | string): extractor.ValueExtractor {
+    if (value instanceof extractor.PofExtractor) return value.fromKey()
+    if (value instanceof extractor.KeyExtractor) return value
+    if (typeof value === 'string') {
+      if (value.split('.').some(part => !part.trim())) throw new TypeError('Empty key property')
+      return new extractor.KeyExtractor(Extractors.chained(value))
+    }
+    return new extractor.KeyExtractor(value)
+  }
+
   /**
    * Returns an extractor that extracts the specified fields or
    * extractors where extraction occurs in a chain where the result of each
