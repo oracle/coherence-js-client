@@ -100,6 +100,7 @@ typed read, query result or listener payload needs the relevant value binding.
 | `pof.YearMonthInterval`, `pof.TimeInterval`, `pof.DayTimeInterval` | Raw intervals with signed components. See [intervals](#intervals). |
 | `new pof.ObjectArray(['one', 2n, null])` | Java `Object[]`. Read the ordered elements from `.values`. Each element has its own wire type. |
 | `new pof.SparseArray(13, [[3, 'a'], [12, 'b']])` | Sparse array with a logical `.length` and ordered index/value pairs in `.entries`. |
+| `pof.UniformCollection`, `pof.UniformMap` | [Uniform containers](#uniform-containers) with a shared scalar declaration. |
 | `Array`, `Map` | List and map with scalar keys. Collections may nest. Duplicate serialized map keys reject. |
 | `new pof.Compact(value)` | Compact integer (−1 to 22), Boolean, empty string, empty collection, infinity or NaN. Compact constants have no boxed numeric width. |
 | `FloatVector`, `ByteVector`, `BitVector`, `DocumentChunk` | Built-in [vector search](#vector-search) values. Use scalar or registered keys. |
@@ -128,8 +129,8 @@ console.log(rows.get(new pof.Float64(1))) // Double
 Use immutable scalar keys or registered key classes. Compact constants, lists,
 maps, temporal values, intervals, arrays other than `byte[]`, Character, BigDecimal
 and unbound records cannot be cache keys. A `pof.BigInteger` key is distinct from a Long, even for
-`1n`. For application map
-values, keys may be null, Boolean, string, Binary or a boxed numeric type other than BigDecimal.
+`1n`. For ordinary application map values, keys may be null, Boolean,
+string, Character, Binary or a boxed numeric type other than BigDecimal.
 Decoded application maps follow JS Map identity rules for object keys.
 
 Use a typed array for a Java primitive array. Ordinary arrays such as
@@ -167,6 +168,45 @@ shared until serialization. A bare JS array still writes a POF List.
 Operation results keep their existing shapes. For example, an aggregate sum
 returns a decimal.js value and a top-N result returns a JS array. Registered
 fields inside a result use their declared types.
+
+### Uniform containers
+
+Use a uniform declaration when every element has the same scalar type. POF
+writes that type once, even for an empty container. For example, an account
+balance of `1n` is a Long. Passing `1` in its place fails at serialization
+because JS maps it to Integer.
+
+```js
+const { pof } = require('@oracle/coherence')
+const names = new pof.UniformCollection('String', ['Ada', 'Sam'])
+const labels = new pof.ObjectArray(names.values, 'String')
+const sparse = new pof.SparseArray(20, [[2, 10n], [17, 20n]], 'Long')
+const balances = new pof.UniformMap('String', [['Ada', 1n], ['Sam', 42n]], 'Long')
+const details = new pof.UniformMap('String', [['balance', 1n], ['note', null]])
+await cache.set('balances', balances)
+```
+
+- Collections and sparse arrays take an `.elementType`. Map keys take a
+  `.keyType` and values can have a separate `.valueType`. These declarations
+  accept `Boolean`, `Char`, `Octet`, `Short`, `Integer`, `Long`, `BigInteger`,
+  `Float`, `Double`, `String` or `Binary`. Use the JS representations in the
+  table above, including `pof.Char` for Character and `Buffer` for Binary.
+- For `ObjectArray`, declare only `String`, `Binary` or `BigInteger`.
+  Java writes a uniform array of boxed primitives in the primitive array
+  format. For example, a uniform Integer array reads back as `Int32Array`.
+- A declared slot must be non-null. Omit the map value type for individually
+  tagged values, including nulls and registered objects. For nullable elements,
+  use an ordinary JS array or omit the element type on an object or sparse array.
+- Read collections and object arrays through `.values`, maps and sparse arrays
+  through `.entries`. Maps preserve pair order and reject duplicate keys.
+  Sparse arrays count holes toward the element limit. These containers are
+  values only and cannot be cache keys.
+
+Matching POF storage retains the declarations. Java storage can deserialize
+the container and write each element with its own tag. In that case you receive
+an ordinary JS array or `Map`, or an `ObjectArray` or `SparseArray` without
+an element type. Use matching POF storage when a portable property requires
+a specific uniform header.
 
 ### Intervals
 
@@ -218,7 +258,8 @@ await accounts.encoded().set('a', frame)
 ```
 
 Portable properties support `String`, `Integer`, `Long`, `Boolean`, `BigInteger`,
-`Char`, `BigDecimal`, `Object[]`, `SparseArray`, `Date`, `Time`, `Timestamp`,
+`Char`, `BigDecimal`, `Object[]`, `SparseArray`, `UniformCollection`, `UniformMap`,
+`Date`, `Time`, `Timestamp`,
 `YearMonthInterval`, `TimeInterval`, `DayTimeInterval`, any of the eight primitive
 array names above (including `byte[]`) or a registered nested type ID. For example,
 `{ index: 4, name: 'amounts', type: 'long[]' }` takes a `BigInt64Array`.
@@ -245,7 +286,7 @@ legitimately start that root with another `15`. Validation uses the [native wire
 reader](src/pof.ts) with limits of 4 MiB, 100,000 elements and nesting depth 64.
 It checks structure without confirming the target application's schema. Supported
 wire nodes include sparse user types, lists, maps, primitive arrays,
-Binary, tagged object and sparse arrays, characters, decimals, calendar values,
+Binary, tagged and uniform containers, characters, decimals, calendar values,
 intervals and compact forms. Use the original frame for byte-exact forwarding.
 
 Keep keys immutable. Full serialized key bytes determine bulk lookup and event

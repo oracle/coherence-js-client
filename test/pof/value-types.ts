@@ -57,3 +57,18 @@ export async function tagged (cache: NamedCache<string, pof.ObjectArray>): Promi
   // @ts-expect-error A POF List and Object[] have different wire tags.
   await cache.set('invoice', [amount])
 }
+
+export async function uniform (cache: NamedCache<string, pof.UniformMap<string, bigint>>): Promise<void> {
+  const balances = new pof.UniformMap('String', [['Ada', 42n]], 'Long')
+  await cache.set('balances', balances)
+  const type: pof.UniformType | undefined = (await cache.get('balances'))?.valueType
+  const strings: pof.UniformArrayType = 'String'
+  const field: PofProperty = { index: 1, name: 'names', type: 'UniformCollection' }
+  const names = new pof.UniformCollection(strings, ['Ada', 'Sam'])
+  pof.encode([new pof.SparseArray(8, [[6, 1n]], type), new pof.ObjectArray(names.values, strings)])
+  console.log(field, balances.entries)
+  // @ts-expect-error A uniform Integer array uses Int32Array.
+  pof.encode(new pof.ObjectArray([1], 'Integer'))
+  // @ts-expect-error A decimal requires an individual tag.
+  pof.encode(new pof.UniformCollection('BigDecimal', []))
+}

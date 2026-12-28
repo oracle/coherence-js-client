@@ -5,6 +5,7 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
+import { checkArrayType, checkUniformType, UniformArrayType, UniformType } from './pof-tags'
 import { defaultPofLimits, maxPropertyIndex } from './pof-limits'
 
 /** @internal POF-only values must never become JSON objects by accident. */
@@ -155,18 +156,57 @@ export class Character extends ExplicitValue {
   }
 }
 
-/** A tagged Java Object[] with one value per position. Bare JS arrays remain Lists. */
+function arrayValues<T> (values: readonly T[]): readonly T[] {
+  if (!Array.isArray(values) || values.length > defaultPofLimits.maxElements) {
+    throw new TypeError('Expected a bounded POF array')
+  }
+  return Object.freeze(Array.from(values, item => {
+    if (item === undefined) throw new TypeError('Expected a POF element or null')
+    return item
+  }))
+}
+
+/** A Java Object[]. Omit elementType for individually tagged elements, including nulls. */
 export class ObjectArray<T = unknown> extends ExplicitValue {
   readonly type = 'Object[]'
 
-  constructor (readonly values: readonly T[]) {
+  constructor (readonly values: readonly T[], readonly elementType?: UniformArrayType) {
     super()
-    if (!Array.isArray(values) || values.length > defaultPofLimits.maxElements) {
-      throw new TypeError('Expected a bounded POF object array')
+    if (elementType !== undefined) checkArrayType(elementType)
+    this.values = arrayValues(values)
+    Object.freeze(this)
+  }
+}
+
+/** A collection sharing one scalar declaration, retained even when empty. */
+export class UniformCollection<T = unknown> extends ExplicitValue {
+  readonly type = 'UniformCollection'
+
+  constructor (readonly elementType: UniformType, readonly values: readonly T[]) {
+    super()
+    checkUniformType(elementType)
+    this.values = arrayValues(values)
+    Object.freeze(this)
+  }
+}
+
+/** Ordered key/value pairs. Omit valueType for individually tagged, nullable values. */
+export class UniformMap<K = unknown, V = unknown> extends ExplicitValue {
+  readonly type = 'UniformMap'
+
+  constructor (readonly keyType: UniformType, readonly entries: ReadonlyArray<readonly [K, V]>,
+               readonly valueType?: UniformType) {
+    super()
+    checkUniformType(keyType)
+    if (valueType !== undefined) checkUniformType(valueType)
+    if (!Array.isArray(entries) || entries.length * 2 > defaultPofLimits.maxElements) {
+      throw new TypeError('Expected bounded POF map entries')
     }
-    this.values = Object.freeze(Array.from(values, item => {
-      if (item === undefined) throw new TypeError('Expected a POF array element or null')
-      return item
+    this.entries = Object.freeze(Array.from(entries, pair => {
+      if (!Array.isArray(pair) || pair.length !== 2 || pair[0] == null || pair[1] === undefined) {
+        throw new TypeError('Expected a POF key/value pair')
+      }
+      return Object.freeze([pair[0], pair[1]] as const)
     }))
     Object.freeze(this)
   }
@@ -188,12 +228,14 @@ function indexedEntries<T> (fields: IndexedEntries<T>, maximum: number): Indexed
   }))
 }
 
-/** Tagged sparse array. Missing positions are distinct from entries containing null. */
+/** Sparse array with optional uniform element type. Missing positions are distinct from entries containing null. */
 export class SparseArray<T = unknown> extends ExplicitValue {
   readonly type = 'SparseArray'
 
-  constructor (readonly length: number, readonly entries: ReadonlyArray<readonly [number, T]>) {
+  constructor (readonly length: number, readonly entries: ReadonlyArray<readonly [number, T]>,
+               readonly elementType?: UniformType) {
     super()
+    if (elementType !== undefined) checkUniformType(elementType)
     integer(length, 0, defaultPofLimits.maxElements)
     this.entries = indexedEntries(entries, length - 1)
     Object.freeze(this)

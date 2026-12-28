@@ -9,7 +9,8 @@ import { PofContext } from './pof-context'
 import { PofFrame } from './pof-frame'
 
 export { BigDecimal, DecimalBits } from './pof-decimal'
-export { Character, Character as Char, ObjectArray, SparseArray } from './pof-values'
+export type { UniformArrayType, UniformType } from './pof-tags'
+export { Character, Character as Char, ObjectArray, SparseArray, UniformCollection, UniformMap } from './pof-values'
 export { PofDate as Date, Time, TimeZone, Timestamp, YearMonthInterval, TimeInterval, DayTimeInterval } from './pof-temporal'
 export { BigInteger, BooleanArray, CharArray, Int16, Octet, Float32, Float64, Compact, UserType } from './pof-values'
 

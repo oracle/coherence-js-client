@@ -149,12 +149,14 @@ describe('Typed POF characters, decimals, tagged arrays and intervals', () => {
     assert.throws(() => pof.encode(deep), /nesting/)
   })
 
-  it('keeps these value types out of key positions and JSON', () => {
+  it('keeps these value types out of cache keys and JSON', () => {
     const keys = new KeySpace(new PofContext())
     for (const value of Object.values(cases)) {
       assert.throws(() => keys.fromKey(value), /key/)
       assert.throws(() => keys.fromBytes(pof.encode(value).toBuffer()), /key/)
-      assert.throws(() => pof.encode(new Map([[value, 1]])), /key/)
+      const map = new Map([[value, 1]])
+      if (value instanceof pof.Character) roundTrip(map)
+      else assert.throws(() => pof.encode(map), /key/)
       assert.throws(() => new util.JSONSerializer().serialize(value), /POF/)
     }
   })

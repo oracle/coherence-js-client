@@ -21,10 +21,14 @@ HERE = Path(__file__).resolve().parent
 
 def compile_fixture(s2, deps, temp, extras):
     """Regenerate the Java fixtures and independently verify edited Accounts on this classpath."""
-    suites = ["BetweenFixtures", "KeyIdentityFixtures", "TypeFixtures", "FutureFixtures"]
+    suites = ["BetweenFixtures", "KeyIdentityFixtures", "TypeFixtures", "FutureFixtures", "UniformFixtures"]
     sources = [HERE / (name + ".java") for name in suites]
     cp = s2.compile_fixture(deps, temp, [*extras, HERE / "EvolutionFixtures.java", *sources])
-    for script, verifier in [("evolution.js", "EvolutionFixtures"), ("future.js", "FutureFixtures")]:
+    for script, verifier in [
+        ("evolution.js", "EvolutionFixtures"),
+        ("future.js", "FutureFixtures"),
+        ("uniform.js", "UniformFixtures"),
+    ]:
         frames = subprocess.check_output(["node", HERE / script], text=True, timeout=30).split()
         subprocess.run(["java", "-cp", cp, "grpc.client.interop." + verifier, *frames],
                        check=True, timeout=60, stdout=sys.stderr)
