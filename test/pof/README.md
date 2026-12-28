@@ -147,6 +147,19 @@ on both stores for the four supported lines. CE 14.1.2 has no vector registratio
 The two-document index test checks installation, lookup and removal. It does
 not measure approximate search recall. See the [version limits](../../POF.md#vector-search).
 
+## Ordered indexes
+
+The [live index tests](index-live-tests.js) exercise JSON and POF maps and
+caches against both storage formats on all five gRPC lines. Each handle creates
+an ordered index with natural order or `SafeComparator`, queries matching keys,
+updates a value and removes the index. A JSON handle on the same cache reads
+QueryRecorder results because the POF client does not decode them.
+
+`EXPLAIN` identifies the extractor, index and ordered flag. `TRACE` checks the
+actual candidate count before and after the lookup. With the index, the range
+filter reduces five keys to three, then four after the update. With no index,
+the lookup leaves all five keys for the scan.
+
 ## Supported controls
 
 The gRPC v0 checks cover CE 14.1.2-0-10, 15.1.1-0-6, 26.1.0-0-0, 26.10 and

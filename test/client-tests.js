@@ -5,7 +5,8 @@
  * http://oss.oracle.com/licenses/upl.
  */
 
-const { event, Filters, Extractors, Session, Aggregators } = require('../lib')
+const { event, Filters, Extractors, Session, SafeComparator } = require('../lib')
+const checkIndex = require('./query-recorder')
 const test = require('./util')
 const assert = require('assert').strict
 const { describe, it, after, beforeEach } = require('mocha')
@@ -373,15 +374,21 @@ describe('NamedCacheClient IT Test Suite', function () {
     })
 
     describe('{add,remove}Index()', () => {
-      it('should add and remove an index to the remote cache', async () => {
-        await cache.addIndex(Extractors.extract('ival'))
-        const result = await cache.aggregate(Filters.greater('ival', 200), Aggregators.record())
-        assert.notEqual(JSON.stringify(result).indexOf('"index":'), -1)
-
-        await cache.removeIndex(Extractors.extract('ival'))
-        const result2 = await cache.aggregate(Filters.greater('ival', 200), Aggregators.record())
-        assert.equal(JSON.stringify(result2).indexOf('"index":'), -1)
-      })
+      // Give each index its own extractor so their lifecycles are independent.
+      for (const [mode, property, options] of [['unordered', 'id', []], ['ordered', 'ival', [true, new SafeComparator()]]]) {
+        it('uses and removes an ' + mode + ' index on the extracted integer', async () => {
+          const predicate = Filters.equal(property, 234)
+          await checkIndex(cache, predicate, property, 'none', 4, 1)
+          await cache.addIndex(Extractors.extract(property), ...options)
+          try {
+            await checkIndex(cache, predicate, property, mode, 4, 1)
+            assert.deepEqual(await Array.fromAsync(cache.streamValues(predicate)), [val234])
+          } finally {
+            await cache.removeIndex(Extractors.extract(property))
+          }
+          await checkIndex(cache, predicate, property, 'none', 4, 1)
+        })
+      }
     })
 
     describe('truncate()', () => {

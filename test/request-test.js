@@ -1,11 +1,11 @@
 /*
- * Copyright (c) 2020 Oracle and/or its affiliates.
+ * Copyright (c) 2020, 2026 Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * http://oss.oracle.com/licenses/upl.
  */
 
-const { Filters, Extractors, util } = require('../lib')
+const { Filters, Extractors, SafeComparator, util } = require('../lib')
 const assert = require('assert').strict
 const {
   ClearRequest, AddIndexRequest, ContainsEntryRequest, ContainsKeyRequest, ContainsValueRequest,
@@ -94,7 +94,7 @@ describe('The RequestFactory', function () {
   })
 
   it('should be able to create a sorted IndexRequest', () => {
-    const request = reqFactory.addIndex(Extractors.extract('abbreviation'), true, {'@class': 'SimpleComparator'})
+    const request = reqFactory.addIndex(Extractors.extract('abbreviation'), true, new SafeComparator())
     const ue = serializer.deserialize(serializer.serialize(Extractors.extract('abbreviation')))
 
     assert.equal(request instanceof AddIndexRequest, true)
@@ -102,8 +102,9 @@ describe('The RequestFactory', function () {
     assert.equal(request.getScope(), 'test')
     assert.deepEqual(serializer.deserialize(request.getExtractor()), ue)
     assert.equal(request.getSorted(), true)
-    assert.equal(request.getComparator_asU8().length, 30)
-    assert.deepEqual(serializer.deserialize(request.getComparator()), {'@class': 'SimpleComparator'})
+    assert.deepEqual(serializer.deserialize(request.getComparator()), {
+      '@class': 'comparator.SafeComparator', nullFirst: true
+    })
   })
 
   it('should be able to create a ContainsEntryRequest', () => {

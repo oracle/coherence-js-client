@@ -520,11 +520,9 @@ export interface NamedMap<K, V> {
    * @param extractor   The ValueExtractor object that is used to extract
    *                    an indexable Object from a value stored in the
    *                    indexed Map. Must not be null.
-   * @param ordered     true iff the contents of the indexed information
-   *                    should be ordered false otherwise.
-   * @param comparator  The Comparator object which imposes an ordering
-   *                    on entries in the indexed map or null if the
-   *                    entries' values natural ordering should be used.
+   * @param ordered     Set to true to create an ordered index.
+   * @param comparator  Compares values produced by the extractor for an ordered
+   *                    index. Omit to use their natural order.
    *
    * @returns            A Promise<void> that resolves when the operation
    *                     completes.
