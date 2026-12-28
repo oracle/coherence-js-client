@@ -145,6 +145,14 @@ Use a proxy with [the Java sorting fix](https://github.com/oracle/coherence/issu
 for object properties and numeric ordering. Older proxies can compare serialized
 bytes, omit ties or reject property access.
 
+### Ordered indexes
+
+For range filters, use `await accounts.addIndex(Extractors.extract('owner'), true)`
+to index the extracted owner names in natural order. An optional third argument,
+such as `new SafeComparator()`, compares those names directly. A comparator that
+extracts `owner` again would try to read that property from each string.
+Specify a result comparator separately when you need sorted query results.
+
 ### Streaming query results
 
 Use `streamKeys`, `streamEntries` or `streamValues` to read rows as they arrive.
