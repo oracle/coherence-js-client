@@ -10,7 +10,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { isProxy } from 'node:util/types'
 import type { util } from './util'
 import { PofDate, Time, Timestamp } from './pof-temporal'
-import { BooleanArray, CharArray, Compact, ExplicitValue, Float32, Float64, UserType } from './pof-values'
+import { BigInteger, BooleanArray, CharArray, ExplicitValue, Float32, Float64, Int16, Octet } from './pof-values'
 import { VectorValue } from './vectors'
 
 /** @internal A lossless, immutable Map key. Native Map compares the whole string on hash collisions. */
@@ -119,8 +119,12 @@ export function validatePofKey (key: unknown): void {
   if ((ArrayBuffer.isView(key) && !(key instanceof Uint8Array)) || key instanceof BooleanArray || key instanceof CharArray) {
     throw new TypeError('Unsupported POF array key')
   }
-  if (key instanceof Compact || key instanceof UserType ||
-      Array.isArray(key) || key instanceof Map) throw new TypeError('Unsupported POF key')
+  // New explicit value types need independent key identity and routing checks.
+  if (key instanceof ExplicitValue && !(key instanceof BigInteger || key instanceof Float32 ||
+      key instanceof Float64 || key instanceof Int16 || key instanceof Octet)) {
+    throw new TypeError('Unsupported POF key')
+  }
+  if (Array.isArray(key) || key instanceof Map) throw new TypeError('Unsupported POF key')
   if (key instanceof VectorValue) throw new TypeError('POF vectors and documents cannot be cache keys')
   if (typeof key === 'object' && ('getAssociatedKey' in key || 'getPartitionId' in key)) {
     throw new TypeError('Unsupported POF key routing')

@@ -37,7 +37,10 @@ describe('POF aggregation controls and results', () => {
     assert.deepEqual(context.deserializeResult(frames.topResult), [1n, 0n])
     assert.deepEqual(context.deserializeResult(frames.emptyDistinct), [])
     assert.deepEqual(context.deserializeResult(frames.emptyReduce), new Map())
-    for (const key of results) assert.throws(() => context.deserialize(frames[key]), /POF/)
+    for (const key of ['topResult', 'sumResult', 'averageResult', 'largeResult']) {
+      assert.deepEqual(context.serialize(context.deserialize(frames[key])), frames[key])
+    }
+    for (const key of ['emptyDistinct', 'emptyReduce']) assert.throws(() => context.deserialize(frames[key]), /POF/)
   })
 
   it('preserves decimal precision and scale without JS number conversion', () => {

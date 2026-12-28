@@ -5,33 +5,25 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
-import Decimal from 'decimal.js'
+import { BigDecimal, decimalBits, decimalResult } from './pof-decimal'
 import { checkKeyBinding, checkPofKeyBytes, validatePofKey } from './key-identity'
 import { defaultPofLimits, maxPropertyIndex, PofSerializer, PofValue } from './pof'
 import { ControlKind, PofControls } from './pof-controls'
 import type { util } from './util'
 import { prepareQueryResult, prepareVector, vectorRecord } from './pof-vectors'
-import { PofDate, Time, Timestamp } from './pof-temporal'
+import { DayTimeInterval, PofDate, Time, TimeInterval, Timestamp, YearMonthInterval } from './pof-temporal'
 import {
-  BigInteger, BooleanArray, CharArray, Compact, ExplicitValue, Float32, Float64, Int16, Octet, UserType as RecordValue
+  BigInteger, BooleanArray, Character, CharArray, Compact, ExplicitValue, Float32, Float64,
+  Int16, ObjectArray, Octet, SparseArray, UserType as RecordValue
 } from './pof-values'
 import { VectorValue } from './vectors'
 
-/** Exact server decimal, including the original Java BigDecimal scale and unscaled integer. */
-export type PofDecimal = Decimal & { readonly scale: number, readonly unscaled: bigint }
-
-// Application-level decimal.js configuration must not clamp a valid POF exponent.
-const ResultDecimal = Decimal.clone({ defaults: true })
-
-function decimalResult (unscaled: bigint, scale: number): PofDecimal {
-  // Construct from the coefficient and exponent directly, without rounded arithmetic.
-  const decimal = new ResultDecimal(unscaled.toString() + 'e' + (-scale))
-  return Object.defineProperties(decimal, { scale: { value: scale }, unscaled: { value: unscaled } }) as PofDecimal
-}
+export type { PofDecimal } from './pof-decimal'
 
 const referenceTypes = [
   'BigInteger', 'Date', 'Time', 'Timestamp', 'boolean[]', 'byte[]', 'short[]', 'int[]',
-  'long[]', 'float[]', 'double[]', 'char[]'
+  'long[]', 'float[]', 'double[]', 'char[]', 'Char', 'BigDecimal', 'Object[]', 'SparseArray',
+  'YearMonthInterval', 'TimeInterval', 'DayTimeInterval'
 ] as const
 
 type ReferenceType = typeof referenceTypes[number]
@@ -64,6 +56,7 @@ export interface PofType {
 
 type UserType = Extract<PofValue, { type: 'UserType' }>
 type ReadPlan = { hasFuture: boolean, resultKeys?: Map<PofValue, Uint8Array> }
+type Container = VectorValue | unknown[] | Map<unknown, unknown> | RecordValue | ObjectArray | SparseArray
 type GraphBudget = { ancestors: Set<object>, remaining: number }
 type FutureData = { binding: PofType, version: number, fields: UserType['fields'] }
 
@@ -107,7 +100,13 @@ function scalar (value: unknown): PofValue {
 }
 
 function referenceValue (value: object, budget: GraphBudget): PofValue | undefined {
-  if (value instanceof BigInteger || value instanceof PofDate || value instanceof Time || value instanceof Timestamp) {
+  if (value instanceof BigDecimal) {
+    const type = `Decimal${value.bits}` as const
+    return { type, unscaled: value.unscaled, scale: value.scale }
+  }
+  if (value instanceof Character || value instanceof BigInteger ||
+      value instanceof PofDate || value instanceof Time || value instanceof Timestamp ||
+      value instanceof YearMonthInterval || value instanceof TimeInterval || value instanceof DayTimeInterval) {
     return value
   }
   if (value instanceof Uint8Array && !Buffer.isBuffer(value)) return { type: 'byte[]', value }
@@ -136,16 +135,21 @@ function consume (budget: GraphBudget, n: number): void {
   if (budget.remaining < 0) throw new RangeError('Excessive POF element count')
 }
 
+function propertyType (node: PofValue): string {
+  return 'unscaled' in node ? 'BigDecimal' : node.type
+}
+
 // The first indexed write is explicit even if its index is nonzero. Later
 // primitive writes omit defaults and compact small numbers and true.
-function property (field: PofProperty, value: unknown, first: boolean, budget: GraphBudget): PofValue | undefined {
+function property (field: PofProperty, value: unknown, first: boolean,
+                   encode: (value: unknown) => PofValue): PofValue | undefined {
   if (value === null) {
     if (field.boxed) return { type: 'null' }
     if (field.type === 'String' || isReference(field.type)) return first ? { type: 'null' } : undefined
     throw new TypeError('Expected POF ' + field.type + ' for ' + field.name)
   }
-  const node = typeof value === 'object' ? referenceValue(value, budget) : scalar(value)
-  if (node?.type !== field.type) throw new TypeError('Expected POF ' + field.type + ' for ' + field.name)
+  const node = encode(value)
+  if (propertyType(node) !== field.type) throw new TypeError('Expected POF ' + field.type + ' for ' + field.name)
   if (first || field.boxed) return node
   return compactProperty(value, node)
 }
@@ -265,21 +269,28 @@ export class PofContext implements util.Serializer {
     if (this.byPrototype.has(Object.getPrototypeOf(value))) return this.record(value, budget)
     const reference = referenceValue(value, budget)
     if (reference) return reference
-    if (value instanceof VectorValue || Array.isArray(value) ||
-        value instanceof Map || (this.unbound && value instanceof RecordValue)) {
+    if (value instanceof ObjectArray || value instanceof SparseArray || value instanceof VectorValue ||
+        Array.isArray(value) || value instanceof Map || (this.unbound && value instanceof RecordValue)) {
       return this.container(value, budget)
     }
     throw new TypeError('Unregistered POF type')
   }
 
-  private container (value: VectorValue | unknown[] | Map<unknown, unknown> | RecordValue,
-                     budget: GraphBudget): PofValue {
+  private container (value: Container, budget: GraphBudget): PofValue {
     if (budget.ancestors.has(value)) throw new TypeError('Cyclic POF object graph')
     if (budget.ancestors.size > defaultPofLimits.maxDepth) throw new RangeError('POF nesting limit exceeded')
     budget.ancestors.add(value)
     const encode = (item: unknown) => this.data(item, budget)
     try {
       if (value instanceof VectorValue) return vectorRecord(value, encode, budget)
+      if (value instanceof ObjectArray) {
+        consume(budget, value.values.length)
+        return { type: 'Object[]', value: value.values.map(encode) }
+      }
+      if (value instanceof SparseArray) {
+        consume(budget, value.length)
+        return { type: 'SparseArray', size: value.length, fields: value.entries.map(([i, item]) => [i, encode(item)]) }
+      }
       if (value instanceof RecordValue) {
         consume(budget, value.fields.length)
         return { type: 'UserType', typeId: value.typeId, version: value.version,
@@ -325,11 +336,12 @@ export class PofContext implements util.Serializer {
     if (future && !compatible(future.binding, binding)) throw new TypeError('Incompatible POF future data binding')
     budget.ancestors.add(value)
     const fields: UserType['fields'] = []
+    const encode = (value: unknown) => this.data(value, budget)
     for (const field of binding.properties) {
       const item = Reflect.get(value, field.name)
       const node = typeof field.type === 'number'
         ? this.nested(item, field.type, budget)
-        : property(field, item, fields.length === 0, budget)
+        : property(field, item, fields.length === 0, encode)
       if (node) fields.push([field.index, node])
     }
     budget.ancestors.delete(value)
@@ -384,6 +396,10 @@ export class PofContext implements util.Serializer {
         if (Number.isInteger(node.value) && !Object.is(node.value, -0)) return () => new Float64(node.value)
         return () => node.value
       case 'BigInteger': return () => new BigInteger(node.value)
+      case 'Char': return () => new Character(node.value)
+      case 'Decimal32': case 'Decimal64': case 'Decimal128':
+        return () => new BigDecimal(node.unscaled, node.scale, decimalBits[node.type])
+      case 'YearMonthInterval': case 'TimeInterval': case 'DayTimeInterval':
       case 'Date': case 'Time': case 'Timestamp': return () => node
       case 'boolean[]': return () => new BooleanArray(node.value)
       case 'char[]': return () => new CharArray(node.value)
@@ -391,7 +407,11 @@ export class PofContext implements util.Serializer {
       case 'int[]': return () => Int32Array.from(node.value)
       case 'long[]': return () => BigInt64Array.from(node.value)
       case 'float[]': case 'double[]': return () => node.value
-      case 'List': case 'Map':
+      case 'SparseArray': {
+        const fields = node.fields.map(([i, item]) => [i, this.prepareValue(item, plan, false)] as const)
+        return () => new SparseArray(node.size, fields.map(([i, create]) => [i, create()] as const))
+      }
+      case 'Object[]': case 'List': case 'Map':
         return this.prepareCollection(node, item => this.prepareValue(item, plan, false))
       case 'Integer': case 'Long': case 'String': case 'Boolean':
       case 'Binary': return () => node.value
@@ -419,7 +439,8 @@ export class PofContext implements util.Serializer {
                              prepare: (item: PofValue) => () => unknown, result = false): () => unknown {
     if (node.type !== 'Map') {
       const elements = node.value.map(prepare)
-      return () => elements.map(create => create())
+      const createArray = () => elements.map(create => create())
+      return !result && node.type === 'Object[]' ? () => new ObjectArray(createArray()) : createArray
     }
     if (!result) this.checkMapKeys(node.value)
     const entries = node.value.map(([key, value]) => {
@@ -484,7 +505,7 @@ export class PofContext implements util.Serializer {
   private prepareField (field: PofProperty, item: PofValue | undefined, plan: ReadPlan): () => unknown {
     if (isReference(field.type)) {
       if (!item || item.type === 'null') return () => null
-      if (item.type !== field.type) throw new TypeError('Unexpected POF type for ' + field.name)
+      if (propertyType(item) !== field.type) throw new TypeError('Unexpected POF type for ' + field.name)
       return this.prepareValue(item, plan, false)
     }
     if (typeof field.type !== 'number') {

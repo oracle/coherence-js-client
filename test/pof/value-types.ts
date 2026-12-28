@@ -42,3 +42,18 @@ export async function quantities (cache: NamedCache<pof.BigInteger, pof.Timestam
   const field: PofProperty = { index: 0, name: 'amounts', type: 'long[]' }
   pof.encode([new pof.CharArray(field.name), new pof.BooleanArray([false]), BigInt64Array.of(9007199254740993n)])
 }
+
+export async function tagged (cache: NamedCache<string, pof.ObjectArray>): Promise<void> {
+  const zero: pof.Char = new pof.Character('\0')
+  const amount = new pof.BigDecimal(12345600n, 4)
+  const charges = new pof.SparseArray<pof.BigDecimal | null>(10, [[0, null], [9, amount]])
+  const billing = new pof.ObjectArray([zero, charges, new pof.YearMonthInterval(1, 2),
+    new pof.DayTimeInterval(-1, 0, 0, 0), new pof.TimeInterval(4, 5, 6, 700)])
+  await cache.set('invoice', billing)
+  const property: PofProperty = { index: 3, name: 'charges', type: 'SparseArray' }
+  console.log(property, amount.toDecimal().toFixed(amount.scale), (await cache.get('invoice'))?.values)
+  // @ts-expect-error Use an exact bigint coefficient.
+  pof.encode(new pof.BigDecimal(1.25, 2))
+  // @ts-expect-error A POF List and Object[] have different wire tags.
+  await cache.set('invoice', [amount])
+}

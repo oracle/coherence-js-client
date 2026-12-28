@@ -52,9 +52,6 @@ describe('Java primitive arrays and exact scalar values', () => {
       time: utc(3, 4, 5, 0)
     })
     assert.equal(editFuture().length, 33)
-    for (const id of ['sparse', 'year_month', 'day_time', 'time_interval']) {
-      assert.throws(() => pof.decode(new PofFrame(future[id])), /Unsupported/)
-    }
   })
 
   it('preserves primitive widths, signed limits, UTF-16 units and fractions', () => {

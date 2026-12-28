@@ -30,8 +30,8 @@ export class PofDate extends ExplicitValue {
 /** POF distinguishes local time, UTC and a signed hour with unsigned offset minutes. */
 export type TimeZone = null | 'UTC' | { readonly hours: number, readonly minutes: number }
 
-/** @internal Match PofHelper.checkTime, including an exact leap second. */
-export function checkClock (hour: number, minute: number, second: number, nanos: number): void {
+/** Match PofHelper.checkTime, including an exact leap second. */
+function checkClock (hour: number, minute: number, second: number, nanos: number): void {
   check(hour, 0, 23)
   check(minute, 0, 59)
   check(second, 0, 60)
@@ -74,5 +74,52 @@ export class Timestamp extends ExplicitValue {
       new PofDate(instant.getUTCFullYear(), instant.getUTCMonth() + 1, instant.getUTCDate()),
       new Time(instant.getUTCHours(), instant.getUTCMinutes(), instant.getUTCSeconds(),
         instant.getUTCMilliseconds() * 1000000, 'UTC'))
+  }
+}
+
+/** Raw POF year-month interval, without normalizing months into years. */
+export class YearMonthInterval extends ExplicitValue {
+  readonly type = 'YearMonthInterval'
+
+  constructor (readonly years: number, readonly months: number) {
+    super()
+    check(years, -2147483648, 2147483647)
+    if (years === 0) check(months, -11, 11)
+    else check(months, -2147483648, 2147483647)
+    Object.freeze(this)
+  }
+}
+
+// Only the first nonzero day/time component may be signed. Validate its
+// magnitude, preserving the original sign and raw nanoseconds on the wire.
+function checkDuration (days: number, ...clock: [number, number, number, number]): void {
+  check(days, -2147483648, 2147483647)
+  const first = clock.findIndex(n => n !== 0)
+  if (days === 0 && first >= 0 && typeof clock[first] === 'number') {
+    clock[first] = Math.abs(clock[first])
+  }
+  checkClock(...clock)
+}
+
+/** Raw POF time interval with nanosecond precision. */
+export class TimeInterval extends ExplicitValue {
+  readonly type = 'TimeInterval'
+
+  constructor (readonly hours: number, readonly minutes: number, readonly seconds: number, readonly nanos = 0) {
+    super()
+    checkDuration(0, hours, minutes, seconds, nanos)
+    Object.freeze(this)
+  }
+}
+
+/** Raw POF day-time interval with nanosecond precision. */
+export class DayTimeInterval extends ExplicitValue {
+  readonly type = 'DayTimeInterval'
+
+  constructor (readonly days: number, readonly hours: number, readonly minutes: number,
+               readonly seconds: number, readonly nanos = 0) {
+    super()
+    checkDuration(days, hours, minutes, seconds, nanos)
+    Object.freeze(this)
   }
 }
