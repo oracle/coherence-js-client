@@ -29,3 +29,16 @@ export async function check (cache: NamedCache<pof.Int16, pof.Float32>): Promise
   // @ts-expect-error A single byte cannot replace a Short key.
   await cache.get(new pof.Octet(1))
 }
+
+export async function quantities (cache: NamedCache<pof.BigInteger, pof.Timestamp>): Promise<void> {
+  const zone: pof.TimeZone = { hours: -3, minutes: 30 }
+  const day = new pof.Date(2000, 2, 29)
+  const clock = new pof.Time(3, 4, 5, 123456789, zone)
+  const key = new pof.BigInteger(1n << 91n)
+  await cache.set(key, new pof.Timestamp(day, clock))
+  await cache.set(key, pof.Timestamp.fromDate(new Date(0)))
+  // @ts-expect-error A Java Long key and BigInteger key are distinct.
+  await cache.get(1n)
+  const field: PofProperty = { index: 0, name: 'amounts', type: 'long[]' }
+  pof.encode([new pof.CharArray(field.name), new pof.BooleanArray([false]), BigInt64Array.of(9007199254740993n)])
+}

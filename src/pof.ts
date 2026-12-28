@@ -5,8 +5,13 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
+import { endianness } from 'node:os'
 import { TextDecoder } from 'node:util'
+import { defaultPofLimits, maxPropertyIndex, PofLimits } from './pof-limits'
+import { PofDate, Time, Timestamp, checkClock } from './pof-temporal'
 import type { util } from './util'
+
+export { defaultPofLimits, maxPropertyIndex, PofLimits } from './pof-limits'
 
 /**
  * Internal POF wire values. The declared type determines the representation, even
@@ -19,12 +24,20 @@ export type PofValue =
   | { type: 'Boolean', value: boolean }
   | { type: 'Short' | 'Integer' | 'Float' | 'Double' | 'Octet', value: number }
   | { type: 'Decimal32' | 'Decimal64' | 'Decimal128', unscaled: bigint, scale: number }
-  | { type: 'Long', value: bigint }
+  | { type: 'Long' | 'BigInteger', value: bigint }
+  | PofDate | Time | Timestamp
+  | { type: 'Interval', tag: Tag.YearMonth | Tag.TimeInterval | Tag.DayTime, parts: number[] }
   | { type: 'String', value: string }
   | { type: 'Char', value: string }
   | { type: 'Binary' | 'byte[]', value: Uint8Array }
   | { type: 'RawArray', width: 4 | 8, value: Uint8Array }
-  | { type: 'int[]', value: number[] }
+  | { type: 'boolean[]', value: readonly boolean[] }
+  | { type: 'char[]', value: string }
+  | { type: 'short[]' | 'int[]', value: readonly number[] }
+  | { type: 'long[]', value: readonly bigint[] }
+  | { type: 'float[]', value: Float32Array }
+  | { type: 'double[]', value: Float64Array }
+  | { type: 'SparseArray', size: number, fields: [number, PofValue][] }
   | { type: 'List' | 'Object[]', value: PofValue[] }
   | { type: 'Map', value: [PofValue, PofValue][] }
   | { type: 'UserType', typeId: number, version: number, fields: [number, PofValue][] }
@@ -32,10 +45,11 @@ export type PofValue =
 
 // Coherence PofConstants. Positive IDs (and zero) introduce sparse user types.
 const enum Tag {
-  Short = -1, Integer = -2, Long = -3, Float = -5, Double = -6,
+  Short = -1, Integer = -2, Long = -3, BigInteger = -4, Float = -5, Double = -6,
   Decimal32 = -8, Decimal64 = -9, Decimal128 = -10,
   Boolean = -11, Octet = -12, Binary = -13, Char = -14, String = -15,
-  List = -22, Array = -24, UniformArray = -25, Map = -28,
+  Date = -16, YearMonth = -17, Time = -18, TimeInterval = -19, Timestamp = -20, DayTime = -21,
+  List = -22, Array = -24, UniformArray = -25, SparseArray = -26, Map = -28,
   False = -33, True = -34, EmptyString = -35, EmptyCollection = -36, Null = -37,
   PositiveInfinity = -38, NegativeInfinity = -39, NaN = -40,
   MinusOne = -41, Zero = -42, TwentyTwo = -64
@@ -51,14 +65,6 @@ const FMT_EXT = 0x15
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 const zero = BigInt(0)
 const seven = BigInt(7)
-
-export interface PofLimits {
-  maxBytes: number
-  maxElements: number
-  maxDepth: number
-}
-
-export const defaultPofLimits: Readonly<PofLimits> = Object.freeze({ maxBytes: 4 * 1024 * 1024, maxElements: 100000, maxDepth: 64 })
 
 /** One budget per root, shared by all nested containers. */
 class Budget {
@@ -81,9 +87,6 @@ class Budget {
     }
   }
 }
-
-// PofBufferReader reserves Integer.MAX_VALUE as the end-of-properties marker.
-export const maxPropertyIndex = 0x7ffffffe
 
 function checkIndex (n: number, previous?: number): void {
   const max = previous === undefined ? 0x7fffffff : maxPropertyIndex
@@ -120,6 +123,15 @@ function checkedDecimal (value: DecimalNode): DecimalNode {
     throw new RangeError('Invalid POF decimal precision or scale')
   }
   return value
+}
+
+// Uniform floats are untagged big-endian words. Swap only owned buffers,
+// preserving the original bits even for a NaN in an unread future property.
+function swapWords (data: Buffer, width: number): void {
+  if (endianness() === 'LE') {
+    if (width === 4) data.swap32()
+    else data.swap64()
+  }
 }
 
 class Writer extends Budget {
@@ -222,15 +234,74 @@ class Writer extends Budget {
     this.buffer.set(value, at)
   }
 
+  private arrayHeader (tag: Tag, length: number): void {
+    this.count(length)
+    this.packed(Tag.UniformArray)
+    this.packed(tag)
+    this.packed(length)
+  }
+
+  private integers (type: 'short[]' | 'int[]' | 'long[]', values: readonly number[] | readonly bigint[]): void {
+    const [tag, width] = { 'short[]': [Tag.Short, 16], 'int[]': [Tag.Integer, 32], 'long[]': [Tag.Long, 64] }[type]
+    this.arrayHeader(tag, values.length)
+    for (const n of values) this.packed(n, width)
+  }
+
+  private floats (value: Float32Array | Float64Array): void {
+    this.arrayHeader(value instanceof Float32Array ? Tag.Float : Tag.Double, value.length)
+    const start = this.reserve(value.byteLength)
+    this.buffer.set(new Uint8Array(value.buffer, value.byteOffset, value.byteLength), start)
+    swapWords(this.buffer.subarray(start, this.offset), value.BYTES_PER_ELEMENT)
+  }
+
+  private chars (value: string): void {
+    this.arrayHeader(Tag.Char, value.length)
+    // POF char[] encodes each UTF-16 unit, even within a surrogate pair.
+    for (let i = 0; i < value.length; i++) {
+      const code = value.charCodeAt(i)
+      if (code < 128) {
+        this.byte(code)
+      } else {
+        if (code >= 2048) this.byte(0xe0 | (code >> 12))
+        this.byte((code < 2048 ? 0xc0 : 0x80) | ((code >> 6) & 63))
+        this.byte(0x80 | (code & 63))
+      }
+    }
+  }
+
+  private date (date: PofDate): void {
+    this.packed(date.year)
+    this.packed(date.month)
+    this.packed(date.day)
+  }
+
+  private time (time: Time): void {
+    const { hour, minute, second, nanos, zone } = time
+    this.packed(hour)
+    this.packed(minute)
+    this.packed(second)
+    this.packed(nanos % 1000000 === 0 ? nanos / 1000000 : -nanos)
+    if (zone === null) return this.byte(0)
+    if (zone === 'UTC') return this.byte(1)
+    this.byte(2)
+    this.packed(zone.hours)
+    this.packed(zone.minutes)
+  }
+
   private userType (v: Extract<PofValue, { type: 'UserType' }>, depth: number): void {
     checkIndex(v.typeId)
     checkIndex(v.version)
     this.count(v.fields.length)
     this.packed(v.typeId)
     this.packed(v.version)
+    this.fields(v.fields, depth)
+  }
+
+  private fields (fields: [number, PofValue][], depth: number, size = 0x7fffffff): void {
     let last = -1
-    for (const [index, field] of v.fields) {
+    for (const [index, field] of fields) {
       checkIndex(index, last)
+      if (index >= size) throw new RangeError('Invalid sparse POF index')
       this.packed(index)
       this.value(field, depth + 1)
       last = index
@@ -254,6 +325,9 @@ class Writer extends Budget {
       case 'Short': return this.integer(Tag.Short, v.value)
       case 'Integer': return this.integer(Tag.Integer, v.value)
       case 'Long': return this.integer(Tag.Long, v.value)
+      case 'BigInteger':
+        this.packed(Tag.BigInteger)
+        return this.packed(v.value, 128)
       case 'Float': return this.floatingPoint(Tag.Float, v.value)
       case 'Double': return this.floatingPoint(Tag.Double, v.value)
       case 'Decimal32': case 'Decimal64': case 'Decimal128':
@@ -266,13 +340,33 @@ class Writer extends Budget {
       case 'RawArray': return this.octets(v.type, v.value, v.width)
       case 'Binary':
       case 'byte[]': return this.octets(v.type, v.value)
-      case 'int[]':
-        this.count(v.value.length)
-        this.packed(Tag.UniformArray)
-        this.packed(Tag.Integer)
-        this.packed(v.value.length)
-        for (const n of v.value) this.packed(n)
+      case 'Date':
+        this.packed(Tag.Date)
+        return this.date(v)
+      case 'Time':
+        this.packed(Tag.Time)
+        return this.time(v)
+      case 'Timestamp':
+        this.packed(Tag.Timestamp)
+        this.date(v.date)
+        return this.time(v.time)
+      case 'Interval':
+        this.packed(v.tag)
+        for (const part of v.parts) this.packed(part)
         return
+      case 'SparseArray':
+        this.count(v.size)
+        this.packed(Tag.SparseArray)
+        this.packed(v.size)
+        return this.fields(v.fields, depth, v.size)
+      case 'boolean[]':
+        this.arrayHeader(Tag.Boolean, v.value.length)
+        for (const b of v.value) this.byte(b ? 1 : 0)
+        return
+      case 'char[]': return this.chars(v.value)
+      case 'short[]': case 'int[]': case 'long[]':
+        return this.integers(v.type, v.value)
+      case 'float[]': case 'double[]': return this.floats(v.value)
       case 'Object[]':
       case 'List':
         this.count(v.value.length)
@@ -376,14 +470,92 @@ class Reader extends Budget {
     return utf8.decode(this.buffer.subarray(start, this.offset))
   }
 
+  private boolean (): boolean {
+    const b = this.byte()
+    if (b > 1) throw new RangeError('Invalid POF Boolean')
+    return b === 1
+  }
+
+  private charUnit (): string {
+    const start = this.offset
+    // The UTF-8 decoder rejects surrogate units. Only char[] can contain them.
+    if (this.buffer[start] === 0xed && this.buffer[start + 1] >= 0xa0 && this.buffer[start + 1] <= 0xbf) {
+      this.take(3)
+      const last = this.buffer[start + 2]
+      if ((last & 0xc0) !== 0x80) throw new RangeError('Invalid POF char unit')
+      return String.fromCharCode(0xd000 | ((this.buffer[start + 1] & 63) << 6) | (last & 63))
+    }
+    return this.character()
+  }
+
+  private floats (kind: Tag.Float | Tag.Double, length: number): PofValue {
+    const width = kind === Tag.Float ? 4 : 8
+    const start = this.take(length * width)
+    const buffer = Uint8Array.from(this.buffer.subarray(start, this.offset)).buffer
+    swapWords(Buffer.from(buffer), width)
+    return kind === Tag.Float ? { type: 'float[]', value: new Float32Array(buffer) }
+      : { type: 'double[]', value: new Float64Array(buffer) }
+  }
+
   private uniformArray (): PofValue {
     const kind = this.int()
     if (kind === Tag.Octet) return { type: 'byte[]', value: Buffer.from(this.bytes()) }
-    if (kind !== Tag.Integer) throw new Error('Unsupported POF array type')
-    const n = this.length()
-    const values: number[] = []
-    for (let i = 0; i < n; i++) values.push(this.int())
-    return { type: 'int[]', value: values }
+    const length = this.length()
+    switch (kind) {
+      case Tag.Boolean: return { type: 'boolean[]', value: Array.from({ length }, () => this.boolean()) }
+      case Tag.Char: return { type: 'char[]', value: Array.from({ length }, () => this.charUnit()).join('') }
+      case Tag.Short: return { type: 'short[]', value: Array.from({ length }, () => Number(this.packed(16))) }
+      case Tag.Integer: return { type: 'int[]', value: Array.from({ length }, () => this.int()) }
+      case Tag.Long: return { type: 'long[]', value: Array.from({ length }, () => this.packed(64)) }
+      case Tag.Float: case Tag.Double: return this.floats(kind, length)
+      default: throw new Error('Unsupported POF array type')
+    }
+  }
+
+  private date (): PofDate {
+    return new PofDate(this.int(), this.int(), this.int())
+  }
+
+  private time (): Time {
+    const hour = this.int()
+    const minute = this.int()
+    const second = this.int()
+    const fraction = this.int()
+    const nanos = fraction < 0 ? -fraction : fraction * 1000000
+    const zone = this.byte()
+    if (zone > 2) throw new RangeError('Invalid POF time zone')
+    if (zone === 2) return new Time(hour, minute, second, nanos, { hours: this.int(), minutes: this.int() })
+    return new Time(hour, minute, second, nanos, zone === 1 ? 'UTC' : null)
+  }
+
+  // Intervals use raw nanoseconds. Only the first nonzero duration component
+  // may be negative. Preserve the original packed fields for opaque forwarding.
+  private interval (tag: Tag.YearMonth | Tag.TimeInterval | Tag.DayTime): PofValue {
+    if (tag === Tag.YearMonth) {
+      const parts = [this.int(), this.int()]
+      if (!parts[0] && Math.abs(parts[1]) > 11) throw new RangeError('Invalid POF month interval')
+      return { type: 'Interval', tag, parts }
+    }
+    const parts = tag === Tag.DayTime ? [this.int()] : []
+    const clock: [number, number, number, number] = [this.int(), this.int(), this.int(), this.int()]
+    parts.push(...clock)
+    const first = clock.findIndex(n => n !== 0)
+    if ((tag === Tag.TimeInterval || parts[0] === 0) && first >= 0) clock[first] = Math.abs(clock[first])
+    checkClock(...clock)
+    return { type: 'Interval', tag, parts }
+  }
+
+  private sparse (depth: number): PofValue {
+    const size = this.int()
+    this.count(size)
+    const fields: [number, PofValue][] = []
+    let last = -1
+    for (let i = this.int(); i !== -1; i = this.int()) {
+      if (i <= last || i >= size) throw new RangeError('Invalid sparse POF index')
+      fields.push([i, this.value(this.int(), depth + 1)])
+      last = i
+    }
+    return { type: 'SparseArray', size, fields }
   }
 
   // Java writes raw float[] and long[] with an octet tag but a word count.
@@ -433,11 +605,13 @@ class Reader extends Budget {
       case Tag.PositiveInfinity: return { type: 'Compact', value: Infinity }
       case Tag.NegativeInfinity: return { type: 'Compact', value: -Infinity }
       case Tag.NaN: return { type: 'Compact', value: Number.NaN }
-      case Tag.Boolean: {
-        const b = this.byte()
-        if (b > 1) throw new RangeError('Invalid POF Boolean')
-        return { type: 'Boolean', value: b === 1 }
-      }
+      case Tag.Boolean: return { type: 'Boolean', value: this.boolean() }
+      case Tag.BigInteger: return { type: 'BigInteger', value: this.packed(128) }
+      case Tag.Date: return this.date()
+      case Tag.Time: return this.time()
+      case Tag.Timestamp: return new Timestamp(this.date(), this.time())
+      case Tag.YearMonth: case Tag.TimeInterval: case Tag.DayTime: return this.interval(tag)
+      case Tag.SparseArray: return this.sparse(depth)
       case Tag.Octet: return { type: 'Octet', value: this.byte() }
       case Tag.Short: return { type: 'Short', value: Number(this.packed(16)) }
       case Tag.Integer: return { type: 'Integer', value: this.int() }

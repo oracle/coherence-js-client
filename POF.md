@@ -85,12 +85,17 @@ typed read, query result or listener payload needs the relevant value binding.
 | --- | --- |
 | Integer-valued `number` in signed 32-bit range | Integer. Use `bigint` for larger integers. |
 | `bigint` | Signed 64-bit Long. Out-of-range values reject. |
+| `new pof.BigInteger(n)` | Signed 128-bit POF integer. Supply a `bigint` and read it back with `.value`. |
 | Fractional `number`, negative zero, infinities and NaN | Double. Use exact types in keys and comparison operands. |
 | `new pof.Int16(n)`, `new pof.Octet(n)` | Java Short (−32768 to 32767) and a single byte (0 to 255). |
 | `new pof.Float32(n)`, `new pof.Float64(n)` | Java Float (rounded once to binary32) and Double. Use `.value` to access the number. |
 | `boolean`, `string`, `null` | Boolean, String and POF null. A typed `get` returns null for both missing and stored null. Use `has` or `getOrDefault` for presence. |
 | `Buffer`, other `Uint8Array` | Binary and byte array respectively. Their contents are application data. |
-| `Array`, `Map`, `Int32Array` | List, map with scalar keys and Java int array. Collections may nest. Duplicate serialized map keys reject. |
+| `Int16Array`, `Int32Array`, `BigInt64Array` | Java `short[]`, `int[]`, `long[]`. |
+| `Float32Array`, `Float64Array` | Java `float[]`, `double[]`. Each element keeps its IEEE 754 bits. |
+| `new pof.BooleanArray([true, false])`, `new pof.CharArray('abc')` | Java `boolean[]`, `char[]`. The read-only `.value` is a Boolean array or a string of UTF-16 code units. |
+| `pof.Date`, `pof.Time`, `pof.Timestamp` | Calendar day, wall time and date-time with nanosecond precision. See [calendar values](#calendar-values). |
+| `Array`, `Map` | List and map with scalar keys. Collections may nest. Duplicate serialized map keys reject. |
 | `new pof.Compact(value)` | Compact integer (−1 to 22), Boolean, empty string, empty collection, infinity or NaN. Compact constants have no boxed numeric width. |
 | `FloatVector`, `ByteVector`, `BitVector`, `DocumentChunk` | Built-in [vector search](#vector-search) values. Use scalar or registered keys. |
 | Registered object | Session-local binding with a stable ID of at least 1000, version, constructor and unique property indexes. |
@@ -116,9 +121,42 @@ console.log(rows.get(new pof.Float64(1))) // Double
 ```
 
 Use immutable scalar keys or registered key classes. Compact constants, lists,
-maps, int arrays and unbound records cannot be cache keys. For application map
+maps, temporal values, primitive arrays other than `byte[]` and unbound records
+cannot be cache keys. A `pof.BigInteger` key is distinct from a Long, even for
+`1n`. For application map
 values, keys may be null, Boolean, string, Binary or a boxed numeric type.
 Decoded application maps follow JS Map identity rules for object keys.
+
+Use a typed array for a Java primitive array. Ordinary arrays such as
+`[true, false]` remain Lists. A `char[]` preserves each UTF-16 code unit,
+including surrogate pairs and isolated halves. Ordinary strings require
+well-formed Unicode. Check ranges before constructing typed arrays because
+JavaScript can narrow their elements at construction.
+
+### Calendar values
+
+```js
+const { pof } = require('@oracle/coherence')
+const day = new pof.Date(2000, 2, 29)
+const time = new pof.Time(3, 4, 5, 123456789, 'UTC')
+const stamp = new pof.Timestamp(day, time)
+await cache.set('when', stamp)
+console.log((await cache.get('when')).time.nanos) // 123456789
+```
+
+Months start at 1. The last two `Time` arguments default to zero nanoseconds
+and no zone. Use `'UTC'` or an explicit POF offset such as
+`{ hours: -3, minutes: 30 }`. Hours are signed (−23 to 23), minutes unsigned
+(0 to 59). A zero offset, UTC and no zone are distinct wire forms. For an
+existing JavaScript `Date`, use `pof.Timestamp.fromDate(instant)` to choose UTC
+at millisecond resolution. A bare JS `Date` has no implicit POF mapping.
+
+**Use matching POF storage to preserve calendar fields.** Conversion through
+Java storage can change the zone or require Java SQL types unavailable under
+the service's deserialization policy. In the split-member fixture, reads of
+`java.sql.Date`, `Time` and `Timestamp` failed after successful writes on
+26.1.0-0-0, 26.10 and 27.01 build 74. The 14.1.2-0-10 and 15.1.1-0-6 controls
+returned times and timestamps in the JVM's time zone.
 
 ### Indexed records and frames
 
@@ -135,8 +173,11 @@ console.log(pof.decode(frame).fields) // indexed fields including the Long balan
 await accounts.encoded().set('a', frame)
 ```
 
-Portable properties support String, Integer, Long, Boolean or a registered nested
-type ID. Use a no-argument constructor with writable fields or a `create(fields)`
+Portable properties support `String`, `Integer`, `Long`, `Boolean`, `BigInteger`,
+`Date`, `Time`, `Timestamp`, any of the eight primitive array names above
+(including `byte[]`) or a registered nested type ID. For example,
+`{ index: 4, name: 'amounts', type: 'long[]' }` takes a `BigInt64Array`.
+Use a no-argument constructor with writable fields or a `create(fields)`
 factory returning a fresh object. For append-only changes use `evolvable: true`.
 Missing primitive numbers default to zero, booleans to false and reference fields to null.
 For a scalar written using Java `writeObject`, set `boxed: true` on its property.
@@ -158,11 +199,12 @@ A frame contains exactly one `15` marker plus one complete POF root. Type ID 21 
 legitimately start that root with another `15`. Validation uses the [native wire
 reader](src/pof.ts) with limits of 4 MiB, 100,000 elements and nesting depth 64.
 It checks structure without confirming the target application's schema. Supported
-wire nodes include sparse user types, lists, maps, object arrays, byte and int
-arrays, Binary, supported scalar and compact forms. A frame can carry object
-arrays, characters and decimals even when typed application decoding is
-unavailable. Use the original frame for byte-exact forwarding. Typed inputs do
-not support Java Object[], character, decimal, temporal or 128-bit numbers.
+wire nodes include sparse user types, lists, maps, primitive arrays,
+Binary, supported scalar and compact forms. Frames and unread future fields
+also support Java `Object[]`, scalar characters, decimals, year-month,
+time and day-time intervals, and nonuniform sparse arrays. These additional
+wire types have no general typed input binding. Use the original frame for
+byte-exact forwarding.
 
 Keep keys immutable. Full serialized key bytes determine bulk lookup and event
 identity. The Java peer checked Integer 1, Long 1, Boolean true and the S1
