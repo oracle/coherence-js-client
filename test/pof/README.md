@@ -21,9 +21,39 @@ It compares 12 control fields from actual gRPC requests with the Java frames and
 the original 49 frames for independent Java decoding.
 
 The verifier and `test/pof-values-tests.js` independently check that `PofFrame`
-preserves all 237 Java frames (49 original, 7 portable, 44 control, 18 query,
-22 aggregation, 21 processor, 22 vector, 31 path, 9 comparator, 5 range and 9 key identity) and rejects the five invalid cases.
+preserves all 315 Java frames (49 original, 7 portable, 44 control, 18 query,
+22 aggregation, 21 processor, 22 vector, 31 path, 9 comparator, 5 range, 9 key identity,
+66 future and 12 type fixtures) and rejects the five invalid cases.
 Structural forwarding is independent of support for typed application values.
+
+[FutureFixtures.java](FutureFixtures.java) and [its 66 frames](FutureFixtures.hex)
+come unchanged from the [Python Java fixture](https://github.com/oracle/coherence-py-client/tree/53da978c01e5253549bffccda74e26c54682e88b/tests/fixtures/pof).
+SHA-256 of the hex file is
+`d7ebdeda3ab1970c5e2a8053f687f1b904ca551da93f2e73148d8b3cb6c17165`.
+The conformance runner regenerates every root and Account v3 frame, then
+Java reads all 33 results from [future.js](future.js). The JS v2 reader
+changes 42L to 43L and retains version 3 and the exact bytes of property 3.
+
+[TypeFixtures.java](TypeFixtures.java) generates and reads another
+[12 frames](TypeFixtures.hex), SHA-256
+`195ca3c07339596b3ea190c8b3770f186caaa03e48f77439f547a9221565677c`.
+They cover primitive bounds, signed int128 limits, nanoseconds and test-only
+record 10006 with typed array, BigInteger and calendar properties. Both
+generators use UTC. To regenerate with a CE classpath from this directory,
+run the following with a temporary class directory.
+
+```sh
+classes=$(mktemp -d)
+javac -proc:none -cp "$cp" -d "$classes" FutureFixtures.java TypeFixtures.java
+for name in FutureFixtures TypeFixtures; do
+  java -cp "$classes:$cp" "grpc.client.interop.$name" | cmp - "$name.hex"
+done
+java -cp "$classes:$cp" grpc.client.interop.FutureFixtures $(node future.js)
+```
+
+The [live type checks](types-live-tests.js) cover all eight arrays and
+BigInteger keys, operands and values on both stores. Exact calendar and zone
+checks run on POF storage. See the [Java storage limits](../../POF.md#calendar-values).
 
 The [Java key identity fixtures from Python #386](https://github.com/oracle/coherence-py-client/tree/883be59855bd660fa1ddfd07e61530faf0c340df/tests/fixtures/pof)
 are copied unchanged. The conformance runner regenerates `KeyIdentityFixtures.hex`

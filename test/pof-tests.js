@@ -54,8 +54,8 @@ describe('Native POF wire codec', () => {
   })
 
   it('round-trips packed signed integers at each width boundary', () => {
-    for (const [type, width] of [['Short', 16], ['Integer', 32], ['Long', 64]]) {
-      const value = n => ({ type, value: width === 64 ? n : Number(n) })
+    for (const [type, width] of [['Short', 16], ['Integer', 32], ['Long', 64], ['BigInteger', 128]]) {
+      const value = n => ({ type, value: width >= 64 ? n : Number(n) })
       const limit = 1n << BigInt(width - 1)
       const cases = [-limit, -65n, -64n, -1n, 0n, 1n, 63n, 64n, limit - 1n]
       for (let n = 64n; n < limit; n <<= 7n) cases.push(n - 1n, n, -n, -n - 1n)
@@ -102,7 +102,7 @@ describe('Native POF wire codec', () => {
 
   it('rejects unsupported, malformed, overlong and overflowing representations', () => {
     for (const hex of ['4a02', '418000', '418080808010', '42ffffffffffffffffff02',
-      '4e40', '5540', '5b40', '584200', '43', '5f', '15000164006440']) {
+      '4e40', '5540', '5b40', '584201', '43', '5f', '15000164006440']) {
       assert.throws(() => codec.deserializeRaw(bytes(hex)), hex)
     }
     assert.throws(() => codec.serialize(record([[1, integer(0)], [1, integer(1)]])))

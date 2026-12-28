@@ -9,7 +9,8 @@ import { isUtf8 } from 'node:buffer'
 import { isDeepStrictEqual } from 'node:util'
 import { isProxy } from 'node:util/types'
 import type { util } from './util'
-import { Compact, ExplicitValue, Float32, Float64, UserType } from './pof-values'
+import { PofDate, Time, Timestamp } from './pof-temporal'
+import { BooleanArray, CharArray, Compact, ExplicitValue, Float32, Float64, UserType } from './pof-values'
 import { VectorValue } from './vectors'
 
 /** @internal A lossless, immutable Map key. Native Map compares the whole string on hash collisions. */
@@ -112,7 +113,13 @@ export function validatePofKey (key: unknown): void {
     bytes.writeDoubleBE(number)
     if (bytes.readBigUInt64BE() !== BigInt('0x7ff8000000000000')) throw new TypeError('Noncanonical POF NaN key')
   }
-  if (key instanceof Compact || key instanceof UserType || key instanceof Int32Array ||
+  if (key instanceof PofDate || key instanceof Time || key instanceof Timestamp) {
+    throw new TypeError('Unsupported temporal POF key')
+  }
+  if ((ArrayBuffer.isView(key) && !(key instanceof Uint8Array)) || key instanceof BooleanArray || key instanceof CharArray) {
+    throw new TypeError('Unsupported POF array key')
+  }
+  if (key instanceof Compact || key instanceof UserType ||
       Array.isArray(key) || key instanceof Map) throw new TypeError('Unsupported POF key')
   if (key instanceof VectorValue) throw new TypeError('POF vectors and documents cannot be cache keys')
   if (typeof key === 'object' && ('getAssociatedKey' in key || 'getPartitionId' in key)) {

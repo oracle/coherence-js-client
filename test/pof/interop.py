@@ -20,13 +20,15 @@ HERE = Path(__file__).resolve().parent
 
 
 def compile_fixture(s2, deps, temp, extras):
-    """Verify JS evolution edits and regenerate Java range and key fixtures on this classpath."""
-    suites = ["BetweenFixtures", "KeyIdentityFixtures"]
+    """Regenerate the Java fixtures and independently verify edited Accounts on this classpath."""
+    suites = ["BetweenFixtures", "KeyIdentityFixtures", "TypeFixtures", "FutureFixtures"]
     sources = [HERE / (name + ".java") for name in suites]
     cp = s2.compile_fixture(deps, temp, [*extras, HERE / "EvolutionFixtures.java", *sources])
-    frames = subprocess.check_output(["node", HERE / "evolution.js"], text=True, timeout=30).split()
-    subprocess.run(["java", "-cp", cp, "grpc.client.interop.EvolutionFixtures", *frames],
-                   check=True, timeout=60, stdout=sys.stderr)
+    for script, verifier in [("evolution.js", "EvolutionFixtures"), ("future.js", "FutureFixtures")]:
+        frames = subprocess.check_output(["node", HERE / script], text=True, timeout=30).split()
+        subprocess.run(["java", "-cp", cp, "grpc.client.interop." + verifier, *frames],
+                       check=True, timeout=60, stdout=sys.stderr)
+        print(f"Verified {len(frames)} {verifier} edits in Java", file=sys.stderr)
     for name in suites:
         actual = subprocess.check_output(["java", "-cp", cp, "grpc.client.interop." + name], timeout=60)
         if actual != (HERE / (name + ".hex")).read_bytes():
@@ -96,7 +98,7 @@ def conformance_tests(core, env, deps):
     files.extend(["test/pof/comparator-live-tests.js", "test/pof/query-stream-live-tests.js"])
     files.append("test/pof/like-live-tests.js")
     files.extend(["test/pof/between-live-tests.js", "test/pof/index-live-tests.js"])
-    files.append("test/pof/key-identity-live-tests.js")
+    files.extend(["test/pof/key-identity-live-tests.js", "test/pof/types-live-tests.js"])
     # The 14.1.2 line has no CE vector classes or registrations.
     if core.startswith("coherence-14.1.2-"):
         print("Skipping POF vector search on CE 14.1.2", file=sys.stderr)
