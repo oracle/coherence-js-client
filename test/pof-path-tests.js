@@ -81,11 +81,11 @@ describe('POF path and key controls', () => {
     assert.deepEqual(index(nested), frames.nestedLong)
     assert.deepEqual(invoke(Processors.update(updater, 43n)), frames.updateNested)
     assert.deepEqual(index(Extractors.key(new extractor.KeyExtractor())), frames.key)
-    assert.doesNotThrow(() => index(field(Array(64).fill(0x7ffffffe))))
+    assert.doesNotThrow(() => index(field(new Array(64).fill(0x7ffffffe))))
   })
 
   it('rejects invalid indexes, hints, targets and key delegates locally', () => {
-    for (const path of [null, undefined, '1', [], Array(1), Array(65).fill(0), [0, -1], 0.5, NaN, 0x7fffffff]) {
+    for (const path of [null, undefined, '1', [], new Array(1), new Array(65).fill(0), [0, -1], 0.5, Number.NaN, 0x7fffffff]) {
       assert.throws(() => field(path), /POF (property index|path)/)
       assert.throws(() => new extractor.PofUpdater(path), /POF (property index|path)/)
     }

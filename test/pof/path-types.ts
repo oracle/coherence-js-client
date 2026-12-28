@@ -15,7 +15,7 @@ export async function check (cache: NamedCache<string, object>): Promise<void> {
   await cache.invoke('k', Processors.extract(Extractors.key()))
   await cache.invoke('k', Processors.update(new extractor.PofUpdater(path), 43n))
   // @ts-expect-error A property name is not a POF path.
-  new extractor.PofUpdater('balance')
+  Processors.update(new extractor.PofUpdater('balance'), 43n)
   // @ts-expect-error Only supported Java type hints are legal.
   Extractors.pof(1, 'bigint')
   // @ts-expect-error Paths are immutable.
