@@ -76,7 +76,7 @@ describe('Typed POF characters, decimals, tagged arrays and intervals', () => {
         assert.throws(() => new pof.BigDecimal(n, scale, bits), /decimal/)
       }
     }
-    for (const args of [[1, 0], [1n, 0.1], [1n, 6145], [1n, 0, 8], [NaN, 0], [10n ** 34n, 0]]) {
+    for (const args of [[1, 0], [1n, 0.1], [1n, 6145], [1n, 0, 8], [Number.NaN, 0], [10n ** 34n, 0]]) {
       assert.throws(() => new pof.BigDecimal(...args), /decimal/)
     }
   })
@@ -102,7 +102,7 @@ describe('Typed POF characters, decimals, tagged arrays and intervals', () => {
       assert.throws(() => new pof.SparseArray(2, entries))
     }
     for (const length of [-1, 1.5, 100001]) assert.throws(() => new pof.SparseArray(length, []))
-    for (const items of [null, [undefined], Array(1), Array(100001)]) assert.throws(() => new pof.ObjectArray(items))
+    for (const items of [null, [undefined], new Array(1), new Array(100001)]) assert.throws(() => new pof.ObjectArray(items))
   })
 
   it('validates all nested fields before constructing any registered application object', () => {

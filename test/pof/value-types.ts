@@ -53,7 +53,7 @@ export async function tagged (cache: NamedCache<string, pof.ObjectArray>): Promi
   const property: PofProperty = { index: 3, name: 'charges', type: 'SparseArray' }
   console.log(property, amount.toDecimal().toFixed(amount.scale), (await cache.get('invoice'))?.values)
   // @ts-expect-error Use an exact bigint coefficient.
-  new pof.BigDecimal(1.25, 2)
+  pof.encode(new pof.BigDecimal(1.25, 2))
   // @ts-expect-error A POF List and Object[] have different wire tags.
   await cache.set('invoice', [amount])
 }
