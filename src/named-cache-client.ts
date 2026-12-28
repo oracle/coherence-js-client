@@ -5,7 +5,7 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
-import {ClientReadableStream, Deadline, Metadata, ServiceError} from '@grpc/grpc-js'
+import {CallOptions, ClientReadableStream, Deadline, Metadata, ServiceError} from '@grpc/grpc-js'
 import { addAbortListener, EventEmitter } from 'events'
 import { BytesValue } from 'google-protobuf/google/protobuf/wrappers_pb'
 import { aggregator, SimilaritySearch } from './aggregators'
@@ -29,6 +29,7 @@ import { EncodedPofMap, PofFrame } from './pof-frame'
 import { PofContext } from './pof-context'
 import { PofKeyMap } from './pof-key-map'
 import { processor } from './processors'
+import { readQuery } from './query-stream'
 import { Session } from './session'
 import { util } from './util'
 import { ContinuousQueryCache, openView, ViewOptions } from './continuous-query-cache'
@@ -54,6 +55,16 @@ import RemoteSet = util.RemoteSet
 import RequestFactory = util.RequestFactory
 import Serializer = util.Serializer
 import ValueSet = util.ValueSet
+
+/** Per-query options for streaming entries or values. */
+export interface QueryStreamOptions {
+  /** Cancel a pending read or stop a paused iterator. */
+  readonly signal?: AbortSignal
+  /** Server-side ordering. Keys are always returned in server order. */
+  readonly comparator?: Comparator
+}
+
+type ViewEntry<K, V> = MapEntry<K, V> & { identity: KeyIdentity, valueBytes: Uint8Array }
 
 class FrameRequests<K> extends RequestFactory<K, PofFrame> {
   protected override encodePutValue (value: PofFrame): Buffer {
@@ -628,6 +639,18 @@ export interface NamedMap<K, V> {
   values (filter: Filter, comparator?: Comparator): Promise<RemoteSet<V>>
 
   /**
+   * Stream one entry per response, without materializing a set. Iteration
+   * starts the RPC. A terminal failure rejects iteration after earlier rows.
+   */
+  streamEntries (filter?: Filter, options?: QueryStreamOptions): AsyncGenerator<MapEntry<K, V>>
+
+  /** Stream matching keys in server order. Break out of the loop to cancel. */
+  streamKeys (filter?: Filter, options?: Pick<QueryStreamOptions, 'signal'>): AsyncGenerator<K>
+
+  /** Stream matching values in server order, including repeated and null values. */
+  streamValues (filter?: Filter, options?: QueryStreamOptions): AsyncGenerator<V>
+
+  /**
    * Release local resources associated with instance.
    */
   release (): Promise<void>
@@ -1108,60 +1131,68 @@ export class NamedCacheClient<K = any, V = any>
     await this.mapEventsHandler.detachView(listener, selectors, timeout)
   }
 
-  /** @internal Pull a filtered snapshot without materializing a LocalSet. */
-  async * streamEntries (filter: Filter, signal?: AbortSignal): AsyncGenerator<MapEntry<K, V> & { identity: KeyIdentity, valueBytes: Uint8Array }> {
-    signal?.throwIfAborted()
-    const request = this.requestFactory.entrySet(filter)
-    await this.waitForStream(signal)
-    signal?.throwIfAborted()
-    const call = this.client.entrySet(request, this.session.callOptions())
-    let stopped = false
-    const discard = () => {
-      stopped = true
-      abort?.[Symbol.dispose]()
-      call.destroy()
-      // A readable may still yield buffered rows after a terminal gRPC error.
-      while (call.readableLength > 0) call.read()
+  streamEntries (filter: Filter = Filters.always(), options: QueryStreamOptions = {}): AsyncGenerator<MapEntry<K, V>> {
+    return this.query<Entry, MapEntry<K, V>>(
+      call => this.client.entrySet(this.requestFactory.entrySet(filter, options.comparator), call),
+      row => {
+        const { key, value } = this.decodeEntry(row)
+        return { key, value }
+      }, options.signal)
+  }
+
+  streamKeys (filter: Filter = Filters.always(), options: Pick<QueryStreamOptions, 'signal'> = {}): AsyncGenerator<K> {
+    if ('comparator' in options && options.comparator !== undefined) {
+      throw new TypeError('Key streams do not support a comparator')
     }
-    const stop = () => {
-      if (stopped) return
-      discard()
-      // Destroying a Node readable alone does not cancel grpc-js. Cancellation
-      // can emit a final error after the iterator has detached its listeners.
-      call.once('error', () => {})
-      call.cancel()
-    }
-    call.once('error', discard)
-    const abort = signal && addAbortListener(signal, stop)
-    try {
-      // Pull directly from the object-mode readable. Only its high-water mark
-      // bounds prefetch, with no second queue of decoded rows.
-      for await (const row of call.iterator({ destroyOnReturn: false })) {
-        signal?.throwIfAborted()
+    return this.query<BytesValue, K>(
+      call => this.client.keySet(this.requestFactory.keySet(filter), call),
+      row => this.decodeKey(row), options.signal)
+  }
+
+  streamValues (filter: Filter = Filters.always(), options: QueryStreamOptions = {}): AsyncGenerator<V> {
+    return this.query<BytesValue, V>(
+      call => this.client.values(this.requestFactory.values(filter, options.comparator), call),
+      row => this.serializer.deserialize(row.getValue_asU8()), options.signal)
+  }
+
+  /** @internal A view also needs the original wire identity and value bytes. */
+  streamViewEntries (filter: Filter, signal?: AbortSignal): AsyncGenerator<ViewEntry<K, V>> {
+    return this.query<Entry, ViewEntry<K, V>>(
+      call => this.client.entrySet(this.requestFactory.entrySet(filter), call),
+      row => {
         const { key, value } = this.decodeEntry(row)
         const identity = this.keySpace.fromBytes(row.getKey_asU8(), key)
-        yield { key, value, identity, valueBytes: row.getValue_asU8() }
-      }
+        return { key, value, identity, valueBytes: row.getValue_asU8() }
+      }, signal, true)
+  }
+
+  private async * query<R, T> (open: (options: CallOptions) => ClientReadableStream<R>,
+                               decode: (row: R) => T, signal?: AbortSignal, discardOnError = false): AsyncGenerator<T> {
+    signal?.throwIfAborted()
+    const options = this.session.callOptions()
+    await this.waitForStream(signal, options.deadline)
+    signal?.throwIfAborted()
+    if (!this.active) throw new Error('Cache closed while waiting for connection')
+    for await (const row of readQuery<R>(open(options), signal, discardOnError)) {
       signal?.throwIfAborted()
-      stopped = true
-    } catch (error) {
-      signal?.throwIfAborted()
-      throw error
-    } finally {
-      abort?.[Symbol.dispose]()
-      call.off('error', discard)
-      stop()
+      yield decode(row)
     }
   }
 
   /** grpc-js waitForReady cannot be cancelled. A late callback must never start an RPC. */
-  private waitForStream (signal?: AbortSignal): Promise<void> {
-    const ready = this.promisify<void>(resolve => resolve())
+  private waitForStream (signal?: AbortSignal, deadline?: Deadline): Promise<void> {
+    const ready = this.promisify<void>(resolve => resolve(), deadline)
     if (!signal) return ready
     return new Promise<void>((resolve, reject) => {
       const abort = addAbortListener(signal, () => reject(signal.reason))
       ready.finally(() => abort[Symbol.dispose]()).then(resolve, reject)
     })
+  }
+
+  private decodeKey (row: BytesValue): K {
+    const key = this.serializer.deserialize(row.getValue_asU8())
+    if (key == null) throw new Error('Missing key in gRPC key set')
+    return key
   }
 
   /** Decode both fields while a malformed filtered row can still fail the RPC. */
@@ -1187,10 +1218,7 @@ export class NamedCacheClient<K = any, V = any>
     return this.promisify((resolve, reject) => {
       const call = self.client.keySet(request, this.session.callOptions())
       this.collectStream(call, set, (row: BytesValue) => {
-        const key = self.serializer.deserialize(row.getValue_asU8())
-        if (key == null) {
-          throw new Error('Missing key in gRPC key set')
-        }
+        const key = self.decodeKey(row)
         if (keys) keys.setFromBytes(row.getValue_asU8(), key, true)
         else set.add(key)
       }).then(resolve, reject)
@@ -1558,8 +1586,9 @@ export class NamedCacheClient<K = any, V = any>
    * when the `gRPC` client's channel is ready.
    *
    * @param logic execution logic
+   * @param deadline optional outer deadline limiting readiness
    */
-  promisify<T> (logic: (resolve: (value: T | PromiseLike<T>) => void, reject: (reason?: any) => void) => void): Promise<T> {
+  promisify<T> (logic: (resolve: (value: T | PromiseLike<T>) => void, reject: (reason?: any) => void) => void, deadline?: Deadline): Promise<T> {
     const self = this
     return new Promise((resolve, reject) => {
       if (!self.active) {
@@ -1567,7 +1596,8 @@ export class NamedCacheClient<K = any, V = any>
         return reject(new Error(message))
       }
 
-      self.client.waitForReady(self.readyTimeout(), error => {
+      const readyBy = deadline === undefined ? self.readyTimeout() : Math.min(+self.readyTimeout(), +deadline)
+      self.client.waitForReady(readyBy, error => {
         if (!self.active) return reject(new Error('Cache closed while waiting for connection'))
         if (error) {
           return reject(error)

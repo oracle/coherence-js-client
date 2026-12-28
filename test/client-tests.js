@@ -216,7 +216,7 @@ describe('NamedCacheClient IT Test Suite', function () {
       it('streams a filtered snapshot with independently matched keys and supports early exit', async () => {
         const snapshot = new Map()
         const filter = Filters.greater('ival', 123)
-        for await (const { identity, value } of cache.streamEntries(filter)) {
+        for await (const { identity, value } of cache.streamViewEntries(filter)) {
           snapshot.set(identity, value)
         }
         assert.equal(snapshot.size, 3)

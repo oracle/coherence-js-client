@@ -55,7 +55,7 @@ describe('Internal filtered entry stream', () => {
     })
     const filter = Object.freeze(Filters.greater('id', 1n))
     const { signal } = new AbortController()
-    const rows = cache.streamEntries(filter, signal)
+    const rows = cache.streamViewEntries(filter, signal)
     assert.equal(requests.length, 0)
     let seen = 0
     for await (const { key, value, identity } of rows) {
@@ -83,7 +83,7 @@ describe('Internal filtered entry stream', () => {
     const { cache, call, cancellations } = setup()
     enqueue(call, row(false, 0), row(0, ''), row(1, 'unread'))
     const seen = []
-    for await (const { key, value } of cache.streamEntries(Filters.always())) {
+    for await (const { key, value } of cache.streamViewEntries(Filters.always())) {
       seen.push([key, value])
       if (key === 0) break
     }
@@ -100,12 +100,12 @@ describe('Internal filtered entry stream', () => {
     const controller = new AbortController()
     let ready
     cache.client.waitForReady = (_, cb) => { ready = cb }
-    const read = cache.streamEntries(Filters.always(), controller.signal).next()
+    const read = cache.streamViewEntries(Filters.always(), controller.signal).next()
     await tick()
     controller.abort()
     await assert.rejects(read, { name: 'AbortError' })
     ready()
-    await assert.rejects(cache.streamEntries(Filters.always(), controller.signal).next(), { name: 'AbortError' })
+    await assert.rejects(cache.streamViewEntries(Filters.always(), controller.signal).next(), { name: 'AbortError' })
     assert.equal(requests.length, 0)
     assert.equal(getEventListeners(controller.signal, 'abort').length, 0)
   })
@@ -115,7 +115,7 @@ describe('Internal filtered entry stream', () => {
     const { signal } = new AbortController()
     const error = new Error('channel closed')
     cache.client.waitForReady = (_, ready) => ready(error)
-    await assert.rejects(cache.streamEntries(Filters.always(), signal).next(), error)
+    await assert.rejects(cache.streamViewEntries(Filters.always(), signal).next(), error)
     assert.equal(getEventListeners(signal, 'abort').length, 0)
     assert.equal(requests.length, 0)
   })
@@ -124,7 +124,7 @@ describe('Internal filtered entry stream', () => {
     it('aborts while ' + (paused ? 'paused at a row' : 'waiting for data'), async () => {
       const { cache, call, cancellations } = setup()
       const controller = new AbortController()
-      const rows = cache.streamEntries(Filters.always(), controller.signal)
+      const rows = cache.streamViewEntries(Filters.always(), controller.signal)
       const first = rows.next()
       if (paused) {
         enqueue(call, row('', null), row(1, 2))
@@ -144,7 +144,7 @@ describe('Internal filtered entry stream', () => {
   it('propagates an interrupted RPC after a partial result', async () => {
     const { cache, call } = setup()
     const { signal } = new AbortController()
-    const rows = cache.streamEntries(Filters.always(), signal)
+    const rows = cache.streamViewEntries(Filters.always(), signal)
     call.push(row(1, 2))
     assert.equal((await rows.next()).value.value, 2)
     const failure = new Error('stream interrupted')
@@ -161,7 +161,7 @@ describe('Internal filtered entry stream', () => {
       [row(1, 2).setValue(invalid), SyntaxError], [row(1, 2).setKey(Buffer.from('\x151.0')), /round-trip/]]) {
       const { cache, call, cancellations } = setup()
       enqueue(call, bad, row('ignored', false))
-      const rows = cache.streamEntries(Filters.always())
+      const rows = cache.streamViewEntries(Filters.always())
       await assert.rejects(rows.next(), expected)
       assert.equal(cancellations(), 1)
       assert.equal(call.readableLength, 0)

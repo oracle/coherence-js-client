@@ -135,6 +135,32 @@ Use a proxy with [the Java sorting fix](https://github.com/oracle/coherence/issu
 for object properties and numeric ordering. Older proxies can compare serialized
 bytes, omit ties or reject property access.
 
+### Streaming query results
+
+Use `streamKeys`, `streamEntries` or `streamValues` to read rows as they arrive.
+Each method accepts an optional filter (all entries by default) and an options
+object. Entries and values accept a server-side comparator. All three accept
+an `AbortSignal`.
+
+```js
+const options = { comparator: new SafeComparator(), signal: AbortSignal.timeout(5000) }
+for await (const score of scores.streamValues(high, options)) {
+  console.log(score) // Two keys with the same score produce two rows.
+}
+```
+
+The first read starts one RPC. The iterator uses the gRPC readable's bounded
+buffer and preserves the order and multiplicity of the rows the proxy sends.
+A terminal RPC error rejects iteration after earlier rows. Only normal
+exhaustion confirms success. Use `break` to stop early or abort the signal
+to cancel a pending read. The session request deadline includes connection
+readiness. There is no automatic replay.
+
+The existing `keys()`, `entries()` and `values()` methods keep their set
+semantics. Streaming cannot recover rows or errors omitted by an older proxy.
+
+### Additional POF controls
+
 The [POF control list](test/pof/README.md#supported-controls) covers comparisons,
 composite filters, property extraction, indexes, natural ordering and Count.
 Use `bigint` operands for Long fields. Unsupported controls reject the request locally.

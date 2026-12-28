@@ -102,7 +102,7 @@ describe('Acknowledged v0 listener lifecycle', () => {
     const existing = listener()
     const removal = Filters.event(Filters.always(), 0x14)
     await subscribed(stream, existing, removal, true)
-    cache.streamEntries = () => assert.fail('scan before ACK')
+    cache.streamViewEntries = () => assert.fail('scan before ACK')
     stream.onWrite = request => stream.deny(request)
     await assert.rejects(cache.bootstrapView(Filters.always()), /denied/)
     await tick()
@@ -117,7 +117,7 @@ describe('Acknowledged v0 listener lifecycle', () => {
     const existing = listener()
     await subscribed(stream, existing, selector())
     stream.onWrite = request => stream.ack(request)
-    cache.streamEntries = () => {
+    cache.streamViewEntries = () => {
       stream.emit('end')
       return []
     }
@@ -132,7 +132,7 @@ describe('Acknowledged v0 listener lifecycle', () => {
     stream.ack()
     stream.onWrite = request => { if (request.getLite()) stream.ack(request) }
     let scans = 0
-    cache.streamEntries = () => {
+    cache.streamViewEntries = () => {
       scans++
       return []
     }
@@ -149,7 +149,7 @@ describe('Acknowledged v0 listener lifecycle', () => {
     stream.ack()
     stream.onWrite = request => stream.ack(request)
     let scans = 0
-    cache.streamEntries = () => {
+    cache.streamViewEntries = () => {
       scans++
       return []
     }
@@ -201,7 +201,7 @@ describe('Acknowledged v0 listener lifecycle', () => {
     const stream = await setup()
     stream.ack()
     stream.onWrite = request => stream.ack(request)
-    cache.streamEntries = () => []
+    cache.streamViewEntries = () => []
     const view = cache.createView(Filters.always(), { timeoutMillis: 50 })
     await view.whenReady()
     stream.onWrite = undefined

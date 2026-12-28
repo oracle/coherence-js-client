@@ -77,7 +77,7 @@ def conformance_tests(core, env, deps):
         print("Skipping sorted object, null and signed number cases before oracle/coherence#228", file=sys.stderr)
     env = dict(env, CE_SORTED_RESULTS=str(fixed).lower())
     files = ["test/pof/encoded-live-tests.js", "test/pof/width-live-tests.js", "test/pof/path-live-tests.js"]
-    files.append("test/pof/comparator-live-tests.js")
+    files.extend(["test/pof/comparator-live-tests.js", "test/pof/query-stream-live-tests.js"])
     # The 14.1.2 line has no CE vector classes or registrations.
     if core.startswith("coherence-14.1.2-"):
         print("Skipping POF vector search on CE 14.1.2", file=sys.stderr)

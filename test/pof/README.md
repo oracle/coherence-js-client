@@ -41,6 +41,11 @@ live comparator tests exercise JSON and POF on both storage formats. The matrix 
 the proxy JAR for the v0 SortedResultHelper from [Java #228](https://github.com/oracle/coherence/issues/228)
 before testing signed and large integers, null ordering and Account properties.
 
+[Query stream tests](query-stream-live-tests.js) check repeated and null values,
+early exit, cancellation and reuse of the same cache on all five lines. On
+proxies with the sorting fix they also check both directions of a filtered
+query with identical values under different keys.
+
 ## Supplemental Java controls
 
 The offline tests compare request fields and ordered results against the exact
