@@ -34,7 +34,8 @@ for (const format of ['json', 'pof']) {
         await cache.setAll(new Map(values.map(value => [value, value])))
         for (const [predicate, expected] of cases) {
           const keys = await Array.fromAsync(cache.streamKeys(predicate))
-          assert.deepEqual(keys.sort(), [...expected].sort(), JSON.stringify(predicate))
+          assert.equal(keys.length, expected.length, JSON.stringify(predicate))
+          assert.deepEqual(new Set(keys), new Set(expected), JSON.stringify(predicate))
         }
       } finally {
         await session.close()
