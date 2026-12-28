@@ -91,6 +91,7 @@ def conformance_tests(core, env, deps):
     env = dict(env, CE_SORTED_RESULTS=str(fixed).lower())
     files = ["test/pof/encoded-live-tests.js", "test/pof/width-live-tests.js", "test/pof/path-live-tests.js"]
     files.extend(["test/pof/comparator-live-tests.js", "test/pof/query-stream-live-tests.js"])
+    files.append("test/pof/like-live-tests.js")
     files.extend(["test/pof/between-live-tests.js", "test/pof/index-live-tests.js"])
     # The 14.1.2 line has no CE vector classes or registrations.
     if core.startswith("coherence-14.1.2-"):

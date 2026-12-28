@@ -396,9 +396,7 @@ export class PofControls {
 
   private like (value: filter.LikeFilter): PofValue {
     const { escapeChar, ignoreCase } = value
-    if (typeof escapeChar !== 'string' || escapeChar.length !== 1 || /[\uD800-\uDFFF]/u.test(escapeChar)) {
-      throw new TypeError('Invalid POF LIKE escape character')
-    }
+    filter.LikeFilter.validateEscape(escapeChar)
     if (typeof ignoreCase !== 'boolean') throw new TypeError('Expected boolean POF LIKE ignoreCase')
     const result = control(77, this.extract(value['extractor']), { type: 'String', value: value['value'] })
     if (ignoreCase) result.fields.push([2, { type: 'Compact', value: true }])
