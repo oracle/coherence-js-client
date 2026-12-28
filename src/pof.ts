@@ -8,7 +8,9 @@
 import { endianness } from 'node:os'
 import { TextDecoder } from 'node:util'
 import { defaultPofLimits, maxPropertyIndex, PofLimits } from './pof-limits'
-import { PofDate, Time, Timestamp, checkClock } from './pof-temporal'
+import { decimalBits, decimalWidth } from './pof-decimal'
+import { checkChar } from './pof-values'
+import { PofDate, Time, Timestamp, DayTimeInterval, TimeInterval, YearMonthInterval } from './pof-temporal'
 import type { util } from './util'
 
 export { defaultPofLimits, maxPropertyIndex, PofLimits } from './pof-limits'
@@ -26,7 +28,7 @@ export type PofValue =
   | { type: 'Decimal32' | 'Decimal64' | 'Decimal128', unscaled: bigint, scale: number }
   | { type: 'Long' | 'BigInteger', value: bigint }
   | PofDate | Time | Timestamp
-  | { type: 'Interval', tag: Tag.YearMonth | Tag.TimeInterval | Tag.DayTime, parts: number[] }
+  | YearMonthInterval | TimeInterval | DayTimeInterval
   | { type: 'String', value: string }
   | { type: 'Char', value: string }
   | { type: 'Binary' | 'byte[]', value: Uint8Array }
@@ -109,19 +111,10 @@ function compactTag (value: boolean | number | '' | []): number {
 }
 
 type DecimalNode = Extract<PofValue, { unscaled: bigint }>
-const decimalFormats = {
-  Decimal32: { tag: Tag.Decimal32, limit: BigInt(1e7), maximum: 96 },
-  Decimal64: { tag: Tag.Decimal64, limit: BigInt('1' + '0'.repeat(16)), maximum: 384 },
-  Decimal128: { tag: Tag.Decimal128, limit: BigInt('1' + '0'.repeat(34)), maximum: 6144 }
-}
+const decimalTags = { Decimal32: Tag.Decimal32, Decimal64: Tag.Decimal64, Decimal128: Tag.Decimal128 }
 
 function checkedDecimal (value: DecimalNode): DecimalNode {
-  const { limit, maximum } = decimalFormats[value.type]
-  const { unscaled, scale } = value
-  if (typeof unscaled !== 'bigint' || unscaled <= -limit || unscaled >= limit ||
-      !Number.isInteger(scale) || scale < 1 - maximum || scale > maximum) {
-    throw new RangeError('Invalid POF decimal precision or scale')
-  }
+  decimalWidth(value.unscaled, value.scale, decimalBits[value.type])
   return value
 }
 
@@ -204,9 +197,7 @@ class Writer extends Budget {
   }
 
   private character (value: string): void {
-    if (typeof value !== 'string' || value.length !== 1 || /[\uD800-\uDFFF]/u.test(value)) {
-      throw new TypeError('Invalid POF Char')
-    }
+    checkChar(value)
     this.packed(Tag.Char)
     for (const b of Buffer.from(value)) this.byte(b)
   }
@@ -332,7 +323,7 @@ class Writer extends Budget {
       case 'Double': return this.floatingPoint(Tag.Double, v.value)
       case 'Decimal32': case 'Decimal64': case 'Decimal128':
         checkedDecimal(v)
-        this.packed(decimalFormats[v.type].tag)
+        this.packed(decimalTags[v.type])
         this.packed(v.unscaled, 128)
         return this.packed(v.scale)
       case 'String': return this.string(v.value)
@@ -350,10 +341,17 @@ class Writer extends Budget {
         this.packed(Tag.Timestamp)
         this.date(v.date)
         return this.time(v.time)
-      case 'Interval':
-        this.packed(v.tag)
-        for (const part of v.parts) this.packed(part)
-        return
+      case 'YearMonthInterval':
+        this.packed(Tag.YearMonth)
+        this.packed(v.years)
+        return this.packed(v.months)
+      case 'TimeInterval': case 'DayTimeInterval':
+        this.packed(v.type === 'TimeInterval' ? Tag.TimeInterval : Tag.DayTime)
+        if (v.type === 'DayTimeInterval') this.packed(v.days)
+        this.packed(v.hours)
+        this.packed(v.minutes)
+        this.packed(v.seconds)
+        return this.packed(v.nanos)
       case 'SparseArray':
         this.count(v.size)
         this.packed(Tag.SparseArray)
@@ -528,23 +526,6 @@ class Reader extends Budget {
     return new Time(hour, minute, second, nanos, zone === 1 ? 'UTC' : null)
   }
 
-  // Intervals use raw nanoseconds. Only the first nonzero duration component
-  // may be negative. Preserve the original packed fields for opaque forwarding.
-  private interval (tag: Tag.YearMonth | Tag.TimeInterval | Tag.DayTime): PofValue {
-    if (tag === Tag.YearMonth) {
-      const parts = [this.int(), this.int()]
-      if (!parts[0] && Math.abs(parts[1]) > 11) throw new RangeError('Invalid POF month interval')
-      return { type: 'Interval', tag, parts }
-    }
-    const parts = tag === Tag.DayTime ? [this.int()] : []
-    const clock: [number, number, number, number] = [this.int(), this.int(), this.int(), this.int()]
-    parts.push(...clock)
-    const first = clock.findIndex(n => n !== 0)
-    if ((tag === Tag.TimeInterval || parts[0] === 0) && first >= 0) clock[first] = Math.abs(clock[first])
-    checkClock(...clock)
-    return { type: 'Interval', tag, parts }
-  }
-
   private sparse (depth: number): PofValue {
     const size = this.int()
     this.count(size)
@@ -610,7 +591,9 @@ class Reader extends Budget {
       case Tag.Date: return this.date()
       case Tag.Time: return this.time()
       case Tag.Timestamp: return new Timestamp(this.date(), this.time())
-      case Tag.YearMonth: case Tag.TimeInterval: case Tag.DayTime: return this.interval(tag)
+      case Tag.YearMonth: return new YearMonthInterval(this.int(), this.int())
+      case Tag.TimeInterval: return new TimeInterval(this.int(), this.int(), this.int(), this.int())
+      case Tag.DayTime: return new DayTimeInterval(this.int(), this.int(), this.int(), this.int(), this.int())
       case Tag.SparseArray: return this.sparse(depth)
       case Tag.Octet: return { type: 'Octet', value: this.byte() }
       case Tag.Short: return { type: 'Short', value: Number(this.packed(16)) }

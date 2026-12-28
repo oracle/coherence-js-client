@@ -140,7 +140,7 @@ describe('Public POF values', () => {
       assert.throws(() => frame('15' + root), undefined, root)
     }
     for (const root of ['5700', '4d61', '47a21302']) {
-      assert.throws(() => pof.decode(frame('15' + root)), /Unsupported/)
+      assert.equal(hex(pof.decode(frame('15' + root))), '15' + root)
     }
   })
 })

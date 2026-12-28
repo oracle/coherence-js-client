@@ -89,15 +89,7 @@ export class UserType extends ExplicitValue {
     super()
     integer(typeId, 1000, 0x7fffffff)
     integer(version, 0, 0x7fffffff)
-    let last = -1
-    if (!Array.isArray(fields)) throw new TypeError('Expected indexed POF fields')
-    if (fields.length > defaultPofLimits.maxElements) throw new RangeError('Excessive POF field count')
-    this.fields = Object.freeze(Array.from(fields, field => {
-      if (!Array.isArray(field) || field.length !== 2) throw new TypeError('Expected indexed POF field')
-      integer(field[0], last + 1, maxPropertyIndex)
-      last = field[0]
-      return Object.freeze([last, field[1]] as const)
-    }))
+    this.fields = indexedEntries(fields, maxPropertyIndex)
     Object.freeze(this)
   }
 }
@@ -141,6 +133,69 @@ export class CharArray extends ExplicitValue {
     if (typeof value !== 'string' || value.length > defaultPofLimits.maxElements) {
       throw new TypeError('Expected a bounded string of POF char units')
     }
+    Object.freeze(this)
+  }
+}
+
+/** @internal A standalone Character is one BMP scalar, unlike the units of a char[]. */
+export function checkChar (value: string): void {
+  if (typeof value !== 'string' || value.length !== 1 || /[\uD800-\uDFFF]/u.test(value)) {
+    throw new TypeError('Invalid POF Char')
+  }
+}
+
+/** A Java Character. A bare one-character string still encodes as String. */
+export class Character extends ExplicitValue {
+  readonly type = 'Char'
+
+  constructor (readonly value: string) {
+    super()
+    checkChar(value)
+    Object.freeze(this)
+  }
+}
+
+/** A tagged Java Object[] with one value per position. Bare JS arrays remain Lists. */
+export class ObjectArray<T = unknown> extends ExplicitValue {
+  readonly type = 'Object[]'
+
+  constructor (readonly values: readonly T[]) {
+    super()
+    if (!Array.isArray(values) || values.length > defaultPofLimits.maxElements) {
+      throw new TypeError('Expected a bounded POF object array')
+    }
+    this.values = Object.freeze(Array.from(values, item => {
+      if (item === undefined) throw new TypeError('Expected a POF array element or null')
+      return item
+    }))
+    Object.freeze(this)
+  }
+}
+
+type IndexedEntries<T> = ReadonlyArray<readonly [number, T]>
+
+function indexedEntries<T> (fields: IndexedEntries<T>, maximum: number): IndexedEntries<T> {
+  if (!Array.isArray(fields)) throw new TypeError('Expected indexed POF fields')
+  if (fields.length > defaultPofLimits.maxElements) throw new RangeError('Excessive POF field count')
+  let last = -1
+  return Object.freeze(Array.from(fields, field => {
+    if (!Array.isArray(field) || field.length !== 2 || field[1] === undefined) {
+      throw new TypeError('Expected indexed POF field')
+    }
+    integer(field[0], last + 1, maximum)
+    last = field[0]
+    return Object.freeze([last, field[1]] as const)
+  }))
+}
+
+/** Tagged sparse array. Missing positions are distinct from entries containing null. */
+export class SparseArray<T = unknown> extends ExplicitValue {
+  readonly type = 'SparseArray'
+
+  constructor (readonly length: number, readonly entries: ReadonlyArray<readonly [number, T]>) {
+    super()
+    integer(length, 0, defaultPofLimits.maxElements)
+    this.entries = indexedEntries(entries, length - 1)
     Object.freeze(this)
   }
 }

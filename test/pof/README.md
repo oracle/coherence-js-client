@@ -27,12 +27,20 @@ preserves all 315 Java frames (49 original, 7 portable, 44 control, 18 query,
 Structural forwarding is independent of support for typed application values.
 
 [FutureFixtures.java](FutureFixtures.java) and [its 66 frames](FutureFixtures.hex)
-come unchanged from the [Python Java fixture](https://github.com/oracle/coherence-py-client/tree/53da978c01e5253549bffccda74e26c54682e88b/tests/fixtures/pof).
+come unchanged from the [Python Java fixture](https://github.com/oracle/coherence-py-client/tree/16862ed56c6f4d663099dcb99c6155f8bce73b4e/tests/fixtures/pof).
 SHA-256 of the hex file is
 `d7ebdeda3ab1970c5e2a8053f687f1b904ca551da93f2e73148d8b3cb6c17165`.
 The conformance runner regenerates every root and Account v3 frame, then
 Java reads all 33 results from [future.js](future.js). The JS v2 reader
 changes 42L to 43L and retains version 3 and the exact bytes of property 3.
+Rebuilding each v3 record from its typed root must produce the same bytes
+before Java checks the balance and the decoded value of property 3.
+
+[Typed value tests](../pof-tagged-tests.js) decode and re-encode all 66 frames
+and bind the new fields explicitly to Account v3. The [live suite](tagged-live-tests.js)
+checks the eight Java Character, BigDecimal, Object[] and sparse cases against
+both POF and Java storage. It verifies single and bulk reads, exact encoded
+frames and overwrite results. The three raw interval cases use POF storage.
 
 [TypeFixtures.java](TypeFixtures.java) generates and reads another
 [12 frames](TypeFixtures.hex), SHA-256

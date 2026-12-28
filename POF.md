@@ -86,15 +86,20 @@ typed read, query result or listener payload needs the relevant value binding.
 | Integer-valued `number` in signed 32-bit range | Integer. Use `bigint` for larger integers. |
 | `bigint` | Signed 64-bit Long. Out-of-range values reject. |
 | `new pof.BigInteger(n)` | Signed 128-bit POF integer. Supply a `bigint` and read it back with `.value`. |
+| `new pof.BigDecimal(12345600n, 4)` | Exact Java BigDecimal with value 1234.5600. Its coefficient, scale and POF width are available as `.unscaled`, `.scale` and `.bits`. |
 | Fractional `number`, negative zero, infinities and NaN | Double. Use exact types in keys and comparison operands. |
 | `new pof.Int16(n)`, `new pof.Octet(n)` | Java Short (−32768 to 32767) and a single byte (0 to 255). |
 | `new pof.Float32(n)`, `new pof.Float64(n)` | Java Float (rounded once to binary32) and Double. Use `.value` to access the number. |
 | `boolean`, `string`, `null` | Boolean, String and POF null. A typed `get` returns null for both missing and stored null. Use `has` or `getOrDefault` for presence. |
+| `new pof.Character('€')` or `new pof.Char('€')` | Java Character. Supply one BMP character, including NUL. Surrogate code units are invalid here. Read it back with `.value`. |
 | `Buffer`, other `Uint8Array` | Binary and byte array respectively. Their contents are application data. |
 | `Int16Array`, `Int32Array`, `BigInt64Array` | Java `short[]`, `int[]`, `long[]`. |
 | `Float32Array`, `Float64Array` | Java `float[]`, `double[]`. Each element keeps its IEEE 754 bits. |
 | `new pof.BooleanArray([true, false])`, `new pof.CharArray('abc')` | Java `boolean[]`, `char[]`. The read-only `.value` is a Boolean array or a string of UTF-16 code units. |
 | `pof.Date`, `pof.Time`, `pof.Timestamp` | Calendar day, wall time and date-time with nanosecond precision. See [calendar values](#calendar-values). |
+| `pof.YearMonthInterval`, `pof.TimeInterval`, `pof.DayTimeInterval` | Raw intervals with signed components. See [intervals](#intervals). |
+| `new pof.ObjectArray(['one', 2n, null])` | Java `Object[]`. Read the ordered elements from `.values`. Each element has its own wire type. |
+| `new pof.SparseArray(13, [[3, 'a'], [12, 'b']])` | Sparse array with a logical `.length` and ordered index/value pairs in `.entries`. |
 | `Array`, `Map` | List and map with scalar keys. Collections may nest. Duplicate serialized map keys reject. |
 | `new pof.Compact(value)` | Compact integer (−1 to 22), Boolean, empty string, empty collection, infinity or NaN. Compact constants have no boxed numeric width. |
 | `FloatVector`, `ByteVector`, `BitVector`, `DocumentChunk` | Built-in [vector search](#vector-search) values. Use scalar or registered keys. |
@@ -121,10 +126,10 @@ console.log(rows.get(new pof.Float64(1))) // Double
 ```
 
 Use immutable scalar keys or registered key classes. Compact constants, lists,
-maps, temporal values, primitive arrays other than `byte[]` and unbound records
-cannot be cache keys. A `pof.BigInteger` key is distinct from a Long, even for
+maps, temporal values, intervals, arrays other than `byte[]`, Character, BigDecimal
+and unbound records cannot be cache keys. A `pof.BigInteger` key is distinct from a Long, even for
 `1n`. For application map
-values, keys may be null, Boolean, string, Binary or a boxed numeric type.
+values, keys may be null, Boolean, string, Binary or a boxed numeric type other than BigDecimal.
 Decoded application maps follow JS Map identity rules for object keys.
 
 Use a typed array for a Java primitive array. Ordinary arrays such as
@@ -132,6 +137,45 @@ Use a typed array for a Java primitive array. Ordinary arrays such as
 including surrogate pairs and isolated halves. Ordinary strings require
 well-formed Unicode. Check ranges before constructing typed arrays because
 JavaScript can narrow their elements at construction.
+
+### Exact decimals and tagged arrays
+
+Construct a `pof.BigDecimal` from a `bigint` coefficient and an integer scale.
+The default is the smallest width that preserves both exactly. The optional
+third argument selects 32, 64 or 128 bits. The limits are 7 digits with scale
+−95 to 96, 16 with scale −383 to 384, and 34 with scale −6143 to 6144.
+Values outside those limits throw. Decoding preserves an explicit wider
+representation, even for zero.
+
+```js
+const price = new pof.BigDecimal(1250n, 2)
+const items = new pof.ObjectArray([new pof.Character('A'), price])
+const row = new pof.SparseArray(10, [[2, items], [5, null]])
+await cache.set('row', row)
+const stored = await cache.get('row')
+const amount = stored.entries[0][1].values[1]
+console.log(amount.toDecimal().toFixed(amount.scale)) // 12.50
+```
+
+An `ObjectArray` must supply every element. Use `null` for a null element.
+A `SparseArray` accepts strictly increasing, unique indexes in the range
+`0 <= index < length`. In the example, index 5 is present with a null value
+and index 6 is absent. The entire logical length counts toward the element limit.
+Both wrappers copy and freeze their array structure. Mutable elements remain
+shared until serialization. A bare JS array still writes a POF List.
+
+Operation results keep their existing shapes. For example, an aggregate sum
+returns a decimal.js value and a top-N result returns a JS array. Registered
+fields inside a result use their declared types.
+
+### Intervals
+
+Use `new pof.YearMonthInterval(years, months)`, `new pof.TimeInterval(hours,
+minutes, seconds, nanos)` or `new pof.DayTimeInterval(days, hours, minutes,
+seconds, nanos)`. Nanoseconds default to zero. Only the first nonzero day/time
+component may be negative. An exact leap second requires zero nanoseconds.
+Year-month intervals preserve both signed integers. When years are zero,
+months must be between −11 and 11. The live interval checks use POF storage.
 
 ### Calendar values
 
@@ -174,8 +218,9 @@ await accounts.encoded().set('a', frame)
 ```
 
 Portable properties support `String`, `Integer`, `Long`, `Boolean`, `BigInteger`,
-`Date`, `Time`, `Timestamp`, any of the eight primitive array names above
-(including `byte[]`) or a registered nested type ID. For example,
+`Char`, `BigDecimal`, `Object[]`, `SparseArray`, `Date`, `Time`, `Timestamp`,
+`YearMonthInterval`, `TimeInterval`, `DayTimeInterval`, any of the eight primitive
+array names above (including `byte[]`) or a registered nested type ID. For example,
 `{ index: 4, name: 'amounts', type: 'long[]' }` takes a `BigInt64Array`.
 Use a no-argument constructor with writable fields or a `create(fields)`
 factory returning a fresh object. For append-only changes use `evolvable: true`.
@@ -200,11 +245,8 @@ legitimately start that root with another `15`. Validation uses the [native wire
 reader](src/pof.ts) with limits of 4 MiB, 100,000 elements and nesting depth 64.
 It checks structure without confirming the target application's schema. Supported
 wire nodes include sparse user types, lists, maps, primitive arrays,
-Binary, supported scalar and compact forms. Frames and unread future fields
-also support Java `Object[]`, scalar characters, decimals, year-month,
-time and day-time intervals, and nonuniform sparse arrays. These additional
-wire types have no general typed input binding. Use the original frame for
-byte-exact forwarding.
+Binary, tagged object and sparse arrays, characters, decimals, calendar values,
+intervals and compact forms. Use the original frame for byte-exact forwarding.
 
 Keep keys immutable. Full serialized key bytes determine bulk lookup and event
 identity. The Java peer checked Integer 1, Long 1, Boolean true and the S1
