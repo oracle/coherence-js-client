@@ -22,7 +22,7 @@ import {
   OptionalValue,
 } from './grpc/messages_pb'
 import { NamedCacheServiceClient } from './grpc/services_grpc_pb'
-import { KeyIdentity, KeySpace } from './key-identity'
+import { deserializeKey, KeyIdentity, KeySpace } from './key-identity'
 import type { NearValue } from './near-store'
 import { NearCache, NearCacheGroup, NearCacheOptions, openNear } from './near-cache'
 import { EncodedPofMap, PofFrame } from './pof-frame'
@@ -1188,7 +1188,7 @@ export class NamedCacheClient<K = any, V = any>
   }
 
   private decodeKey (row: BytesValue): K {
-    const key = this.serializer.deserialize(row.getValue_asU8())
+    const key = deserializeKey<K>(this.serializer, row.getValue_asU8())
     if (key == null) throw new Error('Missing key in gRPC key set')
     return key
   }

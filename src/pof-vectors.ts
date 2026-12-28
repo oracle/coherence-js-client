@@ -120,7 +120,8 @@ function distance (node?: PofValue): number {
   throw new TypeError('Invalid POF query distance')
 }
 
-export function prepareQueryResult (node: RecordNode, prepare: Prepare): () => QueryResult<unknown, unknown> {
+export function prepareQueryResult (node: RecordNode, prepare: Prepare,
+                                    check: (field: PofValue, key: unknown) => void): () => QueryResult<unknown, unknown> {
   const fields = new Map(node.fields)
   const key = fields.get(0)
   const value = fields.get(2)
@@ -131,5 +132,9 @@ export function prepareQueryResult (node: RecordNode, prepare: Prepare): () => Q
   const score = distance(fields.get(1))
   const createKey = prepare(key)
   const createValue = prepare(value)
-  return () => new QueryResult(score, createKey(), createValue())
+  return () => {
+    const decoded = createKey()
+    check(key, decoded)
+    return new QueryResult(score, decoded, createValue())
+  }
 }

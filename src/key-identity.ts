@@ -6,9 +6,10 @@
  */
 
 import { isUtf8 } from 'node:buffer'
+import { isDeepStrictEqual } from 'node:util'
 import { isProxy } from 'node:util/types'
 import type { util } from './util'
-import { Compact, UserType } from './pof-values'
+import { Compact, ExplicitValue, Float32, Float64, UserType } from './pof-values'
 import { VectorValue } from './vectors'
 
 /** @internal A lossless, immutable Map key. Native Map compares the whole string on hash collisions. */
@@ -31,6 +32,10 @@ export class KeySpace {
   /** JSON peers can spell the same string with escapes or UTF-8. Keep
    * numeric widths, compound keys and POF subject to exact wire identity. */
   fromBytes (bytes: Uint8Array, key: unknown = this.serializer.deserialize(bytes)): KeyIdentity {
+    if (this.serializer.format === 'pof') {
+      checkPofKeyBytes(this.serializer, key, bytes)
+      return this.wireIdentity(bytes)
+    }
     const encoded = this.encode(key)
     if (!encoded.equals(bytes) && !(this.serializer.format === 'json' && typeof key === 'string' &&
         bytes[0] === encoded[0] && isUtf8(bytes) && this.serializer.deserialize(bytes) === key)) {
@@ -40,7 +45,7 @@ export class KeySpace {
   }
 
   decode<K> (identity: KeyIdentity): K {
-    return this.serializer.deserialize(this.bytes(identity))
+    return deserializeKey(this.serializer, this.bytes(identity))
   }
 
   bytes (identity: KeyIdentity): Buffer {
@@ -56,21 +61,57 @@ export class KeySpace {
 
   private encode (key: unknown): Buffer {
     if (key == null) throw new TypeError('Missing key')
-    if (this.serializer.format === 'json') {
-      validateJsonKey(key, new Set())
-    } else if (this.serializer.format === 'pof') {
-      validatePofKey(key)
-    } else {
-      throw new TypeError('Unsupported key format ' + this.serializer.format)
-    }
-    // PofContext enforces registered types, field order and numeric widths.
+    if (this.serializer.format === 'pof') return serializeKey(this.serializer, key)
+    if (this.serializer.format !== 'json') throw new TypeError('Unsupported key format ' + this.serializer.format)
+    validateJsonKey(key, new Set())
     return this.serializer.serialize(key)
   }
+}
+
+// A key must still address the same entry when it is handed back to a caller.
+// Ordinary values can be read under a compatible but differently encoded schema.
+export function deserializeKey<K> (serializer: util.Serializer, bytes: Uint8Array): K {
+  const key = serializer.deserialize(bytes)
+  if (serializer.format === 'pof') checkPofKeyBytes(serializer, key, bytes)
+  return key
+}
+
+export function checkPofKeyBytes (serializer: util.Serializer, key: unknown, bytes: Uint8Array, embedded = false): void {
+  validatePofKey(key)
+  const encoded = serializer.serialize(key)
+  // An embedded QueryResult key has no external format marker.
+  if (!(embedded ? encoded.subarray(1) : encoded).equals(bytes)) {
+    throw new TypeError('POF key does not round-trip to the original wire bytes')
+  }
+}
+
+export function serializeKey (serializer: util.Serializer, key: unknown): Buffer {
+  if (serializer.format !== 'pof') return serializer.serialize(key)
+  validatePofKey(key)
+  const bytes = serializer.serialize(key)
+  if (typeof key === 'object' && !(key instanceof Uint8Array || key instanceof ExplicitValue)) {
+    checkKeyBinding(serializer, key, bytes)
+  }
+  return bytes
+}
+
+// Registered keys can lose application fields, or a factory can normalize a
+// field so that the next write targets different bytes. Check both directions.
+export function checkKeyBinding (serializer: util.Serializer, key: unknown, bytes: Buffer): void {
+  const copy = deserializeKey(serializer, bytes)
+  if (!isDeepStrictEqual(key, copy)) throw new TypeError('POF key binding does not round-trip the original key')
 }
 
 /** @internal The v0 client delegates key decoration to the proxy. */
 export function validatePofKey (key: unknown): void {
   if (key == null) throw new TypeError('Missing POF key')
+  // V8 can preserve a NaN payload that Java normalizes on re-encoding.
+  const number = key instanceof Float32 || key instanceof Float64 ? key.value : key
+  if (typeof number === 'number' && Number.isNaN(number)) {
+    const bytes = Buffer.alloc(8)
+    bytes.writeDoubleBE(number)
+    if (bytes.readBigUInt64BE() !== BigInt('0x7ff8000000000000')) throw new TypeError('Noncanonical POF NaN key')
+  }
   if (key instanceof Compact || key instanceof UserType || key instanceof Int32Array ||
       Array.isArray(key) || key instanceof Map) throw new TypeError('Unsupported POF key')
   if (key instanceof VectorValue) throw new TypeError('POF vectors and documents cannot be cache keys')

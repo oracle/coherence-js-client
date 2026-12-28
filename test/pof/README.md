@@ -21,9 +21,18 @@ It compares 12 control fields from actual gRPC requests with the Java frames and
 the original 49 frames for independent Java decoding.
 
 The verifier and `test/pof-values-tests.js` independently check that `PofFrame`
-preserves all 228 Java frames (49 original, 7 portable, 44 control, 18 query,
-22 aggregation, 21 processor, 22 vector, 31 path, 9 comparator and 5 range) and rejects the five invalid cases.
+preserves all 237 Java frames (49 original, 7 portable, 44 control, 18 query,
+22 aggregation, 21 processor, 22 vector, 31 path, 9 comparator, 5 range and 9 key identity) and rejects the five invalid cases.
 Structural forwarding is independent of support for typed application values.
+
+The [Java key identity fixtures from Python #386](https://github.com/oracle/coherence-py-client/tree/883be59855bd660fa1ddfd07e61530faf0c340df/tests/fixtures/pof)
+are copied unchanged. The conformance runner regenerates `KeyIdentityFixtures.hex`
+(SHA-256 `015784ca6c36a8c14d99c155240dd6a758c7460c83ae6c073dcdad87826df6e2`)
+and compares all nine rows. The [live test](key-identity-live-tests.js) uses
+two sessions with different Long bindings on the same POF cache. A primitive
+reader must reject the boxed 1 in paged, filtered and streaming queries and
+then read the shared 42 on the same handle. Java storage can normalize a key
+during conversion, so this byte-preservation check uses POF storage.
 
 The [shared Python fixtures](https://github.com/oracle/coherence-py-client/tree/e6913df9e08d97d747658b97d7145fb405fc33ab/tests/fixtures/pof)
 supply `EvolutionFixtures.java`, `BetweenFixtures.java` and `BetweenFixtures.hex`.

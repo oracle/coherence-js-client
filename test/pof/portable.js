@@ -24,6 +24,11 @@ const keyType = {
   ]
 }
 
+const boxedKeyType = {
+  ...keyType,
+  properties: [keyType.properties[0], { ...keyType.properties[1], boxed: true }]
+}
+
 class AccountV1 {
   constructor (owner, balance) {
     this.owner = owner
@@ -34,4 +39,4 @@ class AccountV1 {
 const v1 = { ...accountType, ctor: AccountV1, version: 1, evolvable: true, properties: accountType.properties.slice(0, 2) }
 const v2 = { ...accountType, evolvable: true }
 
-module.exports = { CompositeKey, keyType, AccountV1, v1, v2 }
+module.exports = { CompositeKey, keyType, boxedKeyType, AccountV1, v1, v2 }

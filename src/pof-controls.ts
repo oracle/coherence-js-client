@@ -10,7 +10,6 @@ import { BinaryQuantIndex, BitVector, ByteVector, FloatVector } from './vectors'
 import { ChainedComparator, ExtractorComparator, InverseComparator, SafeComparator } from './comparators'
 import { extractor, Extractors } from './extractors'
 import { filter } from './filters'
-import { validatePofKey } from './key-identity'
 import { defaultPofLimits, extractionTypes, PofSerializer, PofValue } from './pof'
 import { processor } from './processors'
 import { ViewPredicate } from './view-predicate'
@@ -115,7 +114,8 @@ export class PofControls {
   private remaining = defaultPofLimits.maxElements
 
   constructor (private readonly data: (value: unknown) => PofValue,
-               private readonly versioned: (value: unknown) => PofValue) {}
+               private readonly versioned: (value: unknown) => PofValue,
+               private readonly key: (value: unknown) => PofValue) {}
 
   encode (kind: ControlKind, value: unknown): PofValue {
     switch (kind) {
@@ -181,21 +181,27 @@ export class PofControls {
     if (!Array.isArray(rows)) throw new TypeError('Invalid POF processor map')
     this.remaining -= rows.length * 2
     if (this.remaining < 0) throw new RangeError('Excessive POF element count')
+    const keyNode = this.uniqueKeys()
+    const entries = rows.map(({ key, value }): [PofValue, PofValue] => [keyNode(key), encode(value)])
+    return { type: 'Map', value: entries }
+  }
+
+  // Both processor maps and InKeySetFilter can contain distinct JS objects
+  // that address a single binary key. Keep the byte budget per control.
+  private uniqueKeys (): (key: unknown) => PofValue {
     const seen = new Set<string>()
     const codec = new PofSerializer()
     let remaining = defaultPofLimits.maxBytes
-    const entries = rows.map(({ key, value }): [PofValue, PofValue] => {
-      validatePofKey(key)
-      const node = this.data(key)
+    return key => {
+      const node = this.key(key)
       const bytes = codec.serializeRaw(node)
       remaining -= bytes.length
       if (remaining < 0) throw new RangeError('POF byte limit exceeded')
       const id = bytes.toString('base64')
-      if (seen.has(id)) throw new TypeError('Duplicate POF processor key')
+      if (seen.has(id)) throw new TypeError('Duplicate POF wire key')
       seen.add(id)
-      return [node, encode(value)]
-    })
-    return { type: 'Map', value: entries }
+      return node
+    }
   }
 
   private updater (value: unknown): PofValue {
@@ -382,8 +388,7 @@ export class PofControls {
       if (!allowKeySet || !(value.keys instanceof Set) || value.keys.size > this.remaining || value.keys.has(null)) {
         throw new TypeError('Invalid POF key set')
       }
-      for (const key of value.keys) validatePofKey(key)
-      return this.visit(value, () => control(72, this.predicate(value['filter']), this.sequence('List', [...value.keys], this.data)))
+      return this.visit(value, () => control(72, this.predicate(value['filter']), this.sequence('List', [...value.keys], this.uniqueKeys())))
     }
     if (exact(value, filter.LikeFilter)) return this.like(value)
     if (value instanceof filter.ComparisonFilter) return this.comparison(value)

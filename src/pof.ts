@@ -299,7 +299,7 @@ class Reader extends Budget {
   private offset = 0
   private readonly buffer: Buffer
 
-  constructor (input: Uint8Array, limits: PofLimits) {
+  constructor (input: Uint8Array, limits: PofLimits, private readonly resultKeys?: Map<PofValue, Uint8Array>) {
     super(limits)
     if (!(input instanceof Uint8Array)) throw new TypeError('Expected a POF byte sequence')
     if (input.byteLength > limits.maxBytes) throw new RangeError('POF byte limit exceeded')
@@ -410,7 +410,13 @@ class Reader extends Budget {
     for (let index = this.int(); index !== -1; index = this.int()) {
       this.count(1)
       checkIndex(index, last)
-      fields.push([index, this.value(this.int(), depth + 1)])
+      const start = this.offset
+      const field = this.value(this.int(), depth + 1)
+      fields.push([index, field])
+      // SimpleQueryResult embeds a cache key without the external format marker.
+      if (this.resultKeys && typeId === 936 && index === 0) {
+        this.resultKeys.set(field, this.buffer.subarray(start, this.offset))
+      }
       last = index
     }
     return { type: 'UserType', typeId, version, fields }
@@ -489,8 +495,8 @@ export class PofSerializer implements util.Serializer {
     return new Writer(this.limits).write(value, false)
   }
 
-  deserialize (input: Uint8Array, expected?: PofValue['type']): PofValue {
-    return new Reader(input, this.limits).read(true, expected)
+  deserialize (input: Uint8Array, expected?: PofValue['type'], resultKeys?: Map<PofValue, Uint8Array>): PofValue {
+    return new Reader(input, this.limits, resultKeys).read(true, expected)
   }
 
   deserializeRaw (input: Uint8Array): PofValue {

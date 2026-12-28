@@ -11,7 +11,7 @@ import { aggregator } from './aggregators'
 import { event } from './events'
 import { extractor } from './extractors'
 import { filter } from './filters'
-import { validatePofKey } from './key-identity'
+import { deserializeKey, serializeKey } from './key-identity'
 import { BinaryQuantIndex } from './vectors'
 import {
   AddIndexRequest,
@@ -737,7 +737,11 @@ export namespace util {
      * @inheritDoc
      */
     handleEntry (e: EntryResult): MapEntry<K, V> {
-      return new NamedCacheEntry(e.getKey_asU8(), e.getValue_asU8(), this.namedCache.getRequestFactory().serializer)
+      const serializer = this.namedCache.getRequestFactory().serializer
+      const entry = new NamedCacheEntry<K, V>(e.getKey_asU8(), e.getValue_asU8(), serializer)
+      // Validate paged keys before yielding an entry. Values stay lazy.
+      if (serializer.format === 'pof') void entry.key
+      return entry
     }
 
     /**
@@ -813,7 +817,7 @@ export namespace util {
      * @inheritDoc
      */
     handleEntry (e: BytesValue): K {
-      return this.namedCache.getRequestFactory().serializer.deserialize(e.getValue_asU8())
+      return deserializeKey(this.namedCache.getRequestFactory().serializer, e.getValue_asU8())
     }
 
     /**
@@ -974,7 +978,7 @@ export namespace util {
      */
     get key (): K {
       if (this._key === undefined) {
-        this._key = this.serializer.deserialize(this.keyBytes)
+        this._key = deserializeKey(this.serializer, this.keyBytes)
       }
       return this._key
     }
@@ -1117,9 +1121,8 @@ export namespace util {
         if (kfa instanceof filter.Filter) {
           request.setFilter(this.control('filter', kfa))
         } else {
-          for (const key of (kfa as Iterable<K>)) {
-            request.addKeys(this.encodeKey(key))
-          }
+          const encode = this.batchKeyEncoder()
+          for (const key of (kfa as Iterable<K>)) request.addKeys(encode(key))
         }
       } else {
         // One arg invocation
@@ -1233,9 +1236,8 @@ export namespace util {
     getAll (keys: Iterable<K>): GetAllRequest {
       const request = new GetAllRequest()
       this.initRequest(request)
-      for (const key of keys) {
-        request.addKey(this.encodeKey(key))
-      }
+      const encode = this.batchKeyEncoder()
+      for (const key of keys) request.addKey(encode(key))
 
       return request
     }
@@ -1285,9 +1287,8 @@ export namespace util {
       const request = new InvokeAllRequest()
       this.initRequest(request)
       if (isIterableType(keysOrFilter)) {
-        for (const key of keysOrFilter) {
-          request.addKeys(this.encodeKey(key))
-        }
+        const encode = this.batchKeyEncoder()
+        for (const key of keysOrFilter) request.addKeys(encode(key))
       } else {
         request.setFilter(this.control('filter', keysOrFilter))
       }
@@ -1331,16 +1332,10 @@ export namespace util {
     putAll(map: Map<K, V>): PutAllRequest {
       const request = new PutAllRequest()
       this.initRequest(request)
-      const keys = this._serializer.format === 'pof' ? new Set<string>() : undefined
+      const encode = this.batchKeyEncoder()
       map.forEach((value, key) => {
         const e = new Entry()
-        const bytes = this.encodeKey(key)
-        if (keys) {
-          const id = bytes.toString('base64')
-          if (keys.has(id)) throw new TypeError('Duplicate POF wire key')
-          keys.add(id)
-        }
-        e.setKey(bytes)
+        e.setKey(encode(key))
         const data = this.encodePutValue(value)
         if (data !== undefined) e.setValue(data)
         request.addEntry(e)
@@ -1350,8 +1345,20 @@ export namespace util {
     }
 
     private encodeKey (key: K): Buffer {
-      if (this._serializer.format === 'pof') validatePofKey(key)
-      return this._serializer.serialize(key)
+      return serializeKey(this._serializer, key)
+    }
+
+    private batchKeyEncoder (): (key: K) => Buffer {
+      const seen = this._serializer.format === 'pof' ? new Set<string>() : undefined
+      return key => {
+        const bytes = this.encodeKey(key)
+        if (seen) {
+          const id = bytes.toString('base64')
+          if (seen.has(id)) throw new TypeError('Duplicate POF wire key')
+          seen.add(id)
+        }
+        return bytes
+      }
     }
 
     /** @internal Encoded views override only the put and putAll value field. */
