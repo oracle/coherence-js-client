@@ -115,6 +115,26 @@ const count = await scores.aggregate(high, Aggregators.count())
 const values = await scores.values(high, new SafeComparator())
 ```
 
+### Ordering query results
+
+JSON and POF support natural order, property extraction, reversal and tie breakers.
+For example, sort by ascending balance, then descending owner within a balance.
+
+```js
+const { ChainedComparator, ExtractorComparator, InverseComparator } = require('@oracle/coherence')
+const order = new ChainedComparator([
+  new ExtractorComparator('balance'),
+  new InverseComparator(new ExtractorComparator('owner'))
+])
+const rows = await accounts.entries(Filters.always(), order)
+```
+
+`new SafeComparator(false)` places nulls last in natural order. Pass a delegate
+as the first argument to wrap another ordering. The proxy sorts the results.
+Use a proxy with [the Java sorting fix](https://github.com/oracle/coherence/issues/228)
+for object properties and numeric ordering. Older proxies can compare serialized
+bytes, omit ties or reject property access.
+
 The [POF control list](test/pof/README.md#supported-controls) covers comparisons,
 composite filters, property extraction, indexes, natural ordering and Count.
 Use `bigint` operands for Long fields. Unsupported controls reject the request locally.

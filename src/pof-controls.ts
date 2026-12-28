@@ -7,7 +7,7 @@
 
 import { aggregator, SimilaritySearch } from './aggregators'
 import { BinaryQuantIndex, BitVector, ByteVector, FloatVector } from './vectors'
-import { SafeComparator } from './comparators'
+import { ChainedComparator, ExtractorComparator, InverseComparator, SafeComparator } from './comparators'
 import { extractor, Extractors } from './extractors'
 import { filter } from './filters'
 import { validatePofKey } from './key-identity'
@@ -124,13 +124,25 @@ export class PofControls {
       case 'extractor': return exact(value, BinaryQuantIndex) ? this.vectorIndex(value) : this.extract(value)
       case 'processor': return this.process(value)
       case 'aggregator': return this.aggregate(value)
-      case 'comparator':
-        if (exact(value, SafeComparator) && typeof value.nullFirst === 'boolean') {
-          const natural: PofValue = { type: 'null' }
-          return value.nullFirst ? control(43, natural, { type: 'Compact', value: true }) : control(43, natural)
-        }
+      case 'comparator': return this.compare(value)
     }
     throw new TypeError('Unsupported POF ' + kind)
+  }
+
+  private compare (value: unknown): PofValue {
+    if (exact(value, ExtractorComparator)) return control(44, this.extract(value.extractor, false))
+    if (exact(value, ChainedComparator)) {
+      return this.visit(value, () => control(40, this.sequence('Object[]', value.comparators, c => this.compare(c))))
+    }
+    if (exact(value, SafeComparator) || exact(value, InverseComparator)) {
+      return this.visit(value, () => {
+        const delegate: PofValue = value.comparator === undefined ? { type: 'null' } : this.compare(value.comparator)
+        return exact(value, SafeComparator)
+          ? withFlags(43, [delegate], value.nullFirst)
+          : withFlags(42, [delegate], true)
+      })
+    }
+    throw new TypeError('Unsupported POF comparator')
   }
 
   private process (value: unknown): PofValue {

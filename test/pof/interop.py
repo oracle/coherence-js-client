@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import uuid
+import zipfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 import subprocess
@@ -68,8 +69,15 @@ def measure(s2, members, core, *, include_json_java=False):
             s2.measure(members, "js-" + mode, "v0", wire, service, invoke, core)
 
 
-def conformance_tests(core, env):
+def conformance_tests(core, env, deps):
+    proxy, = [p for p in deps.split(os.pathsep) if Path(p).name.startswith("coherence-grpc-proxy-common-")]
+    with zipfile.ZipFile(proxy) as jar:
+        fixed = "com/oracle/coherence/grpc/proxy/common/v0/SortedResultHelper.class" in jar.namelist()
+    if not fixed:
+        print("Skipping sorted object, null and signed number cases before oracle/coherence#228", file=sys.stderr)
+    env = dict(env, CE_SORTED_RESULTS=str(fixed).lower())
     files = ["test/pof/encoded-live-tests.js", "test/pof/width-live-tests.js", "test/pof/path-live-tests.js"]
+    files.append("test/pof/comparator-live-tests.js")
     # The 14.1.2 line has no CE vector classes or registrations.
     if core.startswith("coherence-14.1.2-"):
         print("Skipping POF vector search on CE 14.1.2", file=sys.stderr)
@@ -110,7 +118,7 @@ def main():
             if args.live:
                 env = dict(os.environ, COHERENCE_SERVER_ADDRESS=f"{s2.HOST}:{port}",
                            S1_MANIFEST=str(args.fixtures.resolve() / "pof/manifest.json"))
-                conformance_tests(core, env)
+                conformance_tests(core, env, deps)
                 subprocess.run([
                     "node", "node_modules/mocha/bin/mocha.js", "--exit",
                     "test/pof/live-tests.js", "test/pof/control-live-tests.js", "test/pof/query-live-tests.js",

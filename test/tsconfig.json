@@ -6,5 +6,5 @@
     "strict": true,
     "noEmit": true
   },
-  "files": ["near/types.ts", "view/types.ts", "view/example.mts", "pof/vector-types.ts", "pof/value-types.ts", "pof/path-types.ts"]
+  "files": ["near/types.ts", "view/types.ts", "view/example.mts", "pof/vector-types.ts", "pof/value-types.ts", "pof/path-types.ts", "pof/comparator-types.ts"]
 }

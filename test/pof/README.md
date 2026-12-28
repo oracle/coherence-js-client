@@ -21,8 +21,8 @@ It compares 12 control fields from actual gRPC requests with the Java frames and
 the original 49 frames for independent Java decoding.
 
 The verifier and `test/pof-values-tests.js` independently check that `PofFrame`
-preserves all 214 Java frames (49 original, 7 portable, 44 control, 18 query,
-22 aggregation, 21 processor, 22 vector and 31 path) and rejects the five invalid cases.
+preserves all 223 Java frames (49 original, 7 portable, 44 control, 18 query,
+22 aggregation, 21 processor, 22 vector, 31 path and 9 comparator) and rejects the five invalid cases.
 Structural forwarding is independent of support for typed application values.
 
 The 44 controls come from
@@ -32,6 +32,14 @@ stdout is `5c47e24004e43becf5e939018888e98d4de5cf07ca5077c0f5da436244115be9`.
 The live tests in `width-live-tests.js` check seven equal-valued keys, filter
 operands, encoded near hits, collections and int arrays on both storage formats
 across all five release lines.
+
+[ComparatorFixtures.java](ComparatorFixtures.java) adds nine natural, delegated and chained
+orders to the five comparators in ControlFixtures. Run `java -cp "$cp" ComparatorFixtures.java`
+with a CE classpath and compare stdout to [ComparatorFixtures.hex](ComparatorFixtures.hex)
+(SHA-256 `b00aa56fcce63b75860096316f7f9f6f4e5d8ef03887ddc7a6defc3d0b304bb5`). The
+live comparator tests exercise JSON and POF on both storage formats. The matrix checks
+the proxy JAR for the v0 SortedResultHelper from [Java #228](https://github.com/oracle/coherence/issues/228)
+before testing signed and large integers, null ordering and Account properties.
 
 ## Supplemental Java controls
 
@@ -140,7 +148,8 @@ The indexed fields follow the corresponding Java class's `writeExternal(PofWrite
 | All 60, And 62, Any 63, Between 64, Or 83, Xor 86, Not 82 | Field 0 is an object array of filters, or a single predicate for Not. Tested with filtered queries and Count. |
 | InKeySetFilter 72 | Predicate at 0 and key collection at 1. Tested with string and portable keys. |
 | ExtractorProcessor 95, Count 28 | Extractor at 0 for `invoke` and `invokeAll`. Count has no fields and supports cache, key and filter scopes. |
-| SafeComparator 43 | Null delegate at 0, null-first flag at 1 when true. Natural ordering for indexes, entries and values. |
+| SafeComparator 43, InverseComparator 42 | Optional delegate at 0. Safe writes the null-first flag at 1 when true. |
+| ExtractorComparator 44, ChainedComparator 40 | Value extractor or ordered Object[] of comparators at 0. |
 | MapEventFilter 79 | Mask at 0 and predicate at 1. Public subscriptions with 0x14 lite and 0x29 full, reconnects and cache recreation. |
 
 Unsupported builders, including parameterized extractors, custom comparators and
