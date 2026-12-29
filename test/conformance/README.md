@@ -74,8 +74,17 @@ version of every partition on both services, with 129/128 primaries. The
 runner checks that ownership is unchanged at the end. After the join it
 installs the missing indexes and checks the owned and unscoped index views
 on each member. A JSON observer reads EXPLAIN and TRACE on the same cache.
-The original client independently checks exact keys for equality, range,
-an update and removal.
+For POF clients, [native plans](../pof/README.md#ordered-indexes) must agree
+with the JSON plans by partition and step. The original client independently
+checks exact keys for equality, range, an update and removal.
+
+After ownership settles, [14 fresh caches](balanced-indexes.js) exercise
+identity and owner ranges and a Long balance equality on both storage formats.
+Each JVM selects five primary keys and verifies them using a partition filter.
+Natural and Safe ordered indexes and an unordered balance control must reduce
+ten candidates to six, then seven and eight as each owner receives an update.
+Without the index, all ten candidates reach the scan. The `balanced` list
+records the verified caches. No transfer exception applies to these cases.
 
 [Java #244](https://github.com/oracle/coherence/issues/244) can leave the
 original member's unscoped view partial after last-index removal or an

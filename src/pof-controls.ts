@@ -14,7 +14,7 @@ import { defaultPofLimits, extractionTypes, PofSerializer, PofValue } from './po
 import { processor } from './processors'
 import { ViewPredicate } from './view-predicate'
 
-export type ControlKind = 'filter' | 'event' | 'extractor' | 'processor' | 'aggregator' | 'comparator'
+export type ControlKind = 'filter' | 'recordFilter' | 'event' | 'extractor' | 'processor' | 'aggregator' | 'comparator'
 
 // coherence-pof-config.xml and each Java PortableObject.writeExternal define
 // the wire types. Match concrete prototypes so subclasses cannot silently lose
@@ -125,10 +125,14 @@ export class PofControls {
           return this.visit(value, () => control(200, this.predicate(value['filter'], false), this.key(value.hostKey)))
         }
         return this.predicate(value)
+      case 'recordFilter': return this.predicate(value, false)
       case 'event': return this.eventFilter(value)
       case 'extractor': return exact(value, BinaryQuantIndex) ? this.vectorIndex(value) : this.extract(value)
       case 'processor': return this.process(value)
-      case 'aggregator': return this.aggregate(value)
+      case 'aggregator':
+        // Only the outer aggregation can return a mode-checked query plan.
+        if (exact(value, aggregator.QueryRecorder)) return control(251, { type: 'Integer', value: value.recordType })
+        return this.aggregate(value)
       case 'comparator': return this.compare(value)
     }
     throw new TypeError('Unsupported POF ' + kind)

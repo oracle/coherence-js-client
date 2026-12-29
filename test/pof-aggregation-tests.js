@@ -19,9 +19,9 @@ const aggregate = value => factory.aggregate(value).getAggregator_asU8()
 const wire = new PofSerializer()
 
 describe('POF aggregation controls and results', () => {
-  it('pins all supported request fields and the unsupported QueryRecorder boundary', () => {
+  it('pins all supported request fields including QueryRecorder', () => {
     const requests = {
-      min: A.min(self), max: A.max(self), sum: A.sum(self), average: A.average(self),
+      record: A.record(), min: A.min(self), max: A.max(self), sum: A.sum(self), average: A.average(self),
       distinct: A.distinct(self), top: A.top(2), largeTop: A.top(23), rank: A.top(1).orderBy('balance').ascending(),
       group: A.groupBy(self, A.count()), having: A.groupBy(self, A.count(), Filters.greater(self, 1)),
       priority: A.priority(A.count()), schedule: A.priority(A.count(), aggregator.Schedule.FIRST, -1, 2000),
@@ -30,9 +30,8 @@ describe('POF aggregation controls and results', () => {
     }
     const results = ['topResult', 'sumResult', 'averageResult', 'largeResult', 'emptyDistinct', 'emptyReduce']
     const actual = Object.fromEntries(Object.entries(requests).map(([name, value]) => [name, aggregate(value)]))
-    assert.throws(() => aggregate(A.record()), /Unsupported POF aggregator/)
     assert.equal(wire.deserialize(frames.record).typeId, 251)
-    for (const name of [...results, 'record']) actual[name] = wire.serialize(wire.deserialize(frames[name]))
+    for (const name of results) actual[name] = wire.serialize(wire.deserialize(frames[name]))
     fixtures.checkFrames(frames, actual)
     assert.deepEqual(context.deserializeResult(frames.topResult), [1n, 0n])
     assert.deepEqual(context.deserializeResult(frames.emptyDistinct), [])

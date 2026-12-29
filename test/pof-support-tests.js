@@ -124,7 +124,7 @@ describe('POF builder compatibility', () => {
     max: [[self], 24],
     min: [[self], 25],
     priority: [[count], 39],
-    record: [[], 'aggregator'],
+    record: [[], 251],
     reduce: [['owner'], 250],
     script: [['js', 'example', []], 'aggregator'],
     sum: [[self], 23],

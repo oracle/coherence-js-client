@@ -8,15 +8,20 @@ package grpc.client.interop;
 
 import com.tangosol.net.CacheService;
 import com.tangosol.net.Coherence;
+import com.tangosol.net.DistributedCacheService;
 import com.tangosol.net.Member;
+import com.tangosol.net.NamedCache;
 import com.tangosol.net.PartitionedService;
 import com.tangosol.net.partition.PartitionEvent;
 import com.tangosol.util.extractor.UniversalExtractor;
+import com.tangosol.util.filter.AlwaysFilter;
+import com.tangosol.util.filter.PartitionedFilter;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.security.MessageDigest;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.Locale;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -65,6 +70,23 @@ public final class IndexMember {
                     }
                 } else if (line.equals("commits")) {
                     System.out.println("INTEROP COMMITS {\"pof\":" + pof + ",\"java\":" + java + "}");
+                } else if (line.equals("keys pof") || line.equals("keys java")) {
+                    var svc = (DistributedCacheService) service(member, line.substring(5));
+                    var local = svc.getCluster().getLocalMember();
+                    var keys = new ArrayList<String>();
+                    for (int i = 0; i < 1000 && keys.size() < 5; ++i) {
+                        String key = "k" + i;
+                        if (local.equals(svc.getKeyOwner(key))) {
+                            keys.add(key);
+                        }
+                    }
+                    System.out.println("INTEROP KEYS " + String.join(" ", keys));
+                } else if (line.startsWith("local ")) {
+                    NamedCache<String, Object> cache = member.getSession().getCache(line.substring(6));
+                    var svc = (PartitionedService) cache.getCacheService();
+                    var owned = svc.getOwnedPartitions(svc.getCluster().getLocalMember());
+                    var filter = new PartitionedFilter<>(AlwaysFilter.INSTANCE(), owned);
+                    System.out.println("INTEROP LOCAL " + String.join(" ", cache.keySet(filter)));
                 } else if (line.equals("core")) {
                     Class<?> type = Class.forName("com.tangosol.coherence.component.util.daemon.queueProcessor."
                             + "service.grid.partitionedService.PartitionedCache$TransferControl", false,

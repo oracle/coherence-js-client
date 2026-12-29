@@ -18,6 +18,8 @@ import {
   BigInteger, BooleanArray, Character, CharArray, Compact, ExplicitValue, Float32, Float64,
   Int16, ObjectArray, Octet, SparseArray, UniformCollection, UniformMap, UserType as RecordValue
 } from './pof-values'
+import { QueryRecord } from './query-record'
+import type { aggregator } from './aggregators'
 import { VectorValue } from './vectors'
 
 export type { PofDecimal } from './pof-decimal'
@@ -404,11 +406,17 @@ export class PofContext implements util.Serializer {
     return this.decode(bytes, true)
   }
 
+  /** A request expecting a plan must never invoke a registered application factory. */
+  deserializeQueryRecord (bytes: Uint8Array, mode: aggregator.RecordType): QueryRecord {
+    return QueryRecord.decode(this.codec.deserialize(bytes), mode)
+  }
+
   private decode (bytes: Uint8Array, result: boolean): unknown {
     // v0 uses an empty byte sequence for absent event values. A POF null is framed.
     if (bytes.length === 0) return null
     const plan: ReadPlan = { hasFuture: false, resultKeys: result ? new Map() : undefined }
     const node = this.codec.deserialize(bytes, undefined, plan.resultKeys)
+    if (result && node.type === 'UserType' && node.typeId === 260) return QueryRecord.decode(node)
     // Validate the complete response before invoking any application factories.
     const create = this.prepareValue(node, plan, result)
     if (plan.hasFuture && !this.codec.serialize(node).equals(bytes)) {

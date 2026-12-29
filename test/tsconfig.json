@@ -6,5 +6,5 @@
     "strict": true,
     "noEmit": true
   },
-  "files": ["event-types.ts", "query-stream-types.ts", "near/types.ts", "view/types.ts", "view/example.mts", "pof/vector-types.ts", "pof/value-types.ts", "pof/path-types.ts", "pof/comparator-types.ts"]
+  "files": ["event-types.ts", "query-stream-types.ts", "near/types.ts", "view/types.ts", "view/example.mts", "pof/vector-types.ts", "pof/value-types.ts", "pof/path-types.ts", "pof/comparator-types.ts", "pof/recorder-types.ts"]
 }

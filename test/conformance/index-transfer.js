@@ -10,6 +10,7 @@ const { createInterface } = require('node:readline')
 const { Extractors, Filters, SafeComparator, Session } = require('../../lib')
 const { Account, accountType } = require('../pof/account')
 const { observe } = require('../query-recorder')
+const balancedIndexes = require('./balanced-indexes')
 
 const balance = Extractors.extract('balance')
 // Both the JSON observer and the POF client must compare Java Long values.
@@ -43,7 +44,8 @@ function expectedCost (mask, expected, status) {
 
 async function checkPlan (c, query, status, mask) {
   const mode = status === 'removed' ? 'none' : 'ordered'
-  const cost = await observe(c.recorder, query.filter(balance, first + 1), 'balance', mode, keys.length)
+  const native = c.format === 'pof' ? { cache: c.cache, predicate: query.filter(balance, BigInt(first + 1)) } : undefined
+  const cost = await observe(c.recorder, query.filter(balance, first + 1), 'balance', mode, keys.length, native)
   assert.deepEqual(cost, expectedCost(mask, query.expected, status), c.name + ' ' + status)
   await checkKeys(c, query)
   return cost
@@ -143,10 +145,11 @@ async function main () {
     for (const c of cases) {
       if (c.history !== 'retained') await c.cache.addIndex(balance, true, new SafeComparator())
     }
-    const statuses = await request('INDEX ' + cases.map(c => c.name).join(' '))
+    const { statuses, groups } = await request('INDEX ' + cases.map(c => c.name).join(' '))
     const results = []
     for (const c of cases) results.push(await verify(c, masks[c.store], statuses[c.name]))
-    console.log('INTEROP RESULT ' + JSON.stringify({ queries, masks, results }))
+    const balanced = await balancedIndexes(pof, observer, groups)
+    console.log('INTEROP RESULT ' + JSON.stringify({ queries, masks, results, balanced }))
   } finally {
     reader.close()
     await Promise.all([json.close(), pof.close(), observer.close()])
