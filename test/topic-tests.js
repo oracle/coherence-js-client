@@ -1,0 +1,447 @@
+/*
+ * Copyright (c) 2026, Oracle and/or its affiliates.
+ * Licensed under the Universal Permissive License v 1.0 as shown at
+ * https://oss.oracle.com/licenses/upl.
+ */
+
+const assert = require('node:assert/strict')
+const { EventEmitter, getEventListeners } = require('node:events')
+const { mock } = require('node:test')
+const { setImmediate: tick } = require('node:timers/promises')
+const { beforeEach, afterEach, describe, it } = require('mocha')
+const { Session, util } = require('../lib')
+const protocol = require('../lib/v1/protocol')
+const { pack, unpack } = protocol
+const wire = 'coherence.topic.v1.'
+const google = 'google.protobuf.'
+const codec = util.SerializerRegistry.instance().serializer('json')
+const id64 = '9007199254740993'
+
+function accepted (offset = 0, page = id64) {
+  return { position: { position: pack(wire + 'PagedPosition', { page, offset }) } }
+}
+
+function ack (valueStatus = [accepted()], extra = {}) {
+  return pack(wire + 'PublishResult', { valueStatus, acceptedCount: valueStatus.length, remainingCapacity: 23, ...extra })
+}
+
+class TopicStream extends EventEmitter {
+  calls = []
+  cancelled = 0
+  writable = true
+
+  write ({ id, init, message }) {
+    if (init) this.init = init
+    else this.calls.push({ id, ...unpack(wire + 'TopicServiceRequest', message) })
+    return this.writable
+  }
+
+  cancel () { this.cancelled++ }
+
+  start () {
+    assert.equal(this.init.protocol, 'TopicService')
+    assert.equal(this.init.format, 'json')
+    assert.equal(this.init.scope, 'tenant')
+    this.emit('data', { id: '1', response: 'init', init: { protocolVersion: 1 } })
+  }
+
+  last (op) {
+    const row = this.calls.at(-1)
+    assert.equal(row?.type, op)
+    return row.id
+  }
+
+  reply (id, proxyId, message, type = 'Message') {
+    this.emit('data', { id, response: 'message', message: pack(wire + 'TopicServiceResponse', { type, proxyId, message }) })
+  }
+
+  event (id, type) {
+    const name = type === 'TopicDestroyed' ? 'NamedTopicEvent' : 'PublisherEvent'
+    this.reply('0', id, pack(wire + name, { type }), 'Event')
+  }
+
+  end (id) { this.emit('data', { id, response: 'complete' }) }
+  fail (id) { this.emit('data', { id, response: 'error', error: { message: 'denied' } }) }
+
+  answer (op, target, message) {
+    const id = this.last(op)
+    this.reply(id, target, message)
+    this.end(id)
+  }
+
+  publish (payload = ack()) { this.answer('Publish', 9, payload) }
+  empty (op) { this.answer(op, 0, pack(google + 'Empty', {})) }
+
+  topic () {
+    this.start()
+    this.answer('EnsureTopic', 8)
+  }
+
+  async publisher (extra = {}) {
+    this.topic()
+    await tick()
+    this.answer('EnsurePublisher', 0, pack(wire + 'EnsurePublisherResponse',
+      { channelCount: 17, proxyId: 9, publisherId: id64, maxBatchSize: '65536', ...extra }))
+  }
+}
+
+describe('JSON topic publishers', () => {
+  let session, streams, openStream
+
+  beforeEach(() => {
+    session = new Session({ scope: 'tenant' })
+    streams = []
+    openStream = mock.method(protocol, 'openStream', () => {
+      const stream = new TopicStream()
+      streams.push(stream)
+      return stream
+    })
+  })
+
+  afterEach(async () => {
+    await session.close()
+    openStream.mock.restore()
+    for (const s of streams) assert.equal(s.cancelled, 1)
+  })
+
+  async function open () {
+    const pending = session.getTopic('orders')
+    streams.at(-1).topic()
+    return pending
+  }
+
+  async function child (parent, options) {
+    const pending = parent.createPublisher(options)
+    const stream = streams.at(-1)
+    await stream.publisher()
+    return { publisher: await pending, stream }
+  }
+
+  it('shares topic acquisition, with independent budgets and a fresh call after the last cancellation', async () => {
+    const a = new AbortController()
+    const cancelled = session.getTopic('orders', { signal: a.signal })
+    const other = session.getTopic('orders')
+    a.abort()
+    await assert.rejects(cancelled, { name: 'AbortError' })
+    assert.equal(streams.length, 1)
+    streams[0].topic()
+    const handle = await other
+    assert.equal(handle, await session.getTopic('orders'))
+    assert.equal(getEventListeners(a.signal, 'abort').length, 0)
+    assert.equal(unpack(wire + 'EnsureTopicRequest', streams[0].calls[0].message).topic, 'orders')
+    await handle.release()
+    const b = new AbortController()
+    const abandoned = session.getTopic('orders', { signal: b.signal })
+    b.abort()
+    assert.equal(streams[1].cancelled, 1)
+    await assert.rejects(abandoned, { name: 'AbortError' })
+    assert.ok((await open()).active)
+  })
+
+  it('rejects invalid options, non-JSON sessions and cancelled calls before connecting', async () => {
+    const pof = new Session({ format: 'pof' })
+    try {
+      await assert.rejects(pof.getTopic('orders'), /JSON session/)
+    } finally {
+      await pof.close()
+    }
+    await assert.rejects(session.getTopic('  '), /name/)
+    await assert.rejects(session.getTopic('orders', { signal: AbortSignal.abort() }), { name: 'AbortError' })
+    for (const deadline of [new Date(0), new Date(Number.NaN)]) {
+      await assert.rejects(session.getTopic('orders', { deadline }), /deadline/)
+    }
+    assert.equal(streams.length, 0)
+    const handle = await open()
+    await assert.rejects(handle.createPublisher({ channel: -1 }), RangeError)
+    await assert.rejects(handle.destroy({ signal: AbortSignal.abort() }), { name: 'AbortError' })
+    assert.ok(handle.active)
+    assert.equal(streams.length, 1)
+  })
+
+  it('isolates denied, out-of-range and retired child opens', async () => {
+    const handle = await open()
+    const denied = handle.createPublisher()
+    streams[1].topic()
+    await tick()
+    streams[1].fail(streams[1].last('EnsurePublisher'))
+    await assert.rejects(denied, /denied/)
+    const invalid = handle.createPublisher({ channel: 17 })
+    await streams[2].publisher()
+    await assert.rejects(invalid, RangeError)
+    const retired = handle.createPublisher()
+    streams[3].topic()
+    await tick()
+    streams[3].event(9, 'PublisherDestroyed')
+    await assert.rejects(retired, /retired/)
+    assert.ok(handle.active)
+    const pending = handle.createPublisher()
+    await handle.release()
+    await assert.rejects(pending, /closed/)
+  })
+
+  it('uses the publisher proxy for one channel per ordered batch and keeps exact 64-bit fields', async () => {
+    const { publisher, stream } = await child(await open(), { channel: 3 })
+    assert.equal(publisher.publisherId, BigInt(id64))
+    assert.equal(publisher.channelCount, 17)
+    assert.equal(publisher.maxBatchSize, 65536n)
+    assert.equal(publisher.channel, 3)
+    const first = publisher.publishBatch([false, 0, ''])
+    const data = { id: 7 }
+    const second = publisher.publish(data, { channel: 0 })
+    data.id = 12
+    const id = stream.last('Publish')
+    const sent = stream.calls.at(-1)
+    assert.equal(sent.proxyId, 9)
+    const request = unpack(wire + 'PublishRequest', sent.message)
+    assert.equal(request.channel, 3)
+    assert.deepEqual(request.values.map(v => codec.deserialize(v)), [false, 0, ''])
+    stream.reply(id, 9, ack([accepted(), accepted(1), accepted(2)], { channel: 3 }))
+    await tick()
+    assert.equal(stream.last('Publish'), id)
+    stream.end(id)
+    const result = await first
+    assert.ok(result.successful)
+    assert.equal(result.remainingCapacity, 23)
+    assert.deepEqual(result.statuses[2].position, { page: BigInt(id64), offset: 2 })
+    const next = unpack(wire + 'PublishRequest', stream.calls.at(-1).message)
+    assert.equal(next.channel, 0)
+    assert.deepEqual(codec.deserialize(next.values[0]), { id: 7 })
+    stream.publish()
+    assert.ok((await second).successful)
+  })
+
+  it('keeps error slots and positions on partial acceptance and exposes a full topic without retrying', async () => {
+    const { publisher, stream } = await child(await open())
+    const call = publisher.publishBatch(['first', 'bad', 'third', 'last'])
+    const detail = Buffer.from([3, 4])
+    stream.publish(ack([accepted(), { error: { message: 'invalid', error: detail } }, accepted(1)],
+      { status: 'TopicFull', remainingCapacity: 0 }))
+    assert.deepEqual(await call, {
+      successful: false, submittedCount: 4, acceptedCount: 3, confirmedCount: 2,
+      channel: 0, remainingCapacity: 0, topicFull: true, statuses: [
+        { status: 'accepted', position: { page: BigInt(id64), offset: 0 } },
+        { status: 'error', message: 'invalid', detail },
+        { status: 'accepted', position: { page: BigInt(id64), offset: 1 } },
+        { status: 'unreported' }
+      ]
+    })
+    for (const status of ['TopicFull', 'Success']) {
+      const empty = publisher.publish('value')
+      stream.publish(ack([], { status }))
+      const result = await empty
+      assert.equal(result.successful, false)
+      assert.equal(result.topicFull, status === 'TopicFull')
+      assert.equal(result.statuses[0].status, 'unreported')
+    }
+    const failed = publisher.publish('value')
+    stream.publish(ack([{ error: { message: 'rejected' } }]))
+    assert.equal((await failed).successful, false)
+    assert.equal(stream.calls.filter(c => c.type === 'Publish').length, 4)
+  })
+
+  it('rejects malformed acknowledgements, missing data, wrong targets and a late terminal Error', async () => {
+    const { publisher, stream } = await child(await open())
+    for (const bad of [ack([], { channel: 1 }), ack([], { status: 42 }), ack([], { acceptedCount: -1 }),
+      ack([accepted()], { acceptedCount: 0 }), ack([accepted(), accepted(1)]), ack([{}]),
+      ack([accepted(-1)]), ack([accepted(0, '-1')]), ack([{ position: { position: ack() } }])]) {
+      const call = publisher.publish('one')
+      stream.publish(bad)
+      await assert.rejects(call, /Invalid|Inconsistent|Missing|Expected/)
+    }
+    const empty = publisher.publish(1)
+    stream.end(stream.last('Publish'))
+    await assert.rejects(empty, /Expected/)
+    const wrong = publisher.publish(2)
+    stream.answer('Publish', 10, ack())
+    await assert.rejects(wrong, /proxy ID/)
+    const pending = publisher.publish(3)
+    const id = stream.last('Publish')
+    stream.reply(id, 9, ack())
+    stream.fail(id)
+    await assert.rejects(pending, /denied/)
+  })
+
+  it('bounds inputs and never sends invalid, cancelled or expired values', async () => {
+    const { publisher, stream } = await child(await open())
+    for (const value of [null, undefined, Number.NaN, { toJSON: () => null }]) {
+      await assert.rejects(publisher.publish(value), TypeError)
+    }
+    for (const values of [[], new Array(65537), 'text', ['a'.repeat(16 * 1024 * 1024)]]) {
+      await assert.rejects(publisher.publishBatch(values), RangeError)
+    }
+    for (const channel of [-1, 0.5, 17, Number.NaN]) {
+      await assert.rejects(publisher.publish(1, { channel }), RangeError)
+    }
+    await assert.rejects(publisher.publish(1, { deadline: 0 }), /deadline/)
+    await assert.rejects(publisher.publish(1, { signal: AbortSignal.abort() }), { name: 'AbortError' })
+    assert.equal(stream.calls.length, 2)
+  })
+
+  it('cancels waiting and dispatched work independently and discards ambiguous late replies', async () => {
+    const { publisher, stream } = await child(await open())
+    const a = new AbortController()
+    const b = new AbortController()
+    const first = publisher.publish('dispatched', { signal: a.signal })
+    const id = stream.last('Publish')
+    const waiting = publisher.publish('waiting', { signal: b.signal })
+    const expired = publisher.publish('expired', { deadline: Date.now() + 30 })
+    b.abort()
+    await assert.rejects(waiting, { name: 'AbortError' })
+    await assert.rejects(expired, /deadline/)
+    a.abort()
+    await assert.rejects(first, { name: 'AbortError' })
+    const fresh = publisher.publish('next')
+    stream.reply(id, 9, ack())
+    stream.end(id)
+    stream.publish(ack([accepted(12)]))
+    assert.equal((await fresh).statuses[0].position.offset, 12)
+    assert.equal(stream.calls.filter(c => c.type === 'Publish').length, 2)
+    for (const c of [a, b]) assert.equal(getEventListeners(c.signal, 'abort').length, 0)
+  })
+
+  it('bounds concurrent submissions and drains them before closing the publisher', async () => {
+    const parent = await open()
+    const { publisher, stream } = await child(parent)
+    const pending = Array.from({ length: 256 }, (_, i) => publisher.publish(i))
+    await assert.rejects(publisher.publish(256), /Too many/)
+    const closing = publisher.close()
+    await assert.rejects(publisher.publish(257), /closed/)
+    for (const item of pending) {
+      stream.publish()
+      assert.ok((await item).successful)
+    }
+    await tick()
+    const id = stream.last('DestroyPublisher')
+    assert.equal(unpack(google + 'Int32Value', stream.calls.at(-1).message).value, 9)
+    stream.event(9, 'PublisherReleased')
+    stream.reply(id, 0, pack(google + 'Empty', {}))
+    await tick()
+    assert.equal(stream.cancelled, 0)
+    stream.end(id)
+    await closing
+    await publisher.close()
+    assert.ok(parent.active && publisher.closed)
+  })
+
+  it('retires a lost stream without replay and leaves a sibling with the same ID active', async () => {
+    const parent = await open()
+    const first = await child(parent)
+    const sibling = await child(parent)
+    const sent = first.publisher.publish(1)
+    const pending = first.publisher.publish(2)
+    first.stream.emit('error', new Error('lost'))
+    await Promise.all([assert.rejects(sent, /lost/), assert.rejects(pending, /closed/)])
+    assert.ok(first.publisher.closed)
+    first.stream.event(8, 'TopicDestroyed')
+    const next = sibling.publisher.publish(3)
+    sibling.stream.event(10, 'PublisherDestroyed')
+    sibling.stream.event(9, 'PublisherChannelsFreed')
+    sibling.stream.publish()
+    assert.ok((await next).successful)
+    assert.equal(first.stream.calls.length, 3)
+    assert.equal(sibling.stream.calls.length, 3)
+    assert.equal(streams.length, 3)
+  })
+
+  it('requires a correlated terminal despite child retirement, and rejects queued work', async () => {
+    const { publisher, stream } = await child(await open())
+    const sent = publisher.publish(1)
+    const pending = publisher.publish(2)
+    stream.event(9, 'PublisherDestroyed')
+    await assert.rejects(pending, /closed/)
+    assert.equal(stream.cancelled, 0)
+    stream.fail(stream.last('Publish'))
+    await assert.rejects(sent, /denied/)
+    assert.ok(publisher.closed)
+  })
+
+  it('honors close cancellation during drain and rejects the outstanding operation', async () => {
+    const { publisher, stream } = await child(await open())
+    const pending = publisher.publish(1)
+    const controller = new AbortController()
+    const closing = publisher.close({ signal: controller.signal })
+    controller.abort()
+    await Promise.all([assert.rejects(closing, { name: 'AbortError' }), assert.rejects(pending, /closed/)])
+    assert.ok(publisher.closed)
+    assert.equal(stream.calls.at(-1).type, 'Publish')
+  })
+
+  it('rejects denied or unacknowledged destroys without confusing them with remote events', async () => {
+    const parent = await open()
+    const { publisher, stream } = await child(parent)
+    const close = publisher.close()
+    await tick()
+    stream.end(stream.last('DestroyPublisher'))
+    await assert.rejects(close, /Expected/)
+    assert.ok(publisher.closed)
+    const denied = parent.destroy()
+    streams[0].fail(streams[0].last('DestroyTopic'))
+    await assert.rejects(denied, /denied/)
+    assert.ok(parent.active)
+    const unknown = parent.destroy()
+    streams[0].end(streams[0].last('DestroyTopic'))
+    await assert.rejects(unknown, /Expected/)
+    assert.ok(parent.released && !parent.destroyed)
+  })
+
+  it('does not let early or stale topic events acknowledge destroy or retire a replacement', async () => {
+    const parent = await open()
+    const { publisher } = await child(parent)
+    let notifications = 0
+    parent.on('destroyed', () => { notifications++ })
+    const destroy = parent.destroy()
+    const original = streams[0]
+    const id = original.last('DestroyTopic')
+    assert.equal(unpack(google + 'StringValue', original.calls.at(-1).message).value, 'orders')
+    original.event(7, 'TopicDestroyed')
+    assert.ok(!parent.destroyed)
+    original.event(8, 'TopicDestroyed')
+    assert.ok(parent.destroyed && publisher.closed)
+    const replacement = await open()
+    original.event(8, 'TopicDestroyed')
+    original.fail(id)
+    await assert.rejects(destroy, /denied/)
+    assert.equal(notifications, 1)
+    assert.equal(replacement, await session.getTopic('orders'))
+    const next = replacement.destroy()
+    streams.at(-1).empty('DestroyTopic')
+    await next
+    assert.ok(replacement.destroyed)
+  })
+
+  it('rejects a draining close on stream loss and does not dispatch waiting calls', async () => {
+    const { publisher, stream } = await child(await open())
+    const first = publisher.publish('first')
+    const second = publisher.publish('second')
+    const close = publisher.close()
+    const rejected = Promise.all([assert.rejects(first, /lost/), assert.rejects(second, /closed/),
+      assert.rejects(close, /retired/)])
+    stream.emit('error', new Error('lost'))
+    await rejected
+    assert.equal(stream.calls.filter(c => c.type === 'Publish').length, 1)
+  })
+
+  it('discards publishes still waiting for the transport writer when a publisher is released', async () => {
+    const { publisher, stream } = await child(await open())
+    stream.writable = false
+    const first = publisher.publish('first')
+    const second = publisher.publish('second')
+    stream.publish()
+    await first
+    stream.event(9, 'PublisherReleased')
+    stream.emit('drain')
+    await assert.rejects(second, /before dispatch/)
+    assert.equal(stream.calls.filter(c => c.type === 'Publish').length, 1)
+  })
+
+  it('closes opening and draining generations on session shutdown', async () => {
+    const parent = await open()
+    const destroy = parent.destroy()
+    streams[0].event(8, 'TopicDestroyed')
+    const opening = session.getTopic('orders')
+    const settled = Promise.all([assert.rejects(opening, /closed/), assert.rejects(destroy, /closed/)])
+    await session.close()
+    await settled
+    await assert.rejects(session.getTopic('orders'), /closing/)
+  })
+})

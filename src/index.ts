@@ -26,3 +26,4 @@ export { NamedMap, NamedCache, MapEntry, QueryStreamOptions } from './named-cach
 export type { QueryIterator } from './query-stream'
 export { QueueType } from './named-queue'
 export type { NamedDeque, NamedQueue, QueueOptions, QueueOfferResult, QueueLifecycleEvent } from './named-queue'
+export type { NamedTopic, Publisher, PublishOptions, PublishResult, PublishStatus, TopicPosition, TopicOptions, TopicLifecycleEvent } from './named-topic'

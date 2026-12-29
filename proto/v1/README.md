@@ -40,6 +40,11 @@ return the retired ID. New acquisitions switch to a fresh subChannel.
 The old one drains its remaining handles and pending replies. A lifecycle
 event alone never completes an operation.
 
+The [JSON topic API](../../README.md#json-topic-publishers) opens independent
+TopicService calls for the topic and each publisher on the session channel.
+It waits for a correlated terminal before interpreting the publication
+result. Server error slots and unreported suffixes retain their input indexes.
+
 The bindings are internal. Public cache APIs keep using v0. The
 [Java interoperability checks](../../test/conformance/README.md#v1-service-transport)
-also exercise test-only topic and POF requests.
+also exercise test-only subscriber and POF requests.

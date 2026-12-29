@@ -75,6 +75,19 @@ closes the queue stream and ensures by name on a new stream. The value must
 be present exactly once. The topic checks compare positions in both directions
 and verify zero remaining messages after committing to a durable group.
 
+The JSON `publisher` field records exact positions for one batch and two
+concurrent single calls on fresh topics. Java creates a group before each
+publication and checks the values, order and positions on channel 0.
+Separate checks exercise channel 1, publisher close with a live sibling,
+local release, a second session destroying an active topic and same-name
+reacquisition. The test also cancels the real topic stream after the first
+acknowledgement and verifies both positions after explicit reacquisition.
+A queue marker and cache reads verify isolation even when
+TopicService negotiation fails. The subscriber and POF messaging probes
+use internal bindings. Scripted transport tests in `test/topic-tests.js`
+cover partial acknowledgements, backpressure, terminal errors, cancellation
+and delayed lifecycle events independently of live capacity.
+
 The JSON record lists FIFO, paged queue and deque in `recovered`. Java
 drains two JS offers in order, then JS drains two Java offers. For deques,
 both clients insert and remove at opposite ends. Local release preserves

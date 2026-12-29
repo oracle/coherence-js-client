@@ -4,7 +4,7 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
-// Public JSON queues alongside internal transport checks and public v0 caches.
+// Public JSON queues and publishers alongside internal transport checks and public v0 caches.
 const assert = require('node:assert/strict')
 const { randomUUID } = require('node:crypto')
 const { createInterface } = require('node:readline')
@@ -128,16 +128,19 @@ async function checkDequeStreamLoss (peer, producer, calls) {
   assert.equal(await resumed.pollHead(), null)
 }
 
-async function publicQueues (session) {
-  // This peer opens only QueueService calls. Capture the real grpc-js stream
-  // so we can interrupt it after a confirmed offer and explicitly re-ensure.
-  const calls = []
+// Capture real grpc-js streams to interrupt a service after a confirmed mutation.
+function observedSession (calls) {
   const capture = (options, next) => {
     const call = next(options)
     calls.push(call)
     return call
   }
-  const peer = new Session({ callOptions: () => ({ deadline: Date.now() + 15000, interceptors: [capture] }) })
+  return new Session({ callOptions: () => ({ deadline: Date.now() + 15000, interceptors: [capture] }) })
+}
+
+async function publicQueues (session) {
+  const calls = []
+  const peer = observedSession(calls)
   const result = []
   try {
     for (const type of [QueueType.FIFO, QueueType.Paged, QueueType.Deque]) {
@@ -247,6 +250,119 @@ function position (value) {
   return page + '/' + offset
 }
 
+async function publishToJava (session, batch) {
+  const name = randomUUID()
+  const handle = await session.getTopic(name)
+  assert.equal(await session.getTopic(name), handle)
+  assert.equal(await java('group', name), 'ready')
+  const publisher = await handle.createPublisher({ channel: 0 })
+  assert.equal(typeof publisher.publisherId, 'bigint')
+  assert.equal(typeof publisher.maxBatchSize, 'bigint')
+  assert.ok(publisher.channelCount > 0)
+  await assert.rejects(publisher.publish('invalid', { channel: publisher.channelCount }), RangeError)
+  const sibling = await handle.createPublisher()
+  await sibling.close()
+  assert.ok(sibling.closed && !publisher.closed && handle.active)
+  const results = batch
+    ? [await publisher.publishBatch(['first', 'second'])]
+    : await Promise.all([publisher.publish('first'), publisher.publish('second', { channel: 0 })])
+  const positions = results.flatMap(result => {
+    assert.ok(result.successful && !result.topicFull)
+    assert.equal(result.confirmedCount, result.submittedCount)
+    assert.equal(result.acceptedCount, result.submittedCount)
+    assert.equal(result.channel, 0)
+    assert.ok(Number.isInteger(result.remainingCapacity))
+    return result.statuses.map(row => {
+      assert.equal(row.status, 'accepted')
+      assert.equal(typeof row.position.page, 'bigint')
+      return row.position.page + '/' + row.position.offset
+    })
+  })
+  assert.equal(new Set(positions).size, 2)
+  await handle.release()
+  assert.ok(handle.released && publisher.closed)
+  assert.deepEqual((await java('consume', name)).split(' '), positions)
+  const fresh = await session.getTopic(name)
+  assert.notEqual(fresh, handle)
+  await fresh.destroy()
+  assert.ok(fresh.destroyed)
+  return positions
+}
+
+async function topicStreamLoss () {
+  const calls = []
+  const session = observedSession(calls)
+  try {
+    const name = randomUUID()
+    const original = await session.getTopic(name)
+    assert.equal(await java('group', name), 'ready')
+    const publisher = await original.createPublisher()
+    const first = await publisher.publish('first')
+    assert.ok(first.successful)
+    assert.equal(calls.length, 2)
+    const released = once(original, 'released', { signal: AbortSignal.timeout(10000) })
+    calls[0].cancelWithStatus(status.CANCELLED, 'interrupt topic stream')
+    await released
+    assert.ok(publisher.closed && !original.destroyed)
+    const fresh = await session.getTopic(name)
+    const next = await fresh.createPublisher()
+    assert.equal(calls.length, 4)
+    const second = await next.publish('second')
+    assert.ok(second.successful)
+    const positions = [first, second].map(result => {
+      const { page, offset } = result.statuses[0].position
+      return page + '/' + offset
+    })
+    assert.deepEqual((await java('consume', name)).split(' '), positions)
+    await next.close()
+    await fresh.destroy()
+    return positions
+  } finally {
+    await session.close()
+  }
+}
+
+async function peerDestroy (session) {
+  const peer = new Session()
+  try {
+    const handle = await session.getTopic(randomUUID())
+    assert.equal(await java('group', handle.name), 'ready')
+    const publisher = await handle.createPublisher({ channel: 1 })
+    const result = await publisher.publish('nonzero')
+    assert.ok(result.successful)
+    assert.equal(result.channel, 1)
+    const remote = await peer.getTopic(handle.name)
+    const notification = once(handle, 'destroyed', { signal: AbortSignal.timeout(10000) })
+    const [, [destroyed]] = await Promise.all([remote.destroy(), notification])
+    assert.equal(destroyed, handle)
+    assert.ok(publisher.closed && handle.destroyed)
+    await assert.rejects(publisher.publish('retired'), /closed/)
+    const replacement = await session.getTopic(handle.name)
+    assert.notEqual(replacement, handle)
+    await replacement.destroy()
+  } finally {
+    await peer.close()
+  }
+}
+
+async function publicPublishers (session) {
+  const sibling = await session.getQueue(randomUUID())
+  try {
+    assert.ok((await sibling.offerTail(0)).succeeded)
+    if (process.argv[2] === 'absent') {
+      await assert.rejects(session.getTopic(randomUUID()),
+        e => e.code === status.FAILED_PRECONDITION && /TopicService/.test(e.details))
+      return 'FAILED_PRECONDITION'
+    }
+    await peerDestroy(session)
+    const resumed = await topicStreamLoss()
+    return { remoteDestroy: true, resumed, batch: await publishToJava(session, true), single: await publishToJava(session, false) }
+  } finally {
+    assert.equal(await sibling.pollHead(), 0)
+    await sibling.destroy()
+  }
+}
+
 async function topics (session, codec) {
   const service = serviceFor(session, 'TopicService')
   async function ensure (name) {
@@ -339,13 +455,15 @@ async function check (format) {
     if (format === 'pof') {
       await assert.rejects(session.getQueue(randomUUID()), /JSON session/)
       await assert.rejects(session.getDeque(randomUUID()), /JSON session/)
+      await assert.rejects(session.getTopic(randomUUID()), /JSON session/)
     }
+    const publisher = format === 'json' ? await publicPublishers(session) : undefined
     const messages = await topics(session, codec)
     await v0.set('a', 'after')
     assert.equal(await get('a'), 'after')
     assert.equal(await v0.get('a'), 'after')
     await v0.destroy()
-    console.log(JSON.stringify({ scenario: 'messaging', protocol: 'v1', format, kinds, recovered, ...messages, cacheReuse: true }))
+    console.log(JSON.stringify({ scenario: 'messaging', protocol: 'v1', format, kinds, recovered, publisher, ...messages, cacheReuse: true }))
   } finally {
     await session.close()
   }
