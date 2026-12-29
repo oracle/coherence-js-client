@@ -102,6 +102,12 @@ class TopicStream extends EventEmitter {
   }
 }
 
+async function readOne ({ sub, stream }) {
+  const row = sub.receive()
+  stream.receive([delivery()])
+  return row
+}
+
 describe('JSON topics', () => {
   let session, streams, openStream
 
@@ -462,19 +468,13 @@ describe('JSON topics', () => {
     await assert.rejects(session.getTopic('orders'), /closing/)
   })
 
-  async function subscribe (parent, options = { group: 'workers' }) {
-    const pending = parent.createSubscriber(options)
+  async function subscribe (parent, options) {
+    const pending = parent.createSubscriber(options ?? { group: 'workers' })
     const stream = streams.at(-1)
     stream.topic()
     await tick()
     stream.answer('EnsureSimpleSubscriber', 0, pack(wire + 'EnsureSubscriberResponse', { proxyId: 11 }))
     return { sub: await pending, stream }
-  }
-
-  async function readOne ({ sub, stream }) {
-    const row = sub.receive()
-    stream.receive([delivery()])
-    return row
   }
 
   it('targets named group operations and keeps other subscribers when deleting a group', async () => {

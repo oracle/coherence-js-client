@@ -4,8 +4,10 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
-import type { CommitResult, CommitStatus, Subscriber, SubscriberOptions, TopicElement } from '../lib'
-import type { NamedTopic, Publisher, PublishOptions, PublishResult, TopicOptions, TopicPosition, Session } from '../lib'
+import type {
+  CommitResult, CommitStatus, NamedTopic, Publisher, PublishOptions, PublishResult, Session,
+  Subscriber, SubscriberOptions, TopicElement, TopicOptions, TopicPosition
+} from '../lib'
 
 declare function expectType<T> (value: T): void
 
