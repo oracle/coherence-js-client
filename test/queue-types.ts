@@ -31,7 +31,8 @@ export async function checkDeque (session: Session, options: QueueOptions) {
   const other: NamedDeque<number> = await session.getQueue<number>('tasks', QueueType.Deque, options)
   const queue: NamedQueue<number> = deque
   const kind: QueueType.Deque = deque.type
-  deque.once('released', handle => { const d: NamedDeque<number> = handle })
+  const releases: NamedDeque<number>[] = []
+  deque.once('released', handle => releases.push(handle))
   const ack: QueueOfferResult = await deque.offerHead(0, options)
   const tail: number | null = await other.peekTail(options)
   const removed: number | null = await deque.pollTail(options)
@@ -39,5 +40,5 @@ export async function checkDeque (session: Session, options: QueueOptions) {
   await deque.offerHead('0')
   // @ts-expect-error Paged queues have no reverse operations
   await (await session.getQueue<number>('paged', QueueType.Paged)).peekTail()
-  return { queue, kind, ack, tail, removed }
+  return { queue, kind, ack, tail, removed, releases }
 }

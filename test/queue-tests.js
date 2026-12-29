@@ -126,7 +126,7 @@ describe('JSON named queues', () => {
   it('retains exact signed head indices, falsy elements and declined offers', async () => {
     const q = await acquire('jobs', 7, QueueType.Deque)
     const [s] = streams
-    for (const value of [null, undefined, NaN, { toJSON: () => null }]) {
+    for (const value of [null, undefined, Number.NaN, { toJSON: () => null }]) {
       await assert.rejects(q.offerHead(value), /null/)
     }
     assert.equal(s.requests.length, 1)
