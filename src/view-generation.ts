@@ -19,6 +19,9 @@ import { ViewPredicate } from './view-predicate'
 const { DESTROYED, RELEASED, TRUNCATED } = event.MapLifecycleEvent
 const { RESET } = event.ListenerLifecycleEvent
 const masks = filter.MapEventFilter
+export type ViewMode = 'keys' | 'entries'
+// One shared membership marker. Only the key contributes to resident bytes.
+const membership = Buffer.alloc(0)
 
 export class ViewInvalidation extends Error {
   constructor (readonly kind: 'listener-reset' | 'truncate' | 'destroyed' | 'released' | 'verification') {
@@ -47,7 +50,7 @@ function restrictionKey<K> (key: K, format: string): K | Float64 | undefined {
 }
 
 /**
- * @internal One generation of a filtered values view. The cache handle owns
+ * @internal One generation of a filtered view. The cache handle owns
  * the stream. A gap permanently invalidates this image, even after reconnect.
  * Start returns only a complete image, with subsequent changes still queued.
  */
@@ -76,7 +79,8 @@ export class ViewGeneration<K, V> {
   private readonly abort?: Disposable
 
   constructor (private readonly cache: NamedCacheClient<K, V>, private readonly serializer: util.Serializer,
-               private readonly lifecycle: EventEmitter, predicate: filter.Filter, options: ViewOptions = {}) {
+               private readonly lifecycle: EventEmitter, predicate: filter.Filter, options: ViewOptions = {},
+               private readonly mode: ViewMode = 'entries') {
     this.timeout = limit(options.timeoutMillis ?? 30000)
     this.deadline = performance.now() + this.timeout
     this.maxEntries = limit(options.maxEntries ?? 100000)
@@ -108,9 +112,11 @@ export class ViewGeneration<K, V> {
       this.listener.on(RESET, this.reset)
       for (const type of Object.values(event.MapEventType)) this.listener.on(type, this.record)
       // As in ContinuousQueryCache.configureSynchronization, cover removals
-      // first and require updates within the view even if membership is stable.
+      // first. Only value views need changes within the matching set.
       await this.subscribe(masks.DELETED | masks.UPDATED_LEFT, true)
-      await this.subscribe(masks.INSERTED | masks.UPDATED_ENTERED | masks.UPDATED_WITHIN, false)
+      const entering = masks.INSERTED | masks.UPDATED_ENTERED
+      if (this.mode === 'keys') await this.subscribe(entering, true)
+      else await this.subscribe(entering | masks.UPDATED_WITHIN, false)
       await this.scan(this.predicate, this.image)
       await this.drain(() => {
         this.committed = this.projected
@@ -290,20 +296,37 @@ export class ViewGeneration<K, V> {
 
   private async scan (query: filter.Filter, target: Map<KeyIdentity, Buffer>, requested?: Set<KeyIdentity>): Promise<void> {
     this.check()
-    for await (const row of this.cache.streamViewEntries(query, this.signal)) {
+    const rows = this.mode === 'keys'
+      ? this.cache.streamViewKeys(query, this.signal)
+      : this.cache.streamViewEntries(query, this.signal)
+    for await (const row of rows) {
       this.check()
-      const id = row.identity
-      if (!row.valueBytes.length) throw new Error('Missing value in view response')
+      const id = typeof row === 'string' ? row : row.identity
+      if (typeof row !== 'string' && !row.valueBytes.length) throw new Error('Missing value in view response')
       if (requested && !requested.has(id)) throw new Error('Unexpected key in view response')
       if (this.batch.size && !this.batch.has(id)) continue
-      if (target.has(id)) throw new Error('Duplicate key in view response')
-      if (target.size >= this.maxEntries) throw new ViewCapacityError('View entry limit exceeded')
-      const size = id.length + row.valueBytes.length
-      this.projected += size
-      if (this.projected > this.maxBytes) throw new ViewCapacityError('View byte limit exceeded')
-      this.reserve(size)
-      target.set(id, Buffer.from(row.valueBytes))
+      this.stage(target, id, typeof row === 'string' ? membership : row.valueBytes)
     }
+  }
+
+  private stage (target: Map<KeyIdentity, Buffer>, id: KeyIdentity, bytes: Uint8Array): void {
+    if (target.has(id)) throw new Error('Duplicate key in view response')
+    if (target.size >= this.maxEntries) throw new ViewCapacityError('View entry limit exceeded')
+    const size = id.length + bytes.length
+    this.projected += size
+    if (this.projected > this.maxBytes) throw new ViewCapacityError('View byte limit exceeded')
+    this.reserve(size)
+    target.set(id, bytes === membership ? membership : Buffer.from(bytes))
+  }
+
+  * keys (): IterableIterator<K> {
+    this.signal.throwIfAborted()
+    if (!this.ready) throw new Error('View is loading')
+    for (const id of Array.from(this.image.keys())) {
+      this.signal.throwIfAborted()
+      yield this.cache.keySpace.decode<K>(id)
+    }
+    this.signal.throwIfAborted()
   }
 
   * entries (): IterableIterator<[K, V]> {

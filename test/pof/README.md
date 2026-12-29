@@ -375,6 +375,12 @@ registered S2 Account works with both stores. The S1 CompositeKey requires
 POF storage. [Offline tests](../view-repairs-tests.js) cover failures, key
 widths, frame ownership and the JSON fallback before chunking.
 
+The [keys-only cases](key-view-live-tests.js) reuse the shared score transitions,
+verify the two lite masks and compare membership against an independent key query.
+They disallow entry queries while testing repairs, interrupted streams, expiry,
+stored null and an unregistered POF value. A separate check closes one key view
+while an entry view continues to receive departures.
+
 The [recovery scenarios](../view/recovery.js) compare the live image to fresh server
 queries after writes settle. They interrupt the reader's real event stream three times,
 hold reconnect until writes complete, and require a new snapshot before reads resume.

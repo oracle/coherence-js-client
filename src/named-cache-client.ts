@@ -32,8 +32,8 @@ import { processor } from './processors'
 import { queryIterator, QueryIterator, readQuery } from './query-stream'
 import { Session } from './session'
 import { util } from './util'
-import { ContinuousQueryCache, openView, ViewOptions } from './continuous-query-cache'
-import { ViewGeneration } from './view-generation'
+import { ContinuousKeySet, ContinuousQueryCache, openKeyView, openView, ViewOptions } from './continuous-query-cache'
+import { ViewGeneration, type ViewMode } from './view-generation'
 import { LiveView } from './live-view'
 import AbstractDoubleAggregator = aggregator.AbstractDoubleAggregator
 import EntryAggregator = aggregator.EntryAggregator
@@ -107,6 +107,9 @@ export interface NamedMap<K, V> {
    * Close the view when it is no longer needed.
    */
   view (predicate: Filter, options?: ViewOptions): Promise<ContinuousQueryCache<K, V>>
+
+  /** Maintain only matching keys using lite membership events and filtered key queries. */
+  keyView (predicate: Filter, options?: ViewOptions): Promise<ContinuousKeySet<K>>
 
   /** Access already framed values on this POF map. Throws for other formats. */
   encoded (): EncodedPofMap<K>
@@ -1142,15 +1145,19 @@ export class NamedCacheClient<K = any, V = any>
     return openView(this, predicate, options)
   }
 
+  keyView (predicate: Filter, options?: ViewOptions): Promise<ContinuousKeySet<K>> {
+    return openKeyView(this, predicate, options)
+  }
+
   /** @internal One acknowledged subscription and snapshot generation. */
   async bootstrapView (predicate: Filter, options?: ViewOptions): Promise<ViewGeneration<K, V>> {
     return new ViewGeneration(this, this.serializer, this.internalEmitter, predicate, options).start()
   }
 
   /** @internal Start a managed view. Its owner can cancel even during initial load. */
-  createView (predicate: Filter, options?: ViewOptions): LiveView<K, V> {
+  createView (predicate: Filter, options?: ViewOptions, mode?: ViewMode): LiveView<K, V> {
     if (!this.active) throw new Error('Cache is inactive')
-    return LiveView.start(this, this.serializer, this.internalEmitter, predicate, options)
+    return LiveView.start(this, this.serializer, this.internalEmitter, predicate, options, mode)
   }
 
   /** @internal Remove a retired view even if the listener stream was lost. */
@@ -1242,6 +1249,13 @@ export class NamedCacheClient<K = any, V = any>
       // after this page's data, while a page with no data can continue.
       if (cookie === undefined) throw new Error('Missing query page header')
     } while (cookie.length > 0)
+  }
+
+  /** @internal Validate the exact key frame and discard incomplete scans on failure. */
+  streamViewKeys (filter: Filter, signal?: AbortSignal): AsyncGenerator<KeyIdentity> {
+    return this.query<BytesValue, KeyIdentity>(
+      call => this.client.keySet(this.requestFactory.keySet(filter), call),
+      row => this.keySpace.fromBytes(row.getValue_asU8()), signal, undefined, true)
   }
 
   /** @internal A view also needs the original wire identity and value bytes. */

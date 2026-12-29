@@ -6,7 +6,7 @@
  */
 
 import { Filters } from '../../lib'
-import type { NamedCache, ViewListener, ViewMetrics, ViewOptions, ViewState } from '../../lib'
+import type { ContinuousKeySet, NamedCache, ViewListener, ViewMetrics, ViewOptions, ViewState } from '../../lib'
 
 // Compile against the generated public declarations. Do not execute this file.
 export async function check (cache: NamedCache<number, string>, options: ViewOptions): Promise<void> {
@@ -48,4 +48,14 @@ export async function check (cache: NamedCache<number, string>, options: ViewOpt
   // @ts-expect-error No arbitrary event names.
   view.on('insert', () => {})
   await view.close()
+  const keys: ContinuousKeySet<number> = await cache.keyView(Filters.present(), options)
+  const cursor: AsyncIterableIterator<number> = keys.on('reset', listener).keys()
+  for await (const key of keys) console.log(key.toFixed(), keys.has(key), cursor)
+  // @ts-expect-error A membership view has no value lookups.
+  keys.get(1)
+  // @ts-expect-error Keys only, no entry pairs.
+  keys.entries()
+  // @ts-expect-error No mutations.
+  keys.add(1)
+  await keys.close()
 }
