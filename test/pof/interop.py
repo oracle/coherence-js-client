@@ -123,7 +123,7 @@ def conformance_tests(core, env, deps):
     env = dict(env, CE_SORTED_RESULTS=str(fixed).lower())
     files = ["test/pof/encoded-live-tests.js", "test/pof/width-live-tests.js", "test/pof/path-live-tests.js"]
     files.extend(["test/pof/comparator-live-tests.js", "test/pof/query-stream-live-tests.js"])
-    files.append("test/pof/like-live-tests.js")
+    files.extend(["test/pof/like-live-tests.js", "test/pof/event-metadata-live-tests.js"])
     files.extend(["test/pof/between-live-tests.js", "test/pof/index-live-tests.js"])
     files.extend(["test/pof/key-identity-live-tests.js", "test/pof/types-live-tests.js", "test/pof/tagged-live-tests.js"])
     files.extend(["test/pof/view-predicates-live-tests.js", "test/pof/view-repairs-live-tests.js"])

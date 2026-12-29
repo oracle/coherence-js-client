@@ -34,10 +34,29 @@ export namespace event {
 
   import Filter = filter.Filter
 
+  export interface MapListenerOptions {
+    /** Forwarded to Node's EventEmitter. */
+    captureRejections?: boolean
+    /** Ask for the current value on each server subscription for a single key. */
+    priming?: boolean
+  }
+
   /**
    * EventEmitter implementation to receive {@link MapEvent}s.
    */
   export class MapListener<K, V> extends EventEmitter {
+    private readonly requestPriming: boolean
+
+    constructor (options: MapListenerOptions = {}) {
+      super(options)
+      if (options.priming !== undefined && typeof options.priming !== 'boolean') {
+        throw new TypeError('priming must be a boolean')
+      }
+      this.requestPriming = options.priming ?? false
+    }
+
+    /** Whether this listener requests a priming event on a key subscription. */
+    get priming (): boolean { return this.requestPriming }
   }
 
   export class MapEvent<K = any, V = any> {
@@ -92,10 +111,24 @@ export namespace event {
       this._source = () => source
       this.serializer = serializer
       this._id = mapEventResponse.getId()
+      this._synthetic = mapEventResponse.getSynthetic()
+      this._priming = mapEventResponse.getPriming()
       this.keyBytes = mapEventResponse.getKey_asU8()
       this.newValueBytes = mapEventResponse.getNewvalue_asU8()
       this.oldValueBytes = mapEventResponse.getOldvalue_asU8()
     }
+
+    private readonly _synthetic: boolean
+    private readonly _priming: boolean
+
+    /** Whether the server generated this event internally. */
+    get synthetic (): boolean { return this._synthetic }
+
+    /** Whether the event supplies an initial value for a subscription. */
+    get priming (): boolean { return this._priming }
+
+    /** The v0 protocol carries no expiry flag, even for synthetic deletes. */
+    get expired (): boolean | undefined { return undefined }
 
     /**
      * The name of cache from which the event originated.
@@ -245,6 +278,7 @@ export namespace event {
     target: util.ListenerTarget
     listeners: Map<MapListener<K, V>, boolean>
     lite: boolean
+    priming: boolean
     filterId: number
   }
 
@@ -370,6 +404,7 @@ export namespace event {
     }
 
     async registerFilterListener (listener: MapListener<K, V>, predicate: Filter | null, lite = false, signal?: AbortSignal): Promise<void> {
+      if (listener.priming) throw new TypeError('Priming requires a single key')
       return this.change(listener, this.reqFactory.listenerTarget(this.eventFilter(predicate)), lite, signal)
     }
 
@@ -417,8 +452,12 @@ export namespace event {
         const listeners = new Map(prior?.listeners)
         if (lite === undefined) listeners.delete(listener)
         else listeners.set(listener, lite)
-        const next = { target, listeners, lite: !Array.from(listeners.values()).includes(false), filterId: 0 }
-        if (prior && listeners.size && prior.lite === next.lite) {
+        const next = {
+          target, listeners, filterId: 0,
+          lite: !Array.from(listeners.values()).includes(false),
+          priming: Array.from(listeners.keys()).some(member => member.priming)
+        }
+        if (prior && listeners.size && prior.lite === next.lite && prior.priming === next.priming) {
           prior.listeners = listeners
           return
         }
@@ -428,7 +467,7 @@ export namespace event {
 
     private async replace (stream: ListenerStream, id: string, prior: Group<K, V> | undefined, next: Group<K, V>): Promise<void> {
       if (prior) {
-        const remove = this.reqFactory.listenerRequest(prior.target, false, prior.lite, prior.filterId)
+        const remove = this.reqFactory.listenerRequest(prior.target, false, prior.lite, prior.filterId, prior.priming)
         await stream.send(remove, error => {
           if (!error) this.routes.delete(this.route(prior))
         })
@@ -468,7 +507,7 @@ export namespace event {
 
     private async subscribe (stream: ListenerStream, group: Group<K, V>): Promise<void> {
       stream.check()
-      const request = this.reqFactory.listenerRequest(group.target, true, group.lite)
+      const request = this.reqFactory.listenerRequest(group.target, true, group.lite, undefined, group.priming)
       group.filterId = request.getFilterid()
       const route = this.route(group)
       this.routes.set(route, group)
