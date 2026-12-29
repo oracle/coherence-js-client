@@ -29,7 +29,7 @@ import { EncodedPofMap, PofFrame } from './pof-frame'
 import { PofContext } from './pof-context'
 import { PofKeyMap } from './pof-key-map'
 import { processor } from './processors'
-import { readQuery } from './query-stream'
+import { queryIterator, QueryIterator, readQuery } from './query-stream'
 import { Session } from './session'
 import { util } from './util'
 import { ContinuousQueryCache, openView, ViewOptions } from './continuous-query-cache'
@@ -546,7 +546,7 @@ export interface NamedMap<K, V> {
    *
    * @return a set view of the keys contained in this map
    */
-  keys (): Promise<RemoteSet<K>>
+  keys (): Promise<util.PagedRemoteSet<K>>
 
   /**
    * Return a set view of the keys contained in this map for entries that
@@ -574,7 +574,7 @@ export interface NamedMap<K, V> {
    *
    * @return a set view of the mappings contained in this map
    */
-  entries (): Promise<RemoteSet<MapEntry<K, V>>>
+  entries (): Promise<util.PagedRemoteSet<MapEntry<K, V>>>
 
   /**
    * Return a set view of the entries contained in this map that satisfy the
@@ -621,7 +621,7 @@ export interface NamedMap<K, V> {
    *
    * @return a `Promise` that resolves to the values in the set
    */
-  values (): Promise<RemoteSet<V>>
+  values (): Promise<util.PagedRemoteSet<V>>
 
   /**
    * Return a Set of the values contained in this map that satisfy the
@@ -646,13 +646,13 @@ export interface NamedMap<K, V> {
    * Stream one entry per response, without materializing a set. Iteration
    * starts the RPC. A terminal failure rejects iteration after earlier rows.
    */
-  streamEntries (filter?: Filter, options?: QueryStreamOptions): AsyncGenerator<MapEntry<K, V>>
+  streamEntries (filter?: Filter, options?: QueryStreamOptions): QueryIterator<MapEntry<K, V>>
 
   /** Stream matching keys in server order. Break out of the loop to cancel. */
-  streamKeys (filter?: Filter, options?: Pick<QueryStreamOptions, 'signal'>): AsyncGenerator<K>
+  streamKeys (filter?: Filter, options?: Pick<QueryStreamOptions, 'signal'>): QueryIterator<K>
 
   /** Stream matching values in server order, including repeated and null values. */
-  streamValues (filter?: Filter, options?: QueryStreamOptions): AsyncGenerator<V>
+  streamValues (filter?: Filter, options?: QueryStreamOptions): QueryIterator<V>
 
   /**
    * Release local resources associated with instance.
@@ -1106,6 +1106,8 @@ export class NamedCacheClient<K = any, V = any>
   /**
    * @inheritDoc
    */
+  entries (): Promise<util.PagedRemoteSet<MapEntry<K, V>>>
+  entries (filter: Filter, comparator?: Comparator): Promise<RemoteSet<MapEntry<K, V>>>
   async entries (filter?: Filter, comp?: Comparator): Promise<RemoteSet<MapEntry<K, V>>> {
     if (!filter) {
       return Promise.resolve(new EntrySet(this))
@@ -1142,34 +1144,90 @@ export class NamedCacheClient<K = any, V = any>
     await this.mapEventsHandler.detachView(listener, selectors, timeout)
   }
 
-  streamEntries (filter: Filter = Filters.always(), options: QueryStreamOptions = {}): AsyncGenerator<MapEntry<K, V>> {
-    return this.query<Entry, MapEntry<K, V>>(
+  streamEntries (filter: Filter = Filters.always(), options: QueryStreamOptions = {}): QueryIterator<MapEntry<K, V>> {
+    return queryIterator(signal => this.query<Entry, MapEntry<K, V>>(
       call => this.client.entrySet(this.requestFactory.entrySet(filter, options.comparator), call),
       row => {
         const { key, value } = this.decodeEntry(row)
         return { key, value }
-      }, options.signal, filter instanceof KeyAssociatedFilter ? row => row.getKey_asU8() : undefined)
+      }, signal, filter instanceof KeyAssociatedFilter ? row => row.getKey_asU8() : undefined), options.signal)
   }
 
-  streamKeys (filter: Filter = Filters.always(), options: Pick<QueryStreamOptions, 'signal'> = {}): AsyncGenerator<K> {
+  streamKeys (filter: Filter = Filters.always(), options: Pick<QueryStreamOptions, 'signal'> = {}): QueryIterator<K> {
     if ('comparator' in options && options.comparator !== undefined) {
       throw new TypeError('Key streams do not support a comparator')
     }
-    return this.query<BytesValue, K>(
+    return queryIterator(signal => this.query<BytesValue, K>(
       call => this.client.keySet(this.requestFactory.keySet(filter), call),
-      row => this.decodeKey(row), options.signal, filter instanceof KeyAssociatedFilter ? row => row.getValue_asU8() : undefined)
+      row => this.decodeKey(row), signal, filter instanceof KeyAssociatedFilter ? row => row.getValue_asU8() : undefined), options.signal)
   }
 
-  streamValues (filter: Filter = Filters.always(), options: QueryStreamOptions = {}): AsyncGenerator<V> {
-    if (filter instanceof KeyAssociatedFilter) return this.associatedValues(filter, options)
-    return this.query<BytesValue, V>(
+  streamValues (filter: Filter = Filters.always(), options: QueryStreamOptions = {}): QueryIterator<V> {
+    if (filter instanceof KeyAssociatedFilter) {
+      return queryIterator(signal => this.associatedValues(filter, { ...options, signal }), options.signal)
+    }
+    return queryIterator(signal => this.query<BytesValue, V>(
       call => this.client.values(this.requestFactory.values(filter, options.comparator), call),
-      row => this.serializer.deserialize(row.getValue_asU8()), options.signal)
+      row => this.serializer.deserialize(row.getValue_asU8()), signal), options.signal)
   }
 
   private async * associatedValues (predicate: Filter, options: QueryStreamOptions): AsyncGenerator<V> {
     // Only entries distinguish a repeated v0 callback from equal values under different keys.
     for await (const entry of this.streamEntries(predicate, options)) yield entry.value
+  }
+
+  /** @internal Unfiltered keys use the first BytesValue as a continuation cookie. */
+  pagedKeys (signal?: AbortSignal): QueryIterator<K> {
+    return queryIterator(stop => this.pages<BytesValue, K>(
+      (cookie, options) => this.nextKeySetPage(cookie, options),
+      row => row.getValue_asU8(), row => this.decodeKey(row), stop), signal)
+  }
+
+  /** @internal The first EntryResult contains only the cookie, even on the last page. */
+  pagedEntries (signal?: AbortSignal): QueryIterator<MapEntry<K, V>> {
+    return this.entryPages(row => {
+      const entry = new NamedCacheEntry<K, V>(row.getKey_asU8(), row.getValue_asU8(), this.serializer)
+      // Validate key identity before delivery while keeping values lazy.
+      if (entry.key == null) throw new Error('Missing key in gRPC entry')
+      return entry
+    }, signal)
+  }
+
+  /** @internal Values are projected from entries, without deduplicating rows. */
+  pagedValues (signal?: AbortSignal): QueryIterator<V> {
+    return this.entryPages(row => this.serializer.deserialize(row.getValue_asU8()), signal)
+  }
+
+  private entryPages<T> (decode: (row: EntryResult) => T, signal?: AbortSignal): QueryIterator<T> {
+    return queryIterator(stop => this.pages<EntryResult, T>(
+      (cookie, options) => this.nextEntrySetPage(cookie, options),
+      row => {
+        if (row.getKey_asU8().length || row.getValue_asU8().length) throw new Error('Missing entry page header')
+        return row.getCookie_asU8()
+      }, decode, stop), signal)
+  }
+
+  private async * pages<R, T> (open: (cookie: Uint8Array | undefined, options: CallOptions) => ClientReadableStream<R>,
+                               header: (row: R) => Uint8Array, decode: (row: R) => T, signal: AbortSignal): AsyncGenerator<T> {
+    const options = this.session.callOptions()
+    let cookie: Uint8Array | undefined
+    do {
+      signal.throwIfAborted()
+      await this.waitForStream(signal, options.deadline)
+      signal.throwIfAborted()
+      if (!this.active) throw new Error('Cache closed while waiting for connection')
+      if (options.deadline !== undefined && +options.deadline <= Date.now()) throw new Error('Query deadline exceeded')
+      const call = open(cookie, options)
+      cookie = undefined
+      for await (const row of readQuery(call, signal)) {
+        signal.throwIfAborted()
+        if (cookie === undefined) cookie = header(row)
+        else yield decode(row)
+      }
+      // Only clean EOF authorizes another RPC. An empty cookie terminates
+      // after this page's data, while a page with no data can continue.
+      if (cookie === undefined) throw new Error('Missing query page header')
+    } while (cookie.length > 0)
   }
 
   /** @internal A view also needs the original wire identity and value bytes. */
@@ -1232,6 +1290,8 @@ export class NamedCacheClient<K = any, V = any>
   /**
    * @inheritDoc
    */
+  keys (): Promise<util.PagedRemoteSet<K>>
+  keys (filter: Filter): Promise<RemoteSet<K>>
   async keys (filter?: Filter): Promise<RemoteSet<K>> {
     const self = this
     if (!filter) {
@@ -1268,6 +1328,8 @@ export class NamedCacheClient<K = any, V = any>
   /**
    * @inheritDoc
    */
+  values (): Promise<util.PagedRemoteSet<V>>
+  values (filter: Filter, comparator?: Comparator): Promise<RemoteSet<V>>
   async values (filter?: Filter, comparator?: Comparator): Promise<RemoteSet<V>> {
     const self = this
     if (!filter) {
@@ -1663,8 +1725,8 @@ export class NamedCacheClient<K = any, V = any>
    *
    * @return a {@link ClientReadableStream} to read entries from
    */
-  nextEntrySetPage (cookie: Uint8Array | string | undefined): ClientReadableStream<EntryResult> {
-    return this.client.nextEntrySetPage(this.requestFactory.pageRequest(cookie), this.session.callOptions())
+  nextEntrySetPage (cookie: Uint8Array | string | undefined, options = this.session.callOptions()): ClientReadableStream<EntryResult> {
+    return this.client.nextEntrySetPage(this.requestFactory.pageRequest(cookie), options)
   }
 
   /**
@@ -1674,8 +1736,8 @@ export class NamedCacheClient<K = any, V = any>
    *
    * @return a {@link ClientReadableStream} to read keys from
    */
-  nextKeySetPage (cookie: Uint8Array | string | undefined): ClientReadableStream<BytesValue> {
-    return this.client.nextKeySetPage(this.requestFactory.pageRequest(cookie), this.session.callOptions())
+  nextKeySetPage (cookie: Uint8Array | string | undefined, options = this.session.callOptions()): ClientReadableStream<BytesValue> {
+    return this.client.nextKeySetPage(this.requestFactory.pageRequest(cookie), options)
   }
 
   /**

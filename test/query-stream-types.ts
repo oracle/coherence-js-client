@@ -6,7 +6,7 @@
  */
 
 import {
-  Filters, InverseComparator, type MapEntry, type NamedMap, type QueryStreamOptions
+  Filters, InverseComparator, type MapEntry, type NamedMap, type QueryIterator, type QueryStreamOptions
 } from '../lib'
 
 export function check (map: NamedMap<number, string | null>, signal: AbortSignal) {
@@ -19,4 +19,21 @@ export function check (map: NamedMap<number, string | null>, signal: AbortSignal
   // @ts-expect-error The keySet RPC has no comparator.
   map.streamKeys(Filters.always(), { comparator: options.comparator })
   return { entries, keys, values }
+}
+
+export async function page (map: NamedMap<number, string | null>, signal: AbortSignal): Promise<void> {
+  const entries = await map.entries()
+  const rows: QueryIterator<MapEntry<number, string | null>> = entries.iterator({ signal })
+  await rows.close()
+  await (await map.keys())[Symbol.asyncIterator]().return()
+  await (await map.values()).iterator().close()
+  for await (const row of entries) {
+    const key: number = row.key
+    const value: string | null = row.value
+    if (key && value) break
+  }
+  await map.streamKeys().close()
+  await map.streamValues().return()
+  // @ts-expect-error A paged query cannot request a comparator.
+  entries.iterator({ comparator: new InverseComparator() })
 }

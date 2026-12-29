@@ -9,6 +9,42 @@ import type { ClientReadableStream } from '@grpc/grpc-js'
 import { addAbortListener } from 'node:events'
 
 /**
+ * A single, lazy query. Closing also interrupts a pending next() and makes
+ * subsequent reads return done. Async iteration closes on an early break.
+ */
+export interface QueryIterator<T> extends AsyncGenerator<T, void> {
+  close (): Promise<void>
+  return (value?: void | PromiseLike<void>): Promise<IteratorResult<T, void>>
+}
+
+/** @internal Interrupt the current read before queuing the generator's return. */
+export function queryIterator<T> (start: (signal: AbortSignal) => AsyncIterable<T>, external?: AbortSignal): QueryIterator<T> {
+  const stop = new AbortController()
+  const signal = external ? AbortSignal.any([external, stop.signal]) : stop.signal
+  const closed = Symbol('closed')
+  async function * iterate (): AsyncGenerator<T, void> {
+    try {
+      signal.throwIfAborted()
+      for await (const row of start(signal)) {
+        signal.throwIfAborted()
+        yield row
+      }
+    } catch (error) {
+      // A caller's AbortSignal must retain its reason. Only an explicit
+      // iterator close translates to normal exhaustion.
+      if (error !== closed) throw error
+    }
+  }
+  const rows = iterate()
+  const finish = rows.return.bind(rows)
+  const retire = (value?: void | PromiseLike<void>) => {
+    stop.abort(closed)
+    return finish(value)
+  }
+  return Object.assign(rows, { return: retire, async close () { await retire() } })
+}
+
+/**
  * Pull directly from grpc-js's object-mode Readable. There is no second queue.
  * grpc-js pushes EOF and then emits a non-OK status as an error. Node's default
  * async iterator can throw that error before yielding previously received rows.

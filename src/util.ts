@@ -5,10 +5,8 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
-import { ClientReadableStream } from '@grpc/grpc-js'
-import { BytesValue } from 'google-protobuf/google/protobuf/wrappers_pb'
+import type { QueryIterator } from './query-stream'
 import { aggregator } from './aggregators'
-import { event } from './events'
 import { extractor } from './extractors'
 import { filter } from './filters'
 import { deserializeKey, serializeKey } from './key-identity'
@@ -21,7 +19,6 @@ import {
   ContainsKeyRequest,
   ContainsValueRequest,
   DestroyRequest, Entry,
-  EntryResult,
   EntrySetRequest,
   GetAllRequest,
   GetRequest,
@@ -502,6 +499,12 @@ export namespace util {
     [Symbol.iterator] (): IterableIterator<T>
   }
 
+  /** The unfiltered cache collection. Each iteration owns its own paged query. */
+  export interface PagedRemoteSet<T> extends RemoteSet<T>, AsyncIterable<T> {
+    iterator (options?: { signal?: AbortSignal }): QueryIterator<T>
+    [Symbol.asyncIterator] (): QueryIterator<T>
+  }
+
   /**
    * A PagedSet provides the ability to page through the contents of a
    * cache a `page` at a time vs obtaining the entire result set.
@@ -511,7 +514,13 @@ export namespace util {
    * @typeParam T  depending on the implementation, `T` may be equivalent to `K`, `V`, or `MapEntry<K, V>`
    */
   abstract class PagedSet<K, V, T>
-    implements RemoteSet<T> {
+    implements PagedRemoteSet<T> {
+    abstract iterator (options?: { signal?: AbortSignal }): QueryIterator<T>
+
+    [Symbol.asyncIterator] (): QueryIterator<T> {
+      return this.iterator()
+    }
+
     /**
      * Logical identifier for page types.
      */
@@ -607,8 +616,8 @@ export namespace util {
      *
      * @return an async iterator for paging
      */
-    [Symbol.asyncIterator] () {
-      return new PageAdvancer(new KeySetHelper(this.namedCache))
+    iterator (options: { signal?: AbortSignal } = {}) {
+      return this.namedCache.pagedKeys(options.signal)
     }
   }
 
@@ -656,8 +665,8 @@ export namespace util {
      *
      * @return an async iterator for paging
      */
-    [Symbol.asyncIterator] () {
-      return new PageAdvancer(new EntrySetHelper(this.namedCache))
+    iterator (options: { signal?: AbortSignal } = {}) {
+      return this.namedCache.pagedEntries(options.signal)
     }
   }
 
@@ -705,259 +714,9 @@ export namespace util {
      *
      * @return an async iterator for paging
      */
-    [Symbol.asyncIterator] () {
-      return new PageAdvancer(new ValueSetHelper(this.namedCache))
+    iterator (options: { signal?: AbortSignal } = {}) {
+      return this.namedCache.pagedValues(options.signal)
     }
-  }
-
-  /**
-   * Helper for streaming cache entries.
-   */
-  class EntrySetHelper<K, V>
-    implements IStreamedDataHelper<EntryResult, MapEntry<K, V>> {
-    private namedCache: NamedCacheClient<K, V>
-
-    /**
-     * Constructs a new EntrySetHelper.
-     *
-     * @param namedCache  the backing {@link NamedCache}
-     */
-    constructor (namedCache: NamedCacheClient<K, V>) {
-      this.namedCache = namedCache
-    }
-
-    /**
-     * @inheritDoc
-     */
-    extractCookie (e: EntryResult): Cookie {
-      return e.getCookie()
-    }
-
-    /**
-     * @inheritDoc
-     */
-    handleEntry (e: EntryResult): MapEntry<K, V> {
-      const serializer = this.namedCache.getRequestFactory().serializer
-      const entry = new NamedCacheEntry<K, V>(e.getKey_asU8(), e.getValue_asU8(), serializer)
-      // Validate paged keys before yielding an entry. Values stay lazy.
-      if (serializer.format === 'pof') void entry.key
-      return entry
-    }
-
-    /**
-     * @inheritDoc
-     */
-    loadNextPage (cookie: Cookie): ClientReadableStream<EntryResult> {
-      return this.namedCache.nextEntrySetPage(cookie)
-    }
-  }
-
-  /**
-   * Helper for streaming cache values.
-   */
-  class ValueSetHelper<K, V>
-    implements IStreamedDataHelper<EntryResult, V> {
-    private namedCache: NamedCacheClient<K, V>
-
-    /**
-     * Constructs a new ValueSetHelper.
-     *
-     * @param namedCache  the backing {@link NamedCache}
-     */
-    constructor (namedCache: NamedCacheClient<K, V>) {
-      this.namedCache = namedCache
-    }
-
-    /**
-     * @inheritDoc
-     */
-    extractCookie (e: EntryResult): Cookie {
-      return e.getCookie()
-    }
-
-    /**
-     * @inheritDoc
-     */
-    handleEntry (e: EntryResult): V {
-      return this.namedCache.getRequestFactory().serializer.deserialize(e.getValue_asU8())
-    }
-
-    /**
-     * @inheritDoc
-     */
-    loadNextPage (cookie: Cookie): ClientReadableStream<EntryResult> {
-      return this.namedCache.nextEntrySetPage(cookie)
-    }
-  }
-
-  /**
-   * Helper for streaming cache keys.
-   */
-  class KeySetHelper<K, V>
-    implements IStreamedDataHelper<BytesValue, K> {
-    private namedCache: NamedCacheClient<K, V>
-
-    /**
-     * Constructs a new KeySetHelper.
-     *
-     * @param namedCache  the backing {@link NamedCache}
-     */
-    constructor (namedCache: NamedCacheClient<K, V>) {
-      this.namedCache = namedCache
-    }
-
-    /**
-     * @inheritDoc
-     */
-    extractCookie (e: BytesValue): Cookie {
-      return e.getValue()
-    }
-
-    /**
-     * @inheritDoc
-     */
-    handleEntry (e: BytesValue): K {
-      return deserializeKey(this.namedCache.getRequestFactory().serializer, e.getValue_asU8())
-    }
-
-    /**
-     * @inheritDoc
-     */
-    loadNextPage (cookie: Cookie): ClientReadableStream<EntryResult> {
-      // @ts-ignore
-      return this.namedCache.nextKeySetPage(cookie)
-    }
-  }
-
-  /**
-   * PageAdvancer is responsible for loading pages of entries on demand.
-   *
-   * @typeParam K  the cache key type
-   * @typeParam V  the cache value type
-   * @typeParam R  the raw key/value type
-   * @typeParam T  the type after R has been deserialized
-   */
-  class PageAdvancer<K, V, R, T> {
-
-    /**
-     * Flag indicating all entries have been processed.
-     */
-    private exhausted: boolean
-
-    /**
-     * Raw entries from the proxy.
-     */
-    private data: R[]
-
-    /**
-     * Opaque cookie for page boundaries.
-     */
-    private cookie: Cookie
-
-    /**
-     * Helper responsible for loading data.
-     */
-    private helper: IStreamedDataHelper<R, T>
-
-    /**
-     * Constructs a new `PageAdvancer`.
-     *
-     * @param helper  the {@link IStreamedDataHelper} responsible for loading data from the cache
-     */
-    constructor (helper: IStreamedDataHelper<R, T>) {
-      this.exhausted = false
-      this.helper = helper
-      this.data = []
-    }
-
-    /**
-     * Return the next entry in the page, loading additional entries as needed.
-     *
-     * @return a `Promise` returning an object with a `value` field containing the cache value.
-     *         The return value may also include a flag, `done`, which signals no further entries to process
-     */
-    async next (): Promise<{ done?: boolean, value?: T }> {
-      const self = this
-      if (self.data.length == 0) {
-        if (!self.exhausted) {
-          self.data = await self.loadNextPage()
-          return self.next()
-        } else {
-          return Promise.resolve({done: true})
-        }
-      } else {
-        return Promise.resolve({value: self.helper.handleEntry(self.data.shift())})
-      }
-    }
-
-    /**
-     * Loads the next page of data.
-     *
-     * @return the next page of entries from the cache
-     */
-    private loadNextPage (): Promise<R[]> {
-      const self = this
-
-      let firstEntry = true
-      const data: R[] = []
-
-      return new Promise((resolve, reject) => {
-        const call = self.helper.loadNextPage(self.cookie)
-
-        call.on(event.RequestStateEvent.DATA, function (r: R) {
-          if (firstEntry) {
-            firstEntry = false
-            self.cookie = self.helper.extractCookie(r)
-          } else {
-            // delete entry.cookie;
-            data.push(r)
-          }
-        })
-
-        call.on(event.RequestStateEvent.COMPLETE, function () {
-          self.exhausted = (self.cookie == null || self.cookie.length == 0)
-          resolve(data)
-        })
-
-        call.on(event.RequestStateEvent.ERROR, function (err) {
-          console.log('Error: ' + err)
-          reject(err)
-        })
-      })
-    }
-  }
-
-  /**
-   * Streaming data helper; allows loading of cache entries in pages.
-   */
-  interface IStreamedDataHelper<R, T> {
-
-    /**
-     * Extract the cookie, if any, from the provided raw value.
-     *
-     * @param raw  the raw value from which to extract the cookie from
-     *
-     * @return the extracted cookie, if any
-     */
-    extractCookie (raw: R): Cookie;
-
-    /**
-     * Performs the steps necessary to provide a readable value from the raw bytes.
-     *
-     * @param raw  the raw bytes of the value
-     *
-     * @return the re-constructed value from the raw bytes
-     */
-    handleEntry (raw: R | undefined): T;
-
-    /**
-     * Loads the next page of cache entries.
-     *
-     * @param req
-     *
-     * @return a {@link ClientReadableStream} to stream the next page of cache entries
-     */
-    loadNextPage (req: Cookie): ClientReadableStream<R>;
   }
 
   /**
@@ -1028,12 +787,6 @@ export namespace util {
       return this._value
     }
   }
-
-  /**
-   * Type alias for page cookies.
-   * @internal
-   */
-  type Cookie = Uint8Array | string | undefined;
 
   export interface Comparator {
     '@class': string;
