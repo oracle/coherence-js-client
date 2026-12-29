@@ -84,6 +84,9 @@ jobs:
     - name: Check the near cache and continuous query cache APIs
       if: matrix.coherence-version == '27.01-SNAPSHOT'
       run: node_modules/.bin/tsc -p test
+    - name: Check generated declarations with matching Node types
+      if: matrix.coherence-version == '27.01-SNAPSHOT'
+      run: bash bin/test-declarations.sh
     - name: Check out the pinned Java S1, S2 and S3 fixtures
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:

@@ -26,6 +26,8 @@
     "nyc": "^18.0.0",
     "typescript": "^6.0",
     "@types/node": "^22",
+    "@types-node24/node": "npm:@types/node@24.2.1",
+    "@types-node26/node": "npm:@types/node@26.6.12",
     "typedoc": "0.28.20"
   },
   "scripts": {
