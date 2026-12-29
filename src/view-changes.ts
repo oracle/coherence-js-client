@@ -171,9 +171,15 @@ export class ViewObservers {
   index<K, R> (bytes: number, maxBytes?: number): ViewIndex<K, R> {
     const index = new ProjectionIndex(limit(maxBytes ?? this.maxBytes), this.keys, this.serializer,
       () => this.indexes.delete(index))
-    const handle = index.open<K, R>(this.image!, this.generation, bytes)
+    index.build(this.image!, bytes)
     this.indexes.add(index)
-    return handle
+    return Object.freeze({
+      generation: this.generation,
+      get closed () { return index.closed },
+      get residentBytes () { return index.residentBytes },
+      keys: (value: R | null) => index.lookup<K>(value),
+      close: () => index.close()
+    })
   }
 
   prepareIndexes (bytes: number): void {

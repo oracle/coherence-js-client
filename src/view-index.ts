@@ -36,19 +36,14 @@ export class ProjectionIndex {
   constructor (private readonly budget: number, private readonly keySpace: KeySpace,
                private readonly serializer: util.Serializer, private detach?: () => void) {}
 
-  open<K, R> (image: ReadonlyMap<KeyIdentity, Buffer>, generation: number, bytes: number): ViewIndex<K, R> {
+  build (image: ReadonlyMap<KeyIdentity, Buffer>, bytes: number): void {
     this.prepare(bytes)
     this.check()
     for (const [key, value] of image) this.add(key, value)
-    const index = this
-    return Object.freeze({
-      generation,
-      get closed () { return !!index.failure },
-      get residentBytes () { return index.bytes },
-      keys: (value: R | null) => this.lookup<K>(value),
-      close: () => this.close()
-    })
   }
+
+  get closed (): boolean { return !!this.failure }
+  get residentBytes (): number { return this.bytes }
 
   close (reason = new Error('View index is closed')): void {
     if (this.failure) return
@@ -63,7 +58,7 @@ export class ProjectionIndex {
     if (this.failure) throw this.failure
   }
 
-  private lookup<K> (value: unknown): readonly K[] {
+  lookup<K> (value: unknown): readonly K[] {
     this.check()
     const label = encodeProjection(this.serializer, value).toString('latin1')
     // Both the result codec and registered key readers can retire the image.
