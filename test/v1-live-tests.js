@@ -34,3 +34,19 @@ it('reads v0 writes over a v1 CacheService stream on the session channel', async
     await session.close()
   }
 })
+
+it('shares the session channel with a public JSON queue', async function () {
+  this.timeout(15000)
+  const session = new Session()
+  try {
+    const queue = await session.getQueue(randomUUID())
+    assert.equal((await queue.offerTail('ready')).succeeded, true)
+    assert.equal(await queue.peekHead(), 'ready')
+    assert.equal(await queue.pollHead(), 'ready')
+    assert.equal(await queue.pollHead(), null)
+    await queue.destroy()
+    assert.equal(queue.destroyed, true)
+  } finally {
+    await session.close()
+  }
+})

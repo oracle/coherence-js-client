@@ -14,7 +14,7 @@ existing generation script.
 
 ## Behavior
 
-- One lazy stream per session, service, scope and format shares the session's
+- Each lazy stream for a session, service, scope and format shares the session's
   gRPC channel and credentials. Each stream sends Init with desired and minimum
   protocol 1. A failed negotiation affects that service alone. A status such
   as UNIMPLEMENTED can also indicate a rejected serializer. No service or
@@ -34,6 +34,12 @@ existing generation script.
   without replay. A fresh lookup opens a new generation and resources must be
   ensured again. Session shutdown cancels streams before closing the channel.
 
+The [JSON queue API](../../README.md#json-queues) keeps live handles by
+scope and name. After a peer destroy, an existing QueueService may still
+return the retired ID. New acquisitions switch to a fresh subChannel.
+The old one drains its remaining handles and pending replies. A lifecycle
+event alone never completes an operation.
+
 The bindings are internal. Public cache APIs keep using v0. The
 [Java interoperability checks](../../test/conformance/README.md#v1-service-transport)
-exercise queues and topics through test-only requests.
+also exercise test-only deque, topic and POF requests.

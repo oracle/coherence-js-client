@@ -9,7 +9,7 @@ import { type CallOptions, status } from '@grpc/grpc-js'
 import type { Session } from '../session'
 import { decode, encode, type Envelope, openStream, type Payload, type Protocol, type Reply, type SubChannel } from './protocol'
 
-const MAX_PENDING = 256
+export const MAX_PENDING = 256
 const MAX_BUFFERED_BYTES = 16 * 1024 * 1024
 const INIT = '1'
 
@@ -32,12 +32,12 @@ interface Request {
   cleanup: () => void
 }
 
-function timeout (operation: string) {
+export function timeout (operation: string) {
   return Object.assign(new Error(operation + ' deadline exceeded'), { code: status.DEADLINE_EXCEEDED })
 }
 
 // setTimeout treats delays beyond a signed 32-bit integer as one millisecond.
-function alarm (deadline: number, expire: () => void): () => void {
+export function alarm (deadline: number, expire: () => void): () => void {
   if (deadline === Infinity) return () => {}
   let timer: NodeJS.Timeout
   function schedule () {
@@ -189,7 +189,7 @@ export class Service {
       if (response.response !== 'message') throw new Error('Invalid v1 event envelope')
       const event = decode(this.protocol, response.message)
       if (event.type === 'Message') throw new Error('Unexpected v1 response without a request ID')
-      this.events.get(event.target)?.dispatch(event)
+      this.dispatch(event)
       return
     }
     const request = this.pending.get(id)
@@ -224,6 +224,17 @@ export class Service {
         return
       default:
         throw new Error('Unexpected v1 envelope')
+    }
+  }
+
+  protected dispatch (event: Reply): void {
+    this.events.get(event.target)?.dispatch(event)
+  }
+
+  /** Withdraw unsent work for a retired resource. Dispatched calls still need their own terminal. */
+  protected withdraw (target: number): void {
+    for (const [id, request] of this.pending) {
+      if (request.queued && request.target === target) this.reject(id, new Error('Resource retired before dispatch'))
     }
   }
 

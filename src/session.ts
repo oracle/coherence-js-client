@@ -19,6 +19,7 @@ import {PathLike, readFileSync} from 'fs'
 import {event} from './events'
 
 import {NearCacheGroup} from './near-cache'
+import {Queues, QueueType, type NamedQueue, type QueueOptions} from './named-queue'
 import {closeServices} from './v1/transport'
 import {NamedCache, NamedCacheClient, NamedMap} from './named-cache-client'
 import {util} from './util'
@@ -504,6 +505,7 @@ export class Session
    * that the keys are of the form <cache_name>:<serialization_format>.
    */
   private caches = new Map<string, NamedCacheClient>()
+  private readonly queues = new Queues(this)
   private readonly groups = new Map<string, { fronts: NearCacheGroup, handles: Set<NamedCacheClient> }>()
 
   /**
@@ -792,6 +794,12 @@ export class Session
     return this.getCache(name, format) as NamedMap<K, V>
   }
 
+  /** Acquire a shared JSON FIFO or paged queue over gRPC v1 in the session scope. */
+  async getQueue<V> (name: string, type: QueueType = QueueType.FIFO, options: QueueOptions = {}): Promise<NamedQueue<V>> {
+    if (this.markedForClose || this._closed) throw new Error('Session is closing')
+    return this.queues.get<V>(name, type, options)
+  }
+
   /**
    * Close the {@link Session}.
    */
@@ -801,6 +809,7 @@ export class Session
     }
 
     this.markedForClose = true
+    this.queues.close()
     closeServices(this)
     for (const entry of this.caches.entries()) {
       await entry[1].release()
