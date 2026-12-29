@@ -6,7 +6,7 @@ the network transport.
 
 ### Features
 * Familiar `Map`-like interface for manipulating entries
-* [JSON FIFO and paged queues](#json-queues) over gRPC v1
+* [JSON FIFO and paged queues](#json-queues) and [deques](#double-ended-queues) over gRPC v1
 * [Near caches](#near-caches) for repeated single-key and bulk reads
 * [Read-only Continuous Query Caches](#continuous-query-caches) for local reads of a filtered result
 * Cluster-side querying and aggregation of map entries
@@ -119,10 +119,10 @@ const values = await scores.values(high, new SafeComparator())
 ### JSON queues
 
 Use `await session.getQueue(name)` for FIFO or pass `QueueType.Paged` for a
-paged queue. Both use gRPC v1 QueueService on the session channel. A JSON
-session and a proxy with QueueService are required. Cache operations on the
-same session continue to use v0. POF queues, deques, topics and per-offer
-expiry are outside this API.
+paged queue. Use `await session.getDeque(name)` for a double-ended queue.
+All three require a JSON session and a proxy with gRPC v1 QueueService.
+Cache operations on the same session continue to use v0. POF messaging,
+topics and per-offer expiry are outside this API.
 
 ```js
 import { Session, QueueType } from '@oracle/coherence'
@@ -169,6 +169,46 @@ try {
   proxy ID bound to the name. New acquisitions use a fresh stream while
   sibling handles and pending calls finish on the original one. A lost
   stream retires all its handles. Closing the session closes every stream.
+
+#### Double-ended queues
+
+`await session.getDeque(name, options)` and
+`await session.getQueue(name, QueueType.Deque, options)` share a
+`NamedDeque<V>` in the same session and scope. It supports all queue methods
+plus `offerHead`, `peekTail` and `pollTail`. Requesting a different kind for
+a live name fails and leaves the original handle usable.
+
+This example assumes an empty deque and a single caller.
+
+```js
+import { Session } from '@oracle/coherence'
+
+const session = new Session()
+try {
+  const jobs = await session.getDeque('work')
+  const normal = await jobs.offerTail('normal')
+  if (!normal.succeeded) throw new Error(normal.reason)
+  const urgent = await jobs.offerHead('urgent')
+  if (!urgent.succeeded) throw new Error(urgent.reason)
+  console.log(await jobs.peekTail()) // 'normal', still in the deque
+  console.log(await jobs.pollHead()) // 'urgent'
+  console.log(await jobs.pollTail()) // 'normal'
+  console.log(await jobs.pollTail()) // null
+  await jobs.release()
+} finally {
+  await session.close()
+}
+```
+
+Each successful `offerHead` puts its value before the current first item.
+Await each operation when order matters. A peek reserves nothing, so another
+reader may take that item before a poll. Both ends use the same null, capacity,
+deadline and cancellation rules. A lost reply can leave an offer or poll
+applied on the server. Check the outcome before issuing another mutation.
+
+`release()` preserves remote data. After a `destroyed` event or stream loss,
+use `getDeque` again for a new handle. A peer destroy moves new acquisitions
+to a fresh stream and leaves other active queues on their original stream.
 
 ### Range filters
 

@@ -84,16 +84,132 @@ describe('JSON named queues', () => {
 
   it('checks names, format, type and cancellation before opening a stream', async () => {
     await assert.rejects(session.getQueue('  '), /name/)
-    await assert.rejects(session.getQueue('jobs', 'Deque'), /type/)
+    await assert.rejects(session.getQueue('jobs', 'Unknown'), /type/)
     await assert.rejects(session.getQueue('jobs', undefined, { signal: AbortSignal.abort() }), { name: 'AbortError' })
     await assert.rejects(session.getQueue('jobs', undefined, { deadline: new Date(0) }), /deadline/)
     const pof = new Session({ format: 'pof' })
     try {
       await assert.rejects(pof.getQueue('jobs'), /JSON/)
+      await assert.rejects(pof.getDeque('jobs'), /JSON/)
     } finally {
       await pof.close()
     }
     assert.equal(streams.length, 0)
+  })
+
+  it('shares one deque ensure and keeps the reverse operations off FIFO and paged handles', async () => {
+    const direct = session.getDeque('jobs')
+    const byKind = session.getQueue('jobs', QueueType.Deque)
+    const [s] = streams
+    await assert.rejects(session.getQueue('jobs'), /Conflicting/)
+    s.start()
+    assert.equal(s.requests.length, 1)
+    assert.deepEqual(unpack(wire + 'EnsureQueueRequest', s.requests[0].message), { queue: 'jobs', type: 'Deque' })
+    s.answer('EnsureQueue', 1)
+    const q = await direct
+    assert.equal(await byKind, q)
+    assert.equal(q.type, QueueType.Deque)
+    await assert.rejects(session.getQueue('jobs', QueueType.Paged), /Conflicting/)
+    const fifo = await acquire('fifo', 2)
+    const paged = await acquire('paged', 3, QueueType.Paged)
+    for (const handle of [fifo, paged]) {
+      for (const op of ['offerHead', 'peekTail', 'pollTail']) assert.equal(handle[op], undefined)
+      await assert.rejects(session.getDeque(handle.name), /Conflicting/)
+    }
+    await q.release()
+    await assert.rejects(q.offerHead('late'), /no longer active/)
+    await assert.rejects(session.getQueue('jobs'), /Conflicting/)
+    assert.equal(s.requests.length, 3)
+    assert.notEqual(await acquire('jobs', 1, QueueType.Deque), q)
+  })
+
+  it('retains exact signed head indices, falsy elements and declined offers', async () => {
+    const q = await acquire('jobs', 7, QueueType.Deque)
+    const [s] = streams
+    for (const value of [null, undefined, NaN, { toJSON: () => null }]) {
+      await assert.rejects(q.offerHead(value), /null/)
+    }
+    assert.equal(s.requests.length, 1)
+    for (const [value, index] of [[false, '-9007199254740993'], [0, '0'], ['', '-1']]) {
+      const offer = q.offerHead(value)
+      const request = s.requests.at(-1)
+      assert.equal(request.queueId, 7)
+      assert.equal(codec.deserialize(unpack('google.protobuf.BytesValue', request.message).value), value)
+      s.answer('OfferHead', 7, pack(wire + 'QueueOfferResult', { succeeded: true, index }))
+      assert.deepEqual(await offer, { succeeded: true, index: BigInt(index) })
+      const row = pack('coherence.common.v1.OptionalValue', { present: true, value: codec.serialize(value) })
+      const peek = q.peekTail()
+      s.answer('PeekTail', 7, row)
+      assert.equal(await peek, value)
+      const poll = q.pollTail()
+      s.answer('PollTail', 7, row)
+      assert.equal(await poll, value)
+    }
+    for (const [index, reason] of [['-9223372036854775808', 'capacity'], ['0', 'rejected']]) {
+      const offer = q.offerHead('declined')
+      s.answer('OfferHead', 7, pack(wire + 'QueueOfferResult', { succeeded: false, index }))
+      assert.deepEqual(await offer, { succeeded: false, reason })
+    }
+  })
+
+  it('does not dispatch expired operations or confuse late cancelled tail data with another reader', async () => {
+    const q = await acquire('jobs', 1, QueueType.Deque)
+    const [s] = streams
+    const cancelled = { signal: AbortSignal.abort() }
+    await assert.rejects(q.offerHead('not sent', cancelled), { name: 'AbortError' })
+    await assert.rejects(q.peekTail(cancelled), { name: 'AbortError' })
+    await assert.rejects(q.pollTail({ deadline: Date.now() - 1 }), /deadline/)
+    assert.equal(s.requests.length, 1)
+    const controller = new AbortController()
+    const poll = q.pollTail({ signal: controller.signal })
+    const old = s.last('PollTail')
+    controller.abort()
+    await assert.rejects(poll, { name: 'AbortError' })
+    const next = q.pollHead()
+    s.reply(old, 1, pack('coherence.common.v1.OptionalValue', { present: true, value: codec.serialize('late') }))
+    s.end(old)
+    s.answer('PollHead', 1, pack('coherence.common.v1.OptionalValue', { present: false }))
+    assert.equal(await next, null)
+    assert.deepEqual(s.requests.map(r => r.type), ['EnsureQueue', 'PollTail', 'PollHead'])
+  })
+
+  it('isolates a replacement deque from an old stream with the same ID and a pending tail poll', async () => {
+    const q = await acquire('jobs', 1, QueueType.Deque)
+    const sibling = await acquire('keep', 2)
+    const [s] = streams
+    const poll = q.pollTail()
+    const id = s.last('PollTail')
+    let notifications = 0
+    q.on('destroyed', handle => { if (handle === q && handle.destroyed) notifications++ })
+    s.event(1)
+    assert.equal(notifications, 1)
+    const fresh = await acquire('jobs', 1, QueueType.Deque)
+    assert.equal(streams.length, 2)
+    assert.equal(await session.getQueue('keep'), sibling)
+    s.event(1)
+    await sibling.release()
+    assert.equal(s.cancelled, 0)
+    s.fail(id)
+    await assert.rejects(poll, /denied/)
+    assert.equal(s.cancelled, 1)
+    assert.equal(await session.getDeque('jobs'), fresh)
+    assert.ok(fresh.active)
+    assert.equal(notifications, 1)
+    assert.deepEqual(s.requests.map(r => r.type), ['EnsureQueue', 'EnsureQueue', 'PollTail'])
+  })
+
+  it('never replays ambiguous head offers or tail polls after stream loss', async () => {
+    const q = await acquire('jobs', 1, QueueType.Deque)
+    const [s] = streams
+    const offer = q.offerHead('value')
+    const poll = q.pollTail()
+    s.emit('end')
+    await Promise.all([assert.rejects(offer, /ended/), assert.rejects(poll, /ended/)])
+    assert.ok(q.released && !q.destroyed)
+    const fresh = await acquire('jobs', 1, QueueType.Deque)
+    assert.notEqual(fresh, q)
+    assert.deepEqual(s.requests.map(r => r.type), ['EnsureQueue', 'OfferHead', 'PollTail'])
+    assert.deepEqual(streams[1].requests.map(r => r.type), ['EnsureQueue'])
   })
 
   it('shares one ensure with independent cancellation, deadlines and kind checks', async () => {
