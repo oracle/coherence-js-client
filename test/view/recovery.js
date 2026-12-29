@@ -41,7 +41,7 @@ async function duringGap (cache, view, write) {
     await reset
     assert.equal(view.state, 'recovering')
     assert.equal(view.metrics.lastCause, 'listener-reset')
-    assert.throws(() => view.entries(), /not synchronized/)
+    assert.throws(() => view[Symbol.asyncIterator](), /not synchronized/)
     await write()
   } finally {
     cache.client.waitForReady = wait

@@ -802,10 +802,19 @@ try {
 }
 ```
 
-- Reads are synchronous and local. `get` returns `undefined` for absence and
+If you need membership only, use `await cache.keyView(predicate, options)`.
+The returned `ContinuousKeySet<K>` supports `size`, `has(key)`, `keys()` and
+`for await (const key of view)`. It requests lite membership events and runs
+filtered key queries for both loading and repair. It stores only key identities,
+so you can track a matching key even without a local binding for its POF value.
+A change that stays inside the predicate needs no repair. There is no value
+lookup on this view. A later backing cache read can observe a different state.
+Both view kinds share the lifecycle, limits and iteration rules below.
+
+- Reads are synchronous and local. On a value view, `get` returns `undefined` for absence and
   `null` for a present null. `has` distinguishes those cases. Changing a returned
   key or value leaves the view unchanged. Write through the backing cache.
-- `view.entries()` and `for await ... of view` capture the current generation.
+- `view.entries()`, `keyView.keys()` and async iteration capture the current generation.
   The first advance snapshots its row references. Ordinary updates leave this
   iteration stable. A reset or close invalidates the iterator, so discard any
   partial result and start a new iteration after `await view.whenReady()` succeeds.
@@ -843,7 +852,7 @@ each transition. A `reset` event carries the snapshot at the start of recovery.
 | --- | --- |
 | `state` | `ready`, `recovering`, `closed` or `failed` |
 | `residentEntries` | Published rows, zero while unavailable |
-| `residentBytes` | ASCII key identities including cache prefix and base64, plus encoded values |
+| `residentBytes` | ASCII key identities including cache prefix and base64, plus any retained value bytes |
 | `pendingKeys` | Distinct keys queued or in flight, counting a repeated key once |
 | `resyncCount` | Successful full reloads after the initial load |
 | `lastCause` | Most recent recovery trigger or capacity failure, initially `undefined` |

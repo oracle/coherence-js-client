@@ -4,7 +4,8 @@ Use a [near reader](README.md#near-caches) for repeated key lookups. A miss
 goes to the server. Eviction is normal, so the resident keys cannot answer
 a query about the whole cache. For local membership, size and iteration over
 a filtered result, use a [continuous query cache](README.md#continuous-query-caches).
-It keeps matching keys and values together, rejects reads during recovery
+Choose `cache.keyView(predicate)` to keep matching keys alone or
+`cache.view(predicate)` to retain values too. Each rejects reads during recovery
 and fails if it cannot retain the complete result within its limits.
 
 ## Ownership and event coverage
@@ -31,6 +32,14 @@ interest. Adaptive selection would need equivalent coverage during a switch.
 Ignoring synthetic events can hide expiry. Without listeners, stale values
 can survive until local expiration. JS offers all-entry invalidation only.
 
+## Membership tracking
+
+The keys-only view subscribes to deletes and departures (mask `0x14`), then
+inserts and arrivals (`0x09`). Both requests ask for lite events. The client
+ignores any extra value payloads from a shared full subscription. After both
+acknowledgements it loads keys, then rechecks membership for keys that changed
+during the scan. All repairs and reloads use filtered key queries.
+
 ## Extend options for separate review
 
 Java's `MapViewBuilder` and the C++ and .NET Extend `ViewBuilder` expose
@@ -41,7 +50,6 @@ enabled by the current view API.
 
 | Option | Required behavior | Server dependency |
 | --- | --- | --- |
-| Keys only | Keep a complete, bounded set of encoded keys. Reconcile membership on changes, expiry and recovery. A value lookup would be asynchronous and would recheck the predicate, including the distinction between absence and a stored null. | Existing filtered key and entry queries and lite events can support this. Membership alone cannot guarantee a later value still matches. |
 | Projected values | Evaluate membership on the original entry. Apply the same frozen projection to the initial image, updates and repair results. Retain the key, allow null projections and reject failed conversions before publishing a batch. | A local projection can use today's full values. Reducing wire traffic requires a compatible projection on server queries and events, including repairs. |
 | Local queries | Operate on one committed generation, preserving typed key identity, nulls, duplicate values and explicit ordering. Reject unsupported local expressions. Stop an iterator if its generation retires. | A bounded client-side scan needs no new RPC. Java-only methods and custom comparators cannot run locally without matching implementations. |
 | Local indexes | Publish each index together with the rows it covers. Charge it to the memory budget, rebuild on recovery and check indexed results against scans. Keep local index ownership separate from `cache.addIndex()`, which targets the server. | Local maintenance needs no protocol change. Managing a shared server index would need its own lifetime contract. |

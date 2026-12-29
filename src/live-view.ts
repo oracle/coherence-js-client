@@ -12,7 +12,7 @@ import { event, notify } from './events'
 import type { filter } from './filters'
 import type { NamedCacheClient } from './named-cache-client'
 import type { util } from './util'
-import { limit, ViewCapacityError, ViewGeneration, ViewInvalidation, ViewOverloadError } from './view-generation'
+import { limit, ViewCapacityError, ViewGeneration, ViewInvalidation, type ViewMode, ViewOverloadError } from './view-generation'
 import { ViewPredicate } from './view-predicate'
 
 const { DESTROYED, RELEASED } = event.MapLifecycleEvent
@@ -46,15 +46,16 @@ export class LiveView<K, V> {
   private publishedAt = 0
 
   static start<K, V> (cache: NamedCacheClient<K, V>, serializer: util.Serializer, lifecycle: EventEmitter,
-                      predicate: filter.Filter, options: ViewOptions = {}): LiveView<K, V> {
-    const view = new LiveView(cache, serializer, lifecycle, predicate, options)
+                      predicate: filter.Filter, options: ViewOptions = {}, mode: ViewMode = 'entries'): LiveView<K, V> {
+    const view = new LiveView(cache, serializer, lifecycle, predicate, options, mode)
     view.armDeadline()
     view.worker = view.run().catch(error => view.stop(error))
     return view
   }
 
   private constructor (private readonly cache: NamedCacheClient<K, V>, private readonly serializer: util.Serializer,
-                       private readonly lifecycle: EventEmitter, predicate: filter.Filter, options: ViewOptions) {
+                       private readonly lifecycle: EventEmitter, predicate: filter.Filter, options: ViewOptions,
+                       private readonly mode: ViewMode) {
     const { signal, verifyIntervalMillis, ...limits } = options
     signal?.throwIfAborted()
     this.timeout = limit(limits.timeoutMillis ?? 30000)
@@ -114,7 +115,7 @@ export class LiveView<K, V> {
 
   private async run (): Promise<void> {
     while (!this.signal.aborted) {
-      const generation = new ViewGeneration(this.cache, this.serializer, this.lifecycle, this.predicate, this.options)
+      const generation = new ViewGeneration(this.cache, this.serializer, this.lifecycle, this.predicate, this.options, this.mode)
       this.active = generation
       const reset = addAbortListener(generation.signal, () => this.withdraw(generation))
       try {

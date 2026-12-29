@@ -31,7 +31,7 @@ export type ViewState = 'ready' | 'recovering' | 'closed' | 'failed'
 export interface ViewMetrics {
   readonly state: ViewState
   readonly residentEntries: number
-  /** Sum of ASCII key identity lengths and encoded value lengths. */
+  /** Sum of ASCII key identity lengths and any retained value bytes. */
   readonly residentBytes: number
   /** Distinct queued and in-flight keys, including during synchronization. */
   readonly pendingKeys: number
@@ -44,20 +44,13 @@ export interface ViewMetrics {
 export type ViewEvent = 'state' | 'reset'
 export type ViewListener = (metrics: ViewMetrics) => void
 
-/**
- * A local, read-only, eventually consistent view. Reads throw during recovery
- * and after termination. Keys and values returned to callers are detached.
- * A present null is distinct from an absent key.
- */
-export interface ContinuousQueryCache<K, V> extends AsyncIterable<readonly [K, V | null]> {
+/** Local membership reads throw during recovery and after termination. */
+export interface ViewMembership<K> {
   readonly state: ViewState
   readonly ready: boolean
   readonly metrics: ViewMetrics
   readonly size: number
   has (key: K): boolean
-  get (key: K): V | null | undefined
-  /** Iterate one local image. A reset or close invalidates outstanding iterators. */
-  entries (): AsyncIterableIterator<readonly [K, V | null]>
   /** Wait for a complete image. This does not flush pending events. */
   whenReady (): Promise<void>
   /** Observe state changes or the withdrawal of an image for recovery. */
@@ -69,22 +62,35 @@ export interface ContinuousQueryCache<K, V> extends AsyncIterable<readonly [K, V
   close (): Promise<void>
 }
 
-// Capture the generation at entries() time, even if next() is called later.
-async function * iterate<K, V> (rows: Iterable<[K, V]>): AsyncIterableIterator<readonly [K, V]> {
+/** A local read-only set. Iteration returns detached keys and never loads values. */
+export interface ContinuousKeySet<K> extends ViewMembership<K>, AsyncIterable<K> {
+  /** Iterate one local image. A reset or close invalidates outstanding iterators. */
+  keys (): AsyncIterableIterator<K>
+}
+
+/**
+ * A local, read-only, eventually consistent view. Keys and values returned
+ * to callers are detached. A present null is distinct from an absent key.
+ */
+export interface ContinuousQueryCache<K, V> extends ViewMembership<K>, AsyncIterable<readonly [K, V | null]> {
+  get (key: K): V | null | undefined
+  /** Iterate one local image. A reset or close invalidates outstanding iterators. */
+  entries (): AsyncIterableIterator<readonly [K, V | null]>
+}
+
+// Capture the generation at iterator creation, even if next() is called later.
+async function * iterate<T> (rows: Iterable<T>): AsyncIterableIterator<T> {
   for await (const row of rows) yield row
 }
 
 /** @internal Keep the mutable cache, emitter and worker out of the public object. */
-function readOnly<K, V> (live: LiveView<K, V>): ContinuousQueryCache<K, V> {
-  const view: ContinuousQueryCache<K, V> = {
+function membership<K, V> (live: LiveView<K, V>): ViewMembership<K> {
+  const view: ViewMembership<K> = {
     get state () { return live.state },
     get ready () { return live.ready },
     get metrics () { return live.metrics },
     get size () { return live.current.size },
     has: key => live.current.has(key),
-    get: key => live.current.get(key),
-    entries: () => iterate(live.entries()),
-    [Symbol.asyncIterator]: () => view.entries(),
     whenReady: () => live.whenReady(),
     on (type, listener) {
       live.events.on(type, listener)
@@ -101,18 +107,33 @@ function readOnly<K, V> (live: LiveView<K, V>): ContinuousQueryCache<K, V> {
     removeListener: (type, listener) => view.off(type, listener),
     close: () => live.close()
   }
-  return Object.freeze(view)
+  return view
+}
+
+async function ready<K, V, T> (live: LiveView<K, V>, view: T): Promise<T> {
+  try {
+    while (!live.ready) await live.whenReady()
+    return Object.freeze(view)
+  } catch (error) {
+    await live.close()
+    throw error
+  }
 }
 
 /** @internal */
 export async function openView<K, V> (cache: NamedCacheClient<K, V>, predicate: filter.Filter,
                                       options?: ViewOptions): Promise<ContinuousQueryCache<K, V>> {
   const live = cache.createView(predicate, options)
-  try {
-    while (!live.ready) await live.whenReady()
-    return readOnly(live)
-  } catch (error) {
-    await live.close()
-    throw error
-  }
+  const entries = () => iterate<readonly [K, V | null]>(live.entries())
+  return ready(live, Object.assign(membership(live), {
+    get: (key: K) => live.current.get(key), entries, [Symbol.asyncIterator]: entries
+  }))
+}
+
+/** @internal */
+export async function openKeyView<K, V> (cache: NamedCacheClient<K, V>, predicate: filter.Filter,
+                                         options?: ViewOptions): Promise<ContinuousKeySet<K>> {
+  const live = cache.createView(predicate, options, 'keys')
+  const keys = () => iterate(live.current.keys())
+  return ready(live, Object.assign(membership(live), { keys, [Symbol.asyncIterator]: keys }))
 }
