@@ -498,6 +498,12 @@ try {
   data during ordinary repairs. An acknowledged write can precede its event.
   `whenReady()` waits for a usable view and cannot guarantee read-your-writes.
   Use a fresh server query when the result must reflect a completed write.
+- To repair the view, the client queries the server for up to 256 changed keys
+  at a time under one deadline. It stages all chunks before updating the view.
+  POF restrictions retain the type of each validated key, including numeric
+  width, signed zero, Binary and registered records. JSON restrictions use
+  strings, booleans and 32-bit integers. A batch containing another supported
+  JSON key uses one full filtered query and applies only the requested rows.
 - A detected event gap, truncate or repair failure withdraws the image. Reads
   throw while `recovering`. The client rebuilds from the server and signals
   `ready` after reconciliation. Events have no replay guarantee. Silent losses

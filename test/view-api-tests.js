@@ -11,14 +11,59 @@ const assert = require('node:assert/strict')
 const { getEventListeners, once } = require('node:events')
 const { setImmediate: tick } = require('node:timers/promises')
 const { describe, it } = require('mocha')
-const { event, Filters } = require('../lib')
+const { event, Filters, pof } = require('../lib')
 const { PofContext } = require('../lib/pof-context')
-const { fixture } = require('./view/fixture')
+const { fixture, json } = require('./view/fixture')
 
 const all = Filters.always()
 const { RESET } = event.ListenerLifecycleEvent
 const { TRUNCATED } = event.MapLifecycleEvent
 const sizeOf = row => row.identity.length + row.valueBytes.length
+
+async function checkChunks (serializer, key) {
+  const { cache, row, dirty, queries } = fixture(serializer)
+  const before = row(key(0), 12)
+  const after = row(key(0), 20000)
+  const first = Promise.withResolvers()
+  const second = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  const finish = Promise.withResolvers()
+  cache.read = async function * (pass) {
+    if (pass === 1) yield before
+    if (pass === 2) yield row(key(0), 1200)
+    if (pass === 3) {
+      first.resolve()
+      await resume.promise
+    }
+    if (pass === 4) {
+      second.resolve()
+      await finish.promise
+      yield after
+    }
+  }
+  const view = await cache.view(all, { maxDirtyKeys: 257 })
+  const initial = view.metrics
+  assert.deepEqual(initial, {
+    state: 'ready', residentEntries: 1, residentBytes: sizeOf(before),
+    pendingKeys: 0, resyncCount: 0, lastCause: undefined
+  })
+  for (let i = 0; i < 257; i++) dirty(key(i))
+  await first.promise
+  dirty(key(0))
+  assert.deepEqual(view.metrics, { ...initial, pendingKeys: 257 })
+  resume.resolve()
+  await second.promise
+  assert.equal(view.get(key(0)), 12)
+  assert.deepEqual(view.metrics, { ...initial, pendingKeys: 1 })
+  finish.resolve()
+  await tick()
+  assert.deepEqual(view.metrics, { ...initial, residentBytes: sizeOf(after) })
+  assert.equal(view.get(key(0)), 20000)
+  assert.deepEqual(queries.map(q => q.keys?.size), [undefined, 256, 1, 1])
+  assert.deepEqual(queries[2].keys, new Set([key(256)]))
+  assert.deepEqual(queries[3].keys, new Set([key(0)]))
+  await view.close()
+}
 
 describe('Public read-only continuous query cache', () => {
   it('waits for the initial repair, exposes only local reads and owns both sides of every row', async () => {
@@ -73,48 +118,11 @@ describe('Public read-only continuous query cache', () => {
     await view.close()
   })
 
-  it('reports only committed bytes and discards an answer dirtied again during chunk two', async () => {
-    const { cache, row, dirty, queries } = fixture()
-    const before = row(0, 12)
-    const after = row(0, 20000)
-    const first = Promise.withResolvers()
-    const second = Promise.withResolvers()
-    const resume = Promise.withResolvers()
-    const finish = Promise.withResolvers()
-    cache.read = async function * (pass) {
-      if (pass === 1) yield before
-      if (pass === 2) yield row(0, 1200)
-      if (pass === 3) {
-        first.resolve()
-        await resume.promise
-      }
-      if (pass === 4) {
-        second.resolve()
-        await finish.promise
-        yield after
-      }
-    }
-    const view = await cache.view(all, { maxDirtyKeys: 257 })
-    const initial = view.metrics
-    assert.deepEqual(initial, {
-      state: 'ready', residentEntries: 1, residentBytes: sizeOf(before),
-      pendingKeys: 0, resyncCount: 0, lastCause: undefined
-    })
-    for (let i = 0; i < 257; i++) dirty(i)
-    await first.promise
-    dirty(0)
-    assert.deepEqual(view.metrics, { ...initial, pendingKeys: 257 })
-    resume.resolve()
-    await second.promise
-    assert.equal(view.get(0), 12)
-    assert.deepEqual(view.metrics, { ...initial, pendingKeys: 1 })
-    finish.resolve()
-    await tick()
-    assert.deepEqual(view.metrics, { ...initial, residentBytes: sizeOf(after) })
-    assert.equal(view.get(0), 20000)
-    assert.deepEqual(queries.map(q => q.keys?.size), [undefined, 256, 1, 1])
-    await view.close()
-  })
+  it('reports only committed bytes and discards an answer dirtied again during chunk two', () =>
+    checkChunks(json, i => i))
+
+  it('retains committed POF values and bytes when a typed key changes during chunk two', () =>
+    checkChunks(new PofContext(), i => new pof.Int16(i)))
 
   it('fences iteration across resets, rejects all unsynchronized reads and signals recovery', async () => {
     const { cache, row } = fixture()
