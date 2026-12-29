@@ -47,6 +47,15 @@ export async function check (cache: NamedCache<number, string>, options: ViewOpt
   view.metrics.resyncCount++
   // @ts-expect-error No arbitrary event names.
   view.on('insert', () => {})
+  const stream = view.changes({ maxPending: 300, maxBytes: 4096, signal: options.signal })
+  for await (const change of stream) {
+    if (change.kind === 'update') console.log(change.key.toFixed(), change.oldValue?.length, change.newValue?.length)
+    // @ts-expect-error The synchronized marker has no row.
+    if (change.kind === 'synchronized') console.log(change.key)
+    // @ts-expect-error A deletion has no new value.
+    if (change.kind === 'delete') console.log(change.newValue)
+  }
+  await stream.close()
   await view.close()
   const keys: ContinuousKeySet<number> = await cache.keyView(Filters.present(), options)
   const cursor: AsyncIterableIterator<number> = keys.on('reset', listener).keys()
@@ -57,10 +66,17 @@ export async function check (cache: NamedCache<number, string>, options: ViewOpt
   keys.entries()
   // @ts-expect-error No mutations.
   keys.add(1)
+  for await (const change of keys.changes()) {
+    // @ts-expect-error No values on keys-only changes.
+    if (change.kind === 'insert') console.log(change.newValue)
+  }
   await keys.close()
   const projected = await cache.projectedView(Filters.present(), text => text === null ? null : text.length, options)
   const length: number | null | undefined = projected.get(1)
   console.log(length)
+  for await (const change of projected.changes()) {
+    if (change.kind === 'insert') console.log(change.generation, change.newValue?.toFixed())
+  }
   // @ts-expect-error The retained value is the projection.
   projected.get(1)?.toUpperCase()
   // @ts-expect-error A stored null can match the predicate.

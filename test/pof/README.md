@@ -388,6 +388,12 @@ expiry removes the key. They also project a large Account within a small
 resident budget, exercise separate Integer and Long keys in POF, and check
 sibling membership after the projected view closes.
 
+The [local change checks](view-changes-live-tests.js) subscribe to value,
+keys-only and projected views with a second writer. They compare old and new
+values, unchanged results, present null, predicate exits, expiry, overflow
+and replay after a held disconnect. Each check verifies that the local
+subscriptions leave the existing server routes in place.
+
 The [recovery scenarios](../view/recovery.js) compare the live image to fresh server
 queries after writes settle. They interrupt the reader's real event stream three times,
 hold reconnect until writes complete, and require a new snapshot before reads resume.
