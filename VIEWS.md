@@ -1,0 +1,53 @@
+# Local readers and continuous query caches
+
+Use a [near reader](README.md#near-caches) for repeated key lookups. A miss
+goes to the server. Eviction is normal, so the resident keys cannot answer
+a query about the whole cache. For local membership, size and iteration over
+a filtered result, use a [continuous query cache](README.md#continuous-query-caches).
+It keeps matching keys and values together, rejects reads during recovery
+and fails if it cannot retain the complete result within its limits.
+
+## Ownership and event coverage
+
+Every call to `cache.near()` or `cache.encoded().near()` creates a reader
+with its own memory limits, expiration, in-flight work and counters. Typed
+reads decode independent values. Encoded reads return immutable POF frames.
+A reader can close while another reader or a view keeps working on the same
+cache. Both APIs are read-only. Send writes through the backing cache.
+
+Readers on the same handle share an acknowledged all-entry subscription.
+Even a key with no resident value needs event coverage while a read is in
+flight. Lite events suffice to discard an entry or a pending load. Full
+events requested by another subscriber still cause invalidation. Changing
+delivery modes can interrupt coverage, so affected readers clear their
+entries and stop admitting results before the unsubscribe leaves the client.
+A failed replacement requires a confirmed rollback or fresh registration.
+Closing a reader during reconnect removes it from the set to restore.
+
+Java's `CachingMap` also supports listening only for resident keys, adaptive
+selection, logical events and no listeners. Listening per key would require
+an ACK before each first read and coordination between eviction and renewed
+interest. Adaptive selection would need equivalent coverage during a switch.
+Ignoring synthetic events can hide expiry. Without listeners, stale values
+can survive until local expiration. JS offers all-entry invalidation only.
+
+## Extend options for separate review
+
+Java's `MapViewBuilder` and the C++ and .NET Extend `ViewBuilder` expose
+key-only and value modes and a mapping extractor. Their continuous query
+caches can support local indexes and writes under some configurations.
+The following are design boundaries for possible JS extensions. None is
+enabled by the current view API.
+
+| Option | Required behavior | Server dependency |
+| --- | --- | --- |
+| Keys only | Keep a complete, bounded set of encoded keys. Reconcile membership on changes, expiry and recovery. A value lookup would be asynchronous and would recheck the predicate, including the distinction between absence and a stored null. | Existing filtered key and entry queries and lite events can support this. Membership alone cannot guarantee a later value still matches. |
+| Projected values | Evaluate membership on the original entry. Apply the same frozen projection to the initial image, updates and repair results. Retain the key, allow null projections and reject failed conversions before publishing a batch. | A local projection can use today's full values. Reducing wire traffic requires a compatible projection on server queries and events, including repairs. |
+| Local queries | Operate on one committed generation, preserving typed key identity, nulls, duplicate values and explicit ordering. Reject unsupported local expressions. Stop an iterator if its generation retires. | A bounded client-side scan needs no new RPC. Java-only methods and custom comparators cannot run locally without matching implementations. |
+| Local indexes | Publish each index together with the rows it covers. Charge it to the memory budget, rebuild on recovery and check indexed results against scans. Keep local index ownership separate from `cache.addIndex()`, which targets the server. | Local maintenance needs no protocol change. Managing a shared server index would need its own lifetime contract. |
+| Entry events and transformations | Derive insert, update and delete from committed membership changes. Preserve presence separately from null, bound queues and signal a reset if continuity is lost. Repairs can coalesce changes. | Local notifications can use the existing committed state. Complete mutation history needs replay support. v0 has no expiry flag, and server transformations need verified wire support. |
+| Write-through | Require explicit opt-in on an untransformed view. Check membership and proposed values on the owner, preserve conditional results and invalidate after uncertain outcomes. Never replay an ambiguous write. | A read followed by a separate write races concurrent changes. Each operation needs a verified atomic server processor or new server support. Projected values have no general inverse. |
+
+Any extension would keep the current rules for independent closure, bounded
+state and recovery. The backing cache remains usable after closing a reader
+or a view.

@@ -1659,15 +1659,15 @@ export class NamedCacheClient<K = any, V = any>
     return this.mutate(keys, () => this.promisify<T>(logic))
   }
 
-  // A read can start before dispatch or while the outcome is unknown. Even
-  // a rejected write may have committed, so retire both sets of fills.
+  // Revoke old fills and prevent admission until the terminal outcome,
+  // including conditional failures and ambiguous timeouts.
   private async mutate<T> (keys: (() => Uint8Array[]) | undefined, send: () => Promise<T>): Promise<T> {
     if (!this.active) throw new Error('Cache is inactive')
-    this.fronts?.invalidate(this.keySpace, keys)
+    const finish = this.fronts?.begin(this.keySpace, keys)
     try {
       return await send()
     } finally {
-      this.fronts?.invalidate(this.keySpace, keys)
+      finish?.()
     }
   }
 

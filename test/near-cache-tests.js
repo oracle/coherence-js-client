@@ -323,6 +323,33 @@ describe('Invalidating near cache', () => {
     await near.close()
   })
 
+  it('aborts one reader including shared fills and direct JSON bypasses', async () => {
+    const { cache, single, bulk, listeners } = fixture()
+    const controller = new AbortController()
+    const first = await cache.near({ signal: controller.signal })
+    const other = await cache.near()
+    const pending = [first.get('a'), first.get('a'), first.get(new Date(0)), first.getAll([new Date(0)])]
+    const checks = pending.map(read => assert.rejects(read, /closed/))
+    const sibling = other.get('a')
+    assert.equal(single.length, 3)
+    controller.abort()
+    assert.ok(first.closed)
+    assert.ok(!other.closed)
+    await first.close()
+    await Promise.all(checks)
+    assert.equal(first.stats.bypasses, 2)
+    assert.equal(listeners.size, 1)
+    single[0].found(0)
+    single[1].found(1)
+    bulk[0].end()
+    single[2].found(2)
+    assert.equal(await sibling, 2)
+    assert.equal(await other.get('a'), 2)
+    assert.equal(other.stats.hits, 1)
+    assert.equal(first.stats.residentBytes, 0)
+    await other.close()
+  })
+
   for (const cause of ['close', RELEASED, DESTROYED]) {
     it('retires queued and active reads on ' + cause + ' without leaking listeners', async () => {
       const { cache, single, listeners } = fixture()
