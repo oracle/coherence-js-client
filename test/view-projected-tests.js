@@ -119,7 +119,7 @@ describe('Locally projected continuous views', () => {
     assert.equal(selectors.length, 0)
     cache.read = () => [row(1, 12)]
     for (const project of [() => undefined, async () => 1, async () => { throw new Error('async') },
-      () => NaN, () => ({ lost: undefined }), () => new Date()]) {
+      () => Number.NaN, () => ({ lost: undefined }), () => new Date()]) {
       await assert.rejects(cache.projectedView(all, project), /View projection failed/)
       assert.equal(cache.listener, undefined)
     }
