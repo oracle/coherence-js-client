@@ -12,6 +12,22 @@ const { Session, Filters, Extractors, SafeComparator, InverseComparator } = requ
 
 const alphabetical = (a, b) => a.localeCompare(b)
 
+async function checkClose (cache, open, method, data) {
+  for (const consume of [false, true]) {
+    const rows = open()
+    if (consume) assert.equal((await rows.next()).done, false)
+    await rows.close()
+    await rows.close()
+    assert.deepEqual(await Array.fromAsync(rows), [])
+    assert.equal(await cache.get('b'), 'same')
+  }
+  const all = await Array.fromAsync(open())
+  assert.equal(all.length, data.size)
+  if (method === 'keys') assert.deepEqual(all.sort(alphabetical), [...data.keys()])
+  if (method === 'entries') assert.deepEqual(new Map(all.map(e => [e.key, e.value])), data)
+  if (method === 'values') assert.deepEqual(all.sort(), [null, 'same', 'same'])
+}
+
 for (const format of ['json', 'pof']) {
   for (const storage of ['pof', 'java']) {
     describe(format + ' query streams on ' + storage + ' storage', function () {
@@ -47,19 +63,7 @@ for (const format of ['json', 'pof']) {
           const pages = await cache[method]()
           const stream = 'stream' + method[0].toUpperCase() + method.slice(1)
           for (const open of [() => pages.iterator(), () => cache[stream]()]) {
-            for (const consume of [false, true]) {
-              const rows = open()
-              if (consume) assert.equal((await rows.next()).done, false)
-              await rows.close()
-              await rows.close()
-              assert.deepEqual(await Array.fromAsync(rows), [])
-              assert.equal(await cache.get('b'), 'same')
-            }
-            const all = await Array.fromAsync(open())
-            assert.equal(all.length, data.size)
-            if (method === 'keys') assert.deepEqual(all.sort(alphabetical), [...data.keys()])
-            if (method === 'entries') assert.deepEqual(new Map(all.map(e => [e.key, e.value])), data)
-            if (method === 'values') assert.deepEqual(all.sort(), [null, 'same', 'same'])
+            await checkClose(cache, open, method, data)
           }
         }
       })

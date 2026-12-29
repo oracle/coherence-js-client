@@ -5,7 +5,6 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
-
 const assert = require('node:assert/strict')
 const { Readable } = require('node:stream')
 const { setImmediate: tick } = require('node:timers/promises')
@@ -50,6 +49,10 @@ function stub (method, serializer = new util.JSONSerializer()) {
   return { cache, ready, calls, header, row }
 }
 
+function send (call, ...messages) {
+  for (const message of messages) call.push(message)
+}
+
 async function drain (rows, method) {
   const all = []
   for await (const value of rows) all.push(method === 'entries' ? [value.key, value.value] : value)
@@ -68,13 +71,11 @@ describe('Closing paged queries', () => {
         assert.equal(calls.length, 0)
         const first = rows.next()
         await tick()
-        calls[0].push(header(more))
-        calls[0].push(null)
+        send(calls[0], header(more), null)
         await tick()
         assert.deepEqual(calls[0].cookie, Buffer.alloc(0))
         assert.deepEqual(calls[1].cookie, more)
-        calls[1].push(header(Buffer.of(42)))
-        calls[1].push(row('a', null))
+        send(calls[1], header(Buffer.of(42)), row('a', null))
         assert.equal((await first).done, false)
         calls[1].push(null)
         await tick()
@@ -87,7 +88,7 @@ describe('Closing paged queries', () => {
         for (const pair of items) calls[2].push(row(...pair))
         calls[2].push(null)
         assert.deepEqual(await rest, method === 'entries' ? items : items.map(e => e[method === 'keys' ? 0 : 1]))
-        assert.deepEqual(ready, Array(3).fill(+deadline))
+        assert.deepEqual(ready, new Array(3).fill(+deadline))
         assert.equal(options, 1)
         assert.ok(calls.every(c => c.options.deadline === deadline && !c.cancelled))
         assert.equal((await rows.next()).done, true)
@@ -100,12 +101,10 @@ describe('Closing paged queries', () => {
       const first = rows.next()
       await tick()
       const [call] = calls
-      call.push(header(more))
-      call.push(row('a', 1))
+      send(call, header(more), row('a', 1))
       assert.equal((await first).done, false)
       const failure = new Error('partial query')
-      call.push(row('b', 2))
-      call.push(null)
+      send(call, row('b', 2), null)
       call.emit('error', failure)
       const second = await rows.next()
       assert.equal(second.done, false)
@@ -137,9 +136,7 @@ describe('Closing paged queries', () => {
       assert.equal(calls[0].cancelled, 1)
       calls[0].emit('data', row('late', 'late'))
       calls[0].emit('end')
-      calls[1].push(header())
-      calls[1].push(row('ok', 42))
-      calls[1].push(null)
+      send(calls[1], header(), row('ok', 42), null)
       assert.equal((await other).done, false)
       assert.equal((await sibling.next()).done, true)
       assert.equal(calls[1].cancelled, 0)
@@ -155,16 +152,18 @@ describe('Closing paged queries', () => {
         const first = rows.next()
         await tick()
         const [call] = calls
-        call.push(header(more))
-        call.push(row('a', 0))
-        call.push(row('b', false))
-        call.push(row('c', null))
+        send(call, header(more), row('a', 0), row('b', false), row('c', null))
         assert.equal((await first).done, false)
         if (abort) {
           controller.abort(reason)
           await assert.rejects(rows.next(), err => err === reason)
         } else {
-          for await (const item of rows) { assert.notEqual(item, null); break }
+          let consumed = 0
+          for await (const item of rows) {
+            consumed++
+            if (item != null) break
+          }
+          assert.equal(consumed, 1)
         }
         await tick()
         assert.equal(call.cancelled, 1)
@@ -179,8 +178,7 @@ describe('Closing paged queries', () => {
       const rows = (await cache[method]()).iterator()
       const next = rows.next()
       await tick()
-      calls[0].push(header(more))
-      calls[0].push(null)
+      send(calls[0], header(more), null)
       await tick()
       calls[1].push(null)
       await assert.rejects(next, /Missing query page header/)
@@ -198,8 +196,7 @@ describe('Closing paged queries', () => {
       await tick()
       let ready
       cache.client.waitForReady = (_, done) => { ready = done }
-      calls[0].push(header(more))
-      calls[0].push(null)
+      send(calls[0], header(more), null)
       await tick()
       if (abort) {
         controller.abort()
