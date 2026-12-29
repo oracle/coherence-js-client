@@ -199,8 +199,8 @@ export class ViewObservers {
     })
   }
 
-  private subscribe<T> (options: ViewChangeOptions = {}, decode: (change: Change) => T): ViewSubscription<T | Marker> {
-    const { signal, maxPending, maxBytes } = options
+  private subscribe<T> (options: ViewChangeOptions | undefined, decode: (change: Change) => T): ViewSubscription<T | Marker> {
+    const { signal, maxPending, maxBytes } = options ?? {}
     const count = maxPending === undefined ? this.maxEntries + 2 : limit(maxPending)
     const queue = new ChangeQueue(this, count, limit(maxBytes ?? this.maxBytes))
     let started = false

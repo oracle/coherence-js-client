@@ -33,7 +33,7 @@ describe('Committed local view changes', () => {
     const { cache, row, dirty, selectors } = fixture()
     const key = { id: 1 }
     let value = 'before'
-    cache.read = () => value === undefined ? [] : [row(key, value)]
+    cache.read = () => [row(key, value)]
     const view = await cache.view(all)
     const first = view.changes()
     value = null
@@ -54,7 +54,7 @@ describe('Committed local view changes', () => {
     await expect(second, 'update', update)
     dirty(key)
     await settle(view)
-    value = undefined
+    cache.read = () => []
     dirty(key)
     const removed = await expect(first, 'delete', { key, oldValue: ['now'] })
     removed.oldValue.push('extra')
@@ -177,10 +177,12 @@ describe('Committed local view changes', () => {
     const aborted = view.changes({ signal: AbortSignal.abort(new Error('cancelled before start')) })
     await assert.rejects(aborted.next(), /cancelled before start/)
     const early = view.changes()
+    const seen = []
     for await (const item of early) {
-      assert.equal(item.kind, 'synchronized')
-      break
+      seen.push(item.kind)
+      if (item.kind === 'synchronized') break
     }
+    assert.deepEqual(seen, ['synchronized'])
     assert.equal(early.closed, true)
     for (const stop of ['close', 'return', 'abort', 'parent']) {
       const controller = new AbortController()
