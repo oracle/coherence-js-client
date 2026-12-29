@@ -38,7 +38,7 @@ describe('Local near-cache mutations without listener assistance', () => {
     ['replaceMapping', cache => cache.replaceMapping('a', 41, 42)],
     ['invoke', cache => cache.invoke('a', Processors.nop())]
   ]) {
-    it(method + ' invalidates all local fronts before dispatch and again on completion', async () => {
+    it(method + ' invalidates readers and bypasses the affected key through completion', async () => {
       const { cache, single, change } = fixture()
       const front = await cache.near()
       const other = await cache.near()
@@ -60,7 +60,9 @@ describe('Local near-cache mutations without listener assistance', () => {
       single[3].found(1)
       assert.equal(await race, 1)
       change('a')
-      assert.equal(front.stats.invalidations, 2)
+      assert.equal(front.stats.invalidations, 1)
+      assert.equal(front.stats.bypasses, 1)
+      assert.equal(other.stats.bypasses, 1)
       assert.equal(front.stats.residentEntries, 1)
       assert.equal(other.stats.residentEntries, 0)
       assert.equal(await front.get('b'), 0)
@@ -77,11 +79,69 @@ describe('Local near-cache mutations without listener assistance', () => {
     callbacks[0](null, previous)
     await first
     await fill(front, single, 'a', 1)
+    assert.equal(front.stats.residentEntries, 0)
     callbacks[1](new Error('deadline exceeded'))
     await assert.rejects(second, /deadline/)
     await fill(front, single, 'a', 2)
-    assert.equal(front.stats.invalidations, 1)
+    assert.equal(front.stats.invalidations, 0)
+    assert.equal(front.stats.bypasses, 1)
     await front.close()
+  })
+
+  it('tracks overlapping writes for late readers without blocking unrelated keys', async () => {
+    const { cache, single, bulk } = fixture()
+    const first = await cache.near()
+    const callbacks = hold(cache, 'putAll')
+    const input = new Map([['a', 42]])
+    const one = cache.setAll(input)
+    const two = cache.setAll(input)
+    input.clear()
+    const late = await cache.near()
+    const third = cache.setAll(new Map([['c', 3]]))
+    callbacks[0](null)
+    await one
+    const pending = late.getAll(['a', 'b', 'c'])
+    for (const key of bulk[0].keys) bulk[0].data(key, 1)
+    bulk[0].end()
+    assert.equal((await pending).size, 3)
+    assert.equal(late.stats.bypasses, 2)
+    assert.equal(late.stats.residentEntries, 1)
+    assert.equal(await late.get('b'), 1)
+    await fill(first, single, 'a', 1)
+    assert.equal(first.stats.residentEntries, 0)
+    callbacks[1](new Error('deadline'))
+    await assert.rejects(two, /deadline/)
+    await fill(late, single, 'a', 42)
+    await fill(late, single, 'c', 1)
+    assert.equal(late.stats.residentEntries, 2)
+    assert.equal(late.stats.bypasses, 3)
+    callbacks[2](null)
+    await third
+    await fill(late, single, 'c', 3)
+    assert.equal(await late.get('a'), 42)
+    assert.equal(late.stats.hits, 2)
+    await Promise.all([first.close(), late.close()])
+  })
+
+  it('bypasses across first attachment and bounds large mutation reservations', async () => {
+    const { cache, single } = fixture()
+    const callbacks = hold(cache, 'putAll')
+    const first = cache.setAll(new Map([['a', 1]]))
+    const late = await cache.near()
+    await fill(late, single, 'a', 0)
+    assert.equal(late.stats.bypasses, 1)
+    callbacks[0](null)
+    await first
+    await fill(late, single, 'a', 1)
+    const large = cache.setAll(new Map(Array.from({ length: 257 }, (_, n) => [n, n])))
+    assert.equal(late.stats.residentEntries, 0)
+    await fill(late, single, 'a', 1)
+    assert.equal(late.stats.bypasses, 2)
+    callbacks[1](null)
+    await large
+    await fill(late, single, 'a', 1)
+    assert.equal(await late.get('a'), 1)
+    await late.close()
   })
 
   it('captures putAll wire keys once and fences a delayed bulk read on failure', async () => {
@@ -127,6 +187,7 @@ describe('Local near-cache mutations without listener assistance', () => {
       const done = cache.invokeAll(...args)
       assert.equal(front.stats.residentEntries, 0)
       await fill(front, single, 'b', 4)
+      assert.equal(front.stats.residentEntries, 0)
       stream.emit('error', new Error('lost stream'))
       await assert.rejects(done, /lost stream/)
       assert.equal(front.stats.residentEntries, 0)
@@ -162,6 +223,7 @@ describe('Local near-cache mutations without listener assistance', () => {
       assert.equal(sibling.stats.residentEntries, 0)
       assert.equal(pof.stats.residentEntries, 1)
       await fill(sibling, json.single, 'other', 13)
+      assert.equal(sibling.stats.residentEntries, 0)
       callbacks[0](null, previous)
       await done
       assert.equal(sibling.stats.residentEntries, 0)

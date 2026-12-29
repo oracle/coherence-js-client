@@ -395,7 +395,8 @@ await map.forEach((value, key) => console.log(key + ': ' + value))
 Use `await cache.near()` to keep frequently read entries in memory. It opens
 an independent read handle on a `NamedCache` or `NamedMap`. The ordinary handle
 continues to send reads, writes and queries to the server. JSON and POF are
-supported. The only mode is `invalidate`.
+supported. The only mode is `invalidate`. See [Local readers and views](VIEWS.md)
+for how the two APIs differ and which Extend options are still under consideration.
 
 ```js
 const scores = session.getCache('scores')
@@ -418,6 +419,8 @@ The example shows the defaults. Limits are positive integers.
 - Creation waits for the server to acknowledge an all-entry lite listener.
   Insert, update, delete and expiry events invalidate affected keys. A shared
   listener can request full values. The near cache ignores event values.
+  Changing between lite and full delivery clears the affected readers before
+  unsubscribe. Reads bypass them until the replacement or rollback is acknowledged.
 - `get` returns `null` on a miss. `getOrDefault` uses the default only on
   absence. `getAll` returns only present keys, including stored nulls.
   The cache retains neither misses, caller defaults nor failed responses.
@@ -437,21 +440,27 @@ The example shows the defaults. Limits are positive integers.
 - Writes through the same session invalidate affected keys before dispatch
   and again on completion, including conditional failures and timeouts.
   This covers bulk operations, entry processors and encoded POF writes.
-  Clear, truncate and processors with unknown keys flush the whole front.
-  A write through another format of the same cache also flushes the front.
+  Each reader bypasses affected keys until the last overlapping write settles.
+  That includes readers opened while a write is in progress. Clear, truncate,
+  unknown processor targets and writes through another format flush the whole
+  front. The client also uses whole-front bypass when the first reader joins
+  mid-write or tracking another batch could exceed 256 pending write keys.
 - **Visibility is eventual.** Remote writes become visible as events arrive.
   An overlapping read can still return an earlier value. Invalidation prevents
   a delayed reply from warming the cache. A timed-out write may commit later,
   and silent event loss can leave stale data until local expiration.
   Use `scores.get(key)` for an authoritative read.
-- `close()` releases just this front and is safe to repeat. Release of the
-  backing handle, cache destruction and session close retire its fronts.
+- `close()` releases just this reader and is safe to repeat. Pass an
+  `AbortSignal` as `signal` to cancel opening or close the reader. Once
+  `near.closed` is true, pending loads and further reads reject. Sibling
+  readers keep their own limits, statistics and subscriptions. Release of
+  the backing handle, cache destruction and session close retire its readers.
   Reopening a cache with the same name starts with a fresh front.
 
 Each read of `near.stats` returns an immutable snapshot for this handle.
 `hits` and `misses` count eligible lookups per key, deduplicating stable
 keys within a bulk request. Joining an outstanding load counts as a miss.
-`bypasses` counts reads while the subscription is unavailable and JSON keys
+`bypasses` counts reads during gaps and overlapping writes, plus JSON keys
 without stable identities. These reads do not count as misses.
 `evictions`, `expirations` and `invalidations` count resident entries
 removed by capacity, local TTL and invalidation respectively. Discarding
@@ -587,7 +596,8 @@ JavaScript object overhead, caller-owned copies and references retained by open
 iterators. Finish or break out of iterations promptly.
 
 See the runnable [JavaScript](test/view/example.js) and [TypeScript](test/view/example.mts)
-examples and [write churn comparison](test/view/README.md).
+examples and [write churn comparison](test/view/README.md). The
+[view design notes](VIEWS.md) compare the current API with Java and Extend.
 
 #### Aggregation
 

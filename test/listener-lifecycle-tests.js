@@ -10,8 +10,10 @@ const { EventEmitter, getEventListeners } = require('node:events')
 const { setImmediate: tick } = require('node:timers/promises')
 const { afterEach, describe, it } = require('mocha')
 const { event, Filters, util } = require('../lib')
+const { NearCacheGroup } = require('../lib/near-cache')
+const { KeySpace } = require('../lib/key-identity')
 const { NamedCacheClient } = require('../lib/named-cache-client')
-const { MapListenerRequest, MapListenerResponse, MapListenerSubscribedResponse,
+const { OptionalValue, MapListenerRequest, MapListenerResponse, MapListenerSubscribedResponse,
   MapListenerUnsubscribedResponse, MapListenerErrorResponse, MapEventResponse } = require('../lib/grpc/messages_pb')
 
 const { RESET, READY } = event.ListenerLifecycleEvent
@@ -71,6 +73,7 @@ describe('Acknowledged v0 listener lifecycle', () => {
     } }
     cache = Object.assign(Object.create(NamedCacheClient.prototype), {
       cacheName: 'events', session, client, serializer: json, internalEmitter: new EventEmitter(),
+      keySpace: new KeySpace(json), fronts: new NearCacheGroup(),
       requestFactory: new util.RequestFactory('events', '', json)
     })
     EventEmitter.call(cache)
@@ -95,6 +98,164 @@ describe('Acknowledged v0 listener lifecycle', () => {
     await done
     return stream.last
   }
+
+  async function nearSetup () {
+    const stream = await setup()
+    stream.ack()
+    stream.onWrite = request => stream.ack(request)
+    let reads = 0
+    cache.client.get = (...args) => args.at(-1)(null, new OptionalValue().setPresent(true).setValue(json.serialize(++reads)))
+    const front = await cache.near()
+    assert.equal(await front.get('key'), 1)
+    assert.equal(await front.get('key'), 1)
+    stream.onWrite = undefined
+    return { stream, front }
+  }
+
+  it('bypasses readers throughout both ACKs of each shared listener mode switch', async () => {
+    const { stream, front } = await nearSetup()
+    const user = listener()
+    let value = 1
+    for (const lite of [false, true]) {
+      const changed = lite ? cache.removeMapListener(user) : cache.addMapListener(user)
+      await tick()
+      assert.equal(stream.last.getSubscribe(), false)
+      assert.equal(front.stats.residentEntries, 0)
+      assert.equal(await front.get('key'), ++value)
+      stream.ack()
+      await tick()
+      assert.equal(stream.last.getSubscribe(), true)
+      assert.equal(stream.last.getLite(), lite)
+      assert.equal(await front.get('key'), ++value)
+      assert.equal(front.stats.residentEntries, 0)
+      stream.ack()
+      await changed
+      assert.equal(await front.get('key'), ++value)
+      assert.equal(await front.get('key'), value)
+    }
+    assert.equal(front.stats.bypasses, 4)
+    assert.equal(front.stats.hits, 3)
+    stream.onWrite = request => stream.ack(request)
+    await front.close()
+  })
+
+  it('resumes readers on a refused unsubscribe or after an acknowledged rollback', async () => {
+    const { stream, front } = await nearSetup()
+    const user = listener()
+    const first = cache.addMapListener(user)
+    await tick()
+    stream.deny()
+    await assert.rejects(first, /denied/)
+    assert.equal(await front.get('key'), 2)
+    assert.equal(await front.get('key'), 2)
+    const second = cache.addMapListener(user)
+    await tick()
+    stream.ack()
+    await tick()
+    stream.deny()
+    await tick()
+    assert.equal(stream.last.getLite(), true)
+    assert.equal(await front.get('key'), 3)
+    assert.equal(front.stats.residentEntries, 0)
+    stream.ack()
+    await assert.rejects(second, /denied/)
+    assert.equal(await front.get('key'), 4)
+    assert.equal(await front.get('key'), 4)
+    assert.equal(stream.cancelled, 0)
+    stream.onWrite = request => stream.ack(request)
+    await front.close()
+  })
+
+  it('retires siblings during reconnect without waiting for transport or the shared ACK', async () => {
+    const { stream, front } = await nearSetup()
+    const second = await cache.near()
+    const survivor = await cache.near()
+    let connect
+    const ready = cache.client.waitForReady
+    cache.client.waitForReady = (_, done) => { connect = done }
+    stream.emit('end')
+    const opening = manager.ensureStream()
+    await front.close()
+    assert.ok(front.closed)
+    cache.client.waitForReady = ready
+    connect()
+    await tick()
+    const next = streams[1]
+    next.ack()
+    await tick()
+    await second.close()
+    assert.equal(await survivor.get('key'), 2)
+    assert.equal(survivor.stats.bypasses, 1)
+    next.ack()
+    assert.equal(await opening, next)
+    assert.equal(next.writes.length, 2)
+    assert.equal(next.cancelled, 0)
+    assert.equal([...manager.groups.values()][0].listeners.size, 1)
+    assert.equal(await survivor.get('key'), 3)
+    assert.equal(await survivor.get('key'), 3)
+    next.update()
+    assert.equal(survivor.stats.residentEntries, 0)
+    next.onWrite = request => next.ack(request)
+    await survivor.close()
+    assert.equal(manager.groups.size, 0)
+  })
+
+  it('unsubscribes the last reader closed mid-restore before reusing its selector', async () => {
+    const { stream, front } = await nearSetup()
+    stream.emit('end')
+    const opening = manager.ensureStream()
+    await tick()
+    const next = streams[1]
+    next.ack()
+    await tick()
+    const pending = next.last
+    await front.close()
+    const replacement = cache.near()
+    next.onWrite = request => next.ack(request)
+    next.ack(pending)
+    await opening
+    const fresh = await replacement
+    assert.deepEqual(next.writes.slice(1).map(request => request.getSubscribe()), [true, false, true])
+    assert.equal(next.writes[2].getFilterid(), pending.getFilterid())
+    assert.equal(manager.routes.size, 1)
+    assert.equal(await fresh.get('key'), 2)
+    await fresh.close()
+    assert.equal(manager.routes.size, 0)
+  })
+
+  it('cancels a queued near reader without touching the outstanding listener', async () => {
+    const stream = await setup()
+    stream.ack()
+    const other = cache.addMapListener(listener(), 'k')
+    await tick()
+    const controller = new AbortController()
+    const pending = cache.near({ signal: controller.signal })
+    controller.abort()
+    await assert.rejects(pending, { name: 'AbortError' })
+    await assert.rejects(cache.near({ signal: controller.signal }), { name: 'AbortError' })
+    assert.equal(stream.cancelled, 0)
+    stream.ack()
+    await other
+    assert.equal(manager.groups.size, 1)
+    assert.equal(stream.writes.length, 2)
+    assert.equal(cache.fronts.stores.size, 0)
+  })
+
+  it('retires a cancelled near subscription and ignores its late ACK', async () => {
+    const stream = await setup()
+    stream.ack()
+    const controller = new AbortController()
+    const pending = cache.near({ signal: controller.signal })
+    await tick()
+    assert.equal(stream.writes.length, 2)
+    controller.abort()
+    await assert.rejects(pending, { name: 'AbortError' })
+    stream.ack()
+    assert.equal(stream.cancelled, 1)
+    assert.equal(manager.groups.size, 0)
+    assert.equal(cache.fronts.stores.size, 0)
+    assert.equal(getEventListeners(controller.signal, 'abort').length, 0)
+  })
 
   it('reads synthetic and priming independently without decoding payloads or inferring expiry', async () => {
     const stream = await setup()

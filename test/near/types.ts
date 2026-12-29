@@ -10,7 +10,7 @@ import type { PofFrame, NamedMap, NearCache, NearCacheOptions, NearCacheStats } 
 // Check the consumer-facing declarations without opening a connection.
 export async function check (map: NamedMap<string, number>): Promise<void> {
   const options: NearCacheOptions = {
-    mode: 'invalidate', maxEntries: 256, maxBytes: 4096, ttlMillis: 10000, maxInFlight: 16
+    mode: 'invalidate', signal: new AbortController().signal, maxEntries: 256, maxBytes: 4096, ttlMillis: 10000, maxInFlight: 16
   }
   const near: NearCache<string, number> = await map.near(options)
   const one: number | null = await near.get('one')
@@ -33,7 +33,9 @@ export async function check (map: NamedMap<string, number>): Promise<void> {
   const raw: NearCache<string, PofFrame> = await map.encoded().near(options)
   const frame: PofFrame | null = await raw.get('one')
   const frames: Map<string, PofFrame> = await raw.getAll(['one'])
-  console.log(frame?.toBuffer(), frames.size)
+  console.log(frame?.toBuffer(), frames.size, raw.closed)
+  // @ts-expect-error Lifetime is managed through close() and the backing handle.
+  near.closed = true
   // @ts-expect-error Typed default values cannot be mixed into encoded reads.
   await raw.getOrDefault('one', 1)
   await raw.close()

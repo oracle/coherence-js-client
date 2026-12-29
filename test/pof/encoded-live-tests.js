@@ -10,17 +10,122 @@ const { randomUUID } = require('node:crypto')
 const { once } = require('node:events')
 const { readFileSync } = require('node:fs')
 const { describe, it } = require('mocha')
-const { Session, event, PofFrame } = require('../../lib')
+const { Session, event, Filters, PofFrame } = require('../../lib')
 const { Account, accountType } = require('./account')
 const manifest = require('./manifest')(readFileSync(process.env.S1_MANIFEST))
 const account = manifest.vectors.find(row => row.id === 'account-v2').framedHex
 const frame = hex => new PofFrame(Buffer.from(hex, 'hex'))
+
+// Pause the replacement transport before INIT. Closing one reader must
+// not depend on this callback, and sibling reads must bypass admission.
+async function holdReconnect (cache, peer, listener, first, survivor, raw) {
+  const stream = await cache.mapEventsHandler.ensureStream()
+  const waiting = Promise.withResolvers()
+  const ready = cache.client.waitForReady.bind(cache.client)
+  cache.client.waitForReady = (deadline, callback) => {
+    cache.client.waitForReady = ready
+    waiting.resolve(() => ready(deadline, callback))
+  }
+  const restored = once(listener, event.ListenerLifecycleEvent.READY)
+  stream.cancel()
+  const resume = await waiting.promise
+  try {
+    for (const reader of [first, survivor, raw].filter(Boolean)) assert.equal(reader.stats.residentBytes, 0)
+    await first.close()
+    assert.ok(first.closed)
+    assert.ok(!survivor.closed)
+    await peer.set('a', 'gap')
+    assert.equal(await survivor.get('a'), 'gap')
+    assert.equal(survivor.stats.bypasses, 1)
+    assert.equal(survivor.stats.residentEntries, 0)
+  } finally {
+    resume()
+  }
+  await restored
+  assert.equal(await survivor.get('a'), 'gap')
+  assert.equal(await survivor.get('a'), 'gap')
+  if (raw) assert.deepEqual((await raw.get('a')).toBuffer(), (await cache.encoded().get('a')).toBuffer())
+}
+
+async function checkRecreation (reader, cache, peer, survivor) {
+  const truncated = once(cache, event.MapLifecycleEvent.TRUNCATED)
+  await peer.truncate()
+  await truncated
+  assert.equal(survivor.stats.residentEntries, 0)
+  assert.equal(await survivor.get('a'), null)
+  const destroyed = once(cache, event.MapLifecycleEvent.DESTROYED)
+  await peer.destroy()
+  await destroyed
+  assert.ok(survivor.closed)
+  await assert.rejects(survivor.get('a'), /closed/)
+  const replacement = reader.getCache(cache.name)
+  assert.notEqual(replacement, cache)
+  const fresh = await replacement.near()
+  assert.equal(await fresh.get('a'), null)
+  await replacement.set('a', 'new')
+  const view = await replacement.view(Filters.always())
+  const temporary = await replacement.near()
+  assert.equal(await temporary.get('a'), 'new')
+  await temporary.close()
+  assert.equal(view.get('a'), 'new')
+  await view.close()
+  assert.equal(await fresh.get('a'), 'new')
+  await replacement.release()
+  assert.ok(fresh.closed)
+  assert.equal(fresh.stats.residentBytes, 0)
+}
 
 for (const storage of ['pof', 'java']) {
   describe('Encoded near cache and membership on ' + storage + ' storage', function () {
     this.timeout(20000)
 
     for (const format of ['json', 'pof']) {
+      it(format + ' isolates near readers across a held reconnect and cache recreation', async () => {
+        const reader = new Session({ format })
+        const writer = new Session({ format })
+        const name = storage + '-readers-' + randomUUID()
+        const cache = reader.getCache(name)
+        const peer = writer.getCache(name)
+        const listener = new event.MapListener()
+        try {
+          await peer.setAll(new Map([['a', 'one'], ['b', null]]))
+          await cache.addMapListener(listener, null, true)
+          const first = await cache.near({ maxEntries: 1 })
+          const survivor = await cache.near({ maxEntries: 2 })
+          const raw = format === 'pof' ? await cache.encoded().near() : undefined
+          assert.equal(cache.mapEventsHandler.groups.size, 1)
+          assert.equal(await first.get('b'), null)
+          assert.equal(await first.get('a'), 'one')
+          assert.equal(first.stats.evictions, 1)
+          assert.equal(survivor.stats.residentEntries, 0)
+          assert.equal((await survivor.getAll(['a', 'b', 'missing'])).size, 2)
+          assert.equal(await survivor.getOrDefault('b', 'missing'), null)
+          if (raw) {
+            const rows = await raw.getAll(['a', 'b', 'missing'])
+            assert.equal(rows.size, 2)
+            assert.equal(rows.get('b').toBuffer().toString('hex'), '1564')
+          }
+          const changed = once(listener, event.MapEventType.UPDATE)
+          await peer.set('a', 'two')
+          await changed
+          for (const front of [first, survivor, raw].filter(Boolean)) assert.equal(front.stats.invalidations, 1)
+          assert.equal(await first.get('a'), 'two')
+          await holdReconnect(cache, peer, listener, first, survivor, raw)
+          const updated = once(listener, event.MapEventType.UPDATE)
+          await peer.set('a', 'restored')
+          await updated
+          assert.equal(await survivor.get('a'), 'restored')
+          if (raw) {
+            assert.equal(raw.stats.residentEntries, 0)
+            await raw.close()
+          }
+          await cache.removeMapListener(listener)
+          await checkRecreation(reader, cache, peer, survivor)
+        } finally {
+          await Promise.all([reader.close(), writer.close()])
+        }
+      })
+
       it(format + ' hasEntry distinguishes missing, null, false and mismatches', async () => {
         const session = new Session({ format, pofTypes: [accountType] })
         try {

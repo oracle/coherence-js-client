@@ -149,7 +149,7 @@ describe('Encoded near-cache reads', () => {
     assert.equal(front.stats.residentBytes, 0)
   })
 
-  it('invalidates before and after typed and encoded writes, including errors', async () => {
+  it('blocks admission during typed and encoded writes, including errors', async () => {
     const { cache, single } = fixture(new PofContext())
     const raw = cache.encoded()
     const front = await raw.near()
@@ -171,7 +171,8 @@ describe('Encoded near-cache reads', () => {
       assert.equal(front.stats.residentEntries, 0)
       await fill()
     }
-    assert.equal(front.stats.invalidations, 4)
+    assert.equal(front.stats.invalidations, 2)
+    assert.equal(front.stats.bypasses, 2)
     await front.close()
   })
 

@@ -290,6 +290,7 @@ export namespace event {
     private readonly groups = new Map<string, Group<K, V>>()
     private readonly routes = new Map<string, Group<K, V>>()
     private current?: ListenerStream
+    private restored = false
     private retry?: NodeJS.Timeout
     private retryDelay = 100
     private closed = false
@@ -325,6 +326,7 @@ export namespace event {
 
     private lost (error: Error): void {
       this.current = undefined
+      this.restored = false
       this.routes.clear()
       if (this.closed) return
       // A stream can fail on a healthy channel without a session reconnect.
@@ -339,7 +341,14 @@ export namespace event {
       for (const group of this.groups.values()) {
         await this.subscribe(stream, group)
       }
+      // A near reader can close while its registration (or a later ACK)
+      // is outstanding. Retire any orphaned all-entry route before queued
+      // operations can register another listener for that selector.
+      for (const group of this.routes.values()) {
+        if (!group.listeners.size) await this.unsubscribe(stream, group)
+      }
       stream.check()
+      this.restored = true
       this.retryDelay = 100
       this.signal(this.groups.values(), ListenerLifecycleEvent.READY)
     }
@@ -419,6 +428,13 @@ export namespace event {
       // A cancelled registration may never have left the queue. Do not put
       // its cleanup behind a different subscriber's outstanding request.
       if (![...this.groups.values()].some(group => group.listeners.has(listener))) return
+      // No mode changes can run until restore finishes. A near reader owns
+      // only one lite membership, so removing it cannot change a sibling's
+      // wire mode. Never wait for (or cancel) a reconnect just to close it.
+      if (!this.restored && listener instanceof InvalidationListener) {
+        this.forget(listener)
+        return
+      }
       // A lost unsubscribe ACK must not strand a retired generation in the
       // restore set. Only the stream carrying that request may be failed.
       const timer = setTimeout(() => stream?.fail(new Error('View unsubscribe timed out')), timeout)
@@ -434,6 +450,10 @@ export namespace event {
       } finally {
         clearTimeout(timer)
       }
+      this.forget(listener)
+    }
+
+    private forget (listener: MapListener<K, V>): void {
       for (const [id, group] of this.groups) {
         if (!group.listeners.delete(listener)) continue
         if (!group.listeners.size) this.groups.delete(id)
@@ -465,13 +485,31 @@ export namespace event {
       }, signal)
     }
 
-    private async replace (stream: ListenerStream, id: string, prior: Group<K, V> | undefined, next: Group<K, V>): Promise<void> {
-      if (prior) {
-        const remove = this.reqFactory.listenerRequest(prior.target, false, prior.lite, prior.filterId, prior.priming)
-        await stream.send(remove, error => {
-          if (!error) this.routes.delete(this.route(prior))
+    private async unsubscribe (stream: ListenerStream, group: Group<K, V>): Promise<void> {
+      const request = this.reqFactory.listenerRequest(group.target, false, group.lite, group.filterId, group.priming)
+      // The server can stop delivering before the unsubscribe ACK arrives.
+      // Suspend readers before dispatch without announcing a mode change to
+      // public listeners until the server confirms it.
+      const readers = [...group.listeners.keys()].filter(listener => listener instanceof InvalidationListener)
+      for (const reader of readers) notify(reader, ListenerLifecycleEvent.RESET, this.generation)
+      try {
+        await stream.send(request, error => {
+          if (!error) this.routes.delete(this.route(group))
         })
         stream.check()
+      } catch (error) {
+        // A denied request leaves the original route in force. A transport
+        // failure retires the stream and requires fresh subscription ACKs.
+        if (this.current === stream) {
+          for (const reader of readers) notify(reader, ListenerLifecycleEvent.READY, this.generation)
+        }
+        throw error
+      }
+    }
+
+    private async replace (stream: ListenerStream, id: string, prior: Group<K, V> | undefined, next: Group<K, V>): Promise<void> {
+      if (prior) {
+        await this.unsubscribe(stream, prior)
         if (!next.listeners.size) {
           this.groups.delete(id)
           return

@@ -28,7 +28,7 @@ function limit (value: number): number {
  * cannot displace newer reads merely because its response arrived last. */
 export class NearStore<T> {
   private readonly slots = new Map<KeyIdentity, Resident<T> | Fill<T>>()
-  private readonly reads = new Set<Fill<T>>()
+  private readonly reads = new Set<Pick<Fill<T>, 'reject'>>()
   private readonly maxEntries: number
   private readonly maxBytes: number
   private readonly maxInFlight: number
@@ -42,7 +42,8 @@ export class NearStore<T> {
   private closed = false
   enabled = false
 
-  constructor (options: NearCacheOptions, private readonly load: NearLoader<T>) {
+  constructor (options: NearCacheOptions, private readonly load: NearLoader<T>,
+               private readonly blocked: (id: KeyIdentity) => boolean) {
     this.maxEntries = limit(options.maxEntries ?? 1000)
     this.maxBytes = limit(options.maxBytes ?? 16 * 1024 * 1024)
     this.maxInFlight = limit(options.maxInFlight ?? 256)
@@ -53,8 +54,19 @@ export class NearStore<T> {
     return Object.freeze({ ...this.counts, residentEntries: this.residents, residentBytes: this.bytes })
   }
 
-  bypass (count: number): void {
+  /** Unstable JSON keys cannot share a fill. Their waiters still belong
+   * to the reader and must retire with it, even if the RPC finishes later. */
+  async bypass<U> (count: number, read: () => Promise<U>): Promise<U> {
+    if (this.closed) throw new Error('Near cache closed')
     this.counts.bypasses += count
+    const pending = Promise.withResolvers<U>()
+    this.reads.add(pending)
+    try {
+      void read().then(pending.resolve, pending.reject)
+      return await pending.promise
+    } finally {
+      this.reads.delete(pending)
+    }
   }
 
   reset (): void {
@@ -117,10 +129,11 @@ export class NearStore<T> {
     const work: Promise<void>[] = []
     const misses = new Set<KeyIdentity>()
     for (const id of remaining) {
-      const slot = this.lookup(id)
+      const eligible = this.enabled && !this.blocked(id)
+      const slot = eligible ? this.lookup(id) : undefined
       if (!slot) {
         if (this.active + misses.size >= this.maxInFlight) break
-        this.counts[this.enabled ? 'misses' : 'bypasses']++
+        this.counts[eligible ? 'misses' : 'bypasses']++
         misses.add(id)
       } else if ('value' in slot) {
         this.counts.hits++
@@ -143,7 +156,9 @@ export class NearStore<T> {
     this.active += ids.size
     this.reads.add(fill)
     if (this.enabled) {
-      for (const id of ids) this.slots.set(id, fill)
+      for (const id of ids) {
+        if (!this.blocked(id)) this.slots.set(id, fill)
+      }
     }
     void this.fetch(ids, bulk, fill)
     return fill.promise.then(result => {
