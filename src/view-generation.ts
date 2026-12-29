@@ -12,6 +12,7 @@ import { event } from './events'
 import { filter, Filters } from './filters'
 import type { KeyIdentity } from './key-identity'
 import type { NamedCacheClient } from './named-cache-client'
+import { Float64 } from './pof-values'
 import type { util } from './util'
 import { ViewPredicate } from './view-predicate'
 
@@ -33,12 +34,16 @@ export function limit (size: number): number {
   return size
 }
 
-// Only embed keys whose nested Java type is known. For other valid keys a
-// full filtered read is safe, with local selection by the original identity.
-function canRestrict (key: unknown, format: string): boolean {
-  if (typeof key === 'string' || typeof key === 'boolean') return true
-  if (typeof key === 'bigint') return format === 'pof'
-  return typeof key === 'number' && Number.isInteger(key) && key >= -2147483648 && key <= 2147483647
+// The caller decodes a validated wire identity. InKeySetFilter uses the same
+// boxed POF roots and registered writers as ordinary cache operations.
+function restrictionKey<K> (key: K, format: string): K | Float64 | undefined {
+  if (format === 'pof') {
+    // Map and Set normalize -0 to +0, which would serialize as Integer zero.
+    return Object.is(key, -0) ? new Float64(-0) : key
+  }
+  if (typeof key === 'string' || typeof key === 'boolean') return key
+  if (typeof key === 'number' && Number.isInteger(key) && key >= -2147483648 && key <= 2147483647) return key
+  return undefined
 }
 
 /**
@@ -256,10 +261,10 @@ export class ViewGeneration<K, V> {
 
   private async readBatch (): Promise<Map<KeyIdentity, Buffer>> {
     const updates = new Map<KeyIdentity, Buffer>()
-    const keys = new Map<K, KeyIdentity>()
+    const keys = new Map<K | Float64, KeyIdentity>()
     for (const id of this.batch) {
-      const key = this.cache.keySpace.decode<K>(id)
-      if (!canRestrict(key, this.serializer.format) || keys.has(key)) {
+      const key = restrictionKey(this.cache.keySpace.decode<K>(id), this.serializer.format)
+      if (key === undefined || keys.has(key)) {
         await this.scan(this.predicate, updates)
         return updates
       }
@@ -267,7 +272,7 @@ export class ViewGeneration<K, V> {
     }
     // Share one deadline and staging map across all chunks. An error on the
     // last RPC discards the first one's results too.
-    const chunk = new Map<K, KeyIdentity>()
+    const chunk = new Map<K | Float64, KeyIdentity>()
     for (const [key, id] of keys) {
       chunk.set(key, id)
       if (chunk.size === 256) {
@@ -279,7 +284,7 @@ export class ViewGeneration<K, V> {
     return updates
   }
 
-  private async restricted (keys: Map<K, KeyIdentity>, target: Map<KeyIdentity, Buffer>): Promise<void> {
+  private async restricted (keys: Map<K | Float64, KeyIdentity>, target: Map<KeyIdentity, Buffer>): Promise<void> {
     await this.scan(this.predicate.forKeys(new Set(keys.keys())), target, new Set(keys.values()))
   }
 

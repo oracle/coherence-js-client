@@ -319,6 +319,15 @@ and a delete after recovery. The [offline tests](../view-predicate-tests.js)
 check the same captured predicate across subscriptions and queries using the
 existing QueryFixtures and PathFixtures, including after caller mutation.
 
+The [typed repair tests](view-repairs-live-tests.js) extend
+[Python #391](https://github.com/oracle/coherence-py-client/blob/9a1030da180c4d846e76b9d83a62134a05e780e9/tests/repair_queries.py)
+with JS Integer zero, both signed Float zeros, Double NaN and byte array keys.
+They inspect each v0 entry query and all rows before local filtering, including two
+mixed batches and individual updates, exits, reentries and deletes. The
+registered S2 Account works with both stores. The S1 CompositeKey requires
+POF storage. [Offline tests](../view-repairs-tests.js) cover failures, key
+widths, frame ownership and the JSON fallback before chunking.
+
 The [recovery scenarios](../view/recovery.js) compare the live image to fresh server
 queries after writes settle. They interrupt the reader's real event stream three times,
 hold reconnect until writes complete, and require a new snapshot before reads resume.
