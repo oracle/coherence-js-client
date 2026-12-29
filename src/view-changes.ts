@@ -9,6 +9,7 @@ import { addAbortListener } from 'node:events'
 import type { KeyIdentity, KeySpace } from './key-identity'
 import type { util } from './util'
 import { limit, ViewCapacityError } from './view-generation'
+import { ProjectionIndex, type ViewIndex } from './view-index'
 
 /** Limits apply independently to each subscription, including replay. */
 export interface ViewChangeOptions {
@@ -136,6 +137,7 @@ class ChangeQueue {
 /** @internal Local consumers of complete images and committed repairs. */
 export class ViewObservers {
   private readonly queues = new Set<ChangeQueue>()
+  private readonly indexes = new Set<ProjectionIndex>()
   private image?: ReadonlyMap<KeyIdentity, Buffer>
   private generation = 0
   private terminal?: { failure?: Failure }
@@ -166,20 +168,43 @@ export class ViewObservers {
     for (const queue of this.queues) queue.replay(image, this.generation)
   }
 
+  index<K, R> (bytes: number, maxBytes?: number): ViewIndex<K, R> {
+    const index = new ProjectionIndex(limit(maxBytes ?? this.maxBytes), this.keys, this.serializer,
+      () => this.indexes.delete(index))
+    index.build(this.image!, bytes)
+    this.indexes.add(index)
+    return Object.freeze({
+      generation: this.generation,
+      get closed () { return index.closed },
+      get residentBytes () { return index.residentBytes },
+      keys: (value: R | null) => index.lookup<K>(value),
+      close: () => index.close()
+    })
+  }
+
+  prepareIndexes (bytes: number): void {
+    for (const index of this.indexes) index.prepare(bytes)
+  }
+
   change (key: KeyIdentity, before?: Buffer, after?: Buffer): void {
-    if (!this.queues.size || before === after || (before && after && before.equals(after))) return
+    if (!this.queues.size && !this.indexes.size) return
+    if (before === after || (before && after && before.equals(after))) return
+    for (const index of this.indexes) index.change(key, before, after)
+    if (!this.queues.size) return
     const item = { key, before, after, generation: this.generation }
     for (const queue of this.queues) queue.push(item)
   }
 
   reset (): void {
     this.image = undefined
+    for (const index of this.indexes) index.close(new Error('View index generation invalidated'))
     for (const queue of this.queues) queue.push({ kind: 'reset', generation: this.generation })
   }
 
   stop (failure?: Failure): void {
     this.terminal = { failure }
     this.image = undefined
+    for (const index of this.indexes) index.close()
     for (const queue of this.queues) queue.finish(failure)
   }
 

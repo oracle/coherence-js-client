@@ -9,6 +9,7 @@ import type { filter } from './filters'
 import type { LiveView } from './live-view'
 import type { NamedCacheClient } from './named-cache-client'
 import type { ViewChange, ViewChangeOptions, ViewKeyChange, ViewSubscription } from './view-changes'
+import type { ViewIndex, ViewIndexOptions } from './view-index'
 
 /** Limits are positive integers. Each view has its own lifetime and budget. */
 export interface ViewOptions {
@@ -86,6 +87,12 @@ export interface ContinuousQueryCache<K, V> extends ViewMembership<K>, AsyncIter
   entries (): AsyncIterableIterator<readonly [K, V | null]>
 }
 
+/** A continuous view retaining only locally projected results. */
+export interface ProjectedView<K, R> extends ContinuousQueryCache<K, R> {
+  /** Index the current generation locally. Rebuild explicitly after a reset. */
+  index (options?: ViewIndexOptions): ViewIndex<K, R>
+}
+
 // Capture the generation at iterator creation, even if next() is called later.
 async function * iterate<T> (rows: Iterable<T>): AsyncIterableIterator<T> {
   for await (const row of rows) yield row
@@ -131,23 +138,27 @@ async function ready<K, V, R, T> (live: LiveView<K, V, R>, view: T): Promise<T> 
 /** @internal */
 export async function openView<K, V> (cache: NamedCacheClient<K, V>, predicate: filter.Filter,
                                       options?: ViewOptions): Promise<ContinuousQueryCache<K, V>> {
-  return valueView(cache.createView(predicate, options))
+  const live = cache.createView(predicate, options)
+  return ready(live, valueView(live))
 }
 
 /** @internal */
 export async function openProjectedView<K, V, R> (
   cache: NamedCacheClient<K, V>, predicate: filter.Filter, project: ViewProjection<V, R>, options?: ViewOptions
-): Promise<ContinuousQueryCache<K, R>> {
+): Promise<ProjectedView<K, R>> {
   if (typeof project !== 'function') throw new TypeError('Expected a view projection function')
-  return valueView(cache.createView<R>(predicate, options, project))
+  const live = cache.createView<R>(predicate, options, project)
+  return ready(live, Object.assign(valueView(live), {
+    index: ({ maxBytes }: ViewIndexOptions = {}) => live.observers.index<K, R>(live.current.residentBytes, maxBytes)
+  }))
 }
 
-function valueView<K, V, R> (live: LiveView<K, V, R>): Promise<ContinuousQueryCache<K, R>> {
+function valueView<K, V, R> (live: LiveView<K, V, R>): ContinuousQueryCache<K, R> {
   const entries = () => iterate<readonly [K, R | null]>(live.entries())
-  return ready(live, Object.assign(membership(live), {
+  return Object.assign(membership(live), {
     changes: (options?: ViewChangeOptions) => live.observers.changes<K, R>(options),
     get: (key: K) => live.current.get(key), entries, [Symbol.asyncIterator]: entries
-  }))
+  })
 }
 
 /** @internal */
