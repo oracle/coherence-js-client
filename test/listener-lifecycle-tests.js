@@ -657,6 +657,47 @@ describe('Acknowledged v0 listener lifecycle', () => {
     assert.equal(manager.groups.size, 1)
   })
 
+  it('reloads key and projected views across a shared full-to-lite departure route change', async () => {
+    const stream = await setup()
+    stream.ack()
+    const all = Filters.always()
+    const departures = Filters.event(all, 0x14)
+    const full = listener()
+    await subscribed(stream, full, departures)
+    stream.onWrite = request => stream.ack(request)
+    const identity = cache.keySpace.fromKey('k')
+    let scans = 0
+    cache.streamViewKeys = () => ++scans <= 2 ? [identity] : []
+    cache.streamViewEntries = () => ++scans <= 2 ? [{ identity, value: 7, valueBytes: json.serialize(7) }] : []
+    const keys = await cache.keyView(all)
+    const values = await cache.projectedView(all, n => n * 2)
+    assert.equal(keys.has('k'), true)
+    assert.equal(values.get('k'), 14)
+
+    stream.onWrite = undefined
+    const remove = cache.removeMapListener(full, departures)
+    await tick()
+    assert.equal(stream.last.getSubscribe(), false)
+    stream.ack()
+    await tick()
+    assert.equal(stream.last.getSubscribe(), true)
+    assert.equal(stream.last.getLite(), true)
+    assert.throws(() => keys.has('k'), /not synchronized/)
+    assert.throws(() => values.get('k'), /not synchronized/)
+    assert.equal(scans, 2)
+    stream.onWrite = request => stream.ack(request)
+    stream.ack()
+    await remove
+    await Promise.all([keys.whenReady(), values.whenReady()])
+    assert.equal(scans, 4)
+    for (const view of [keys, values]) {
+      assert.equal(view.metrics.resyncCount, 1)
+      assert.equal(view.has('k'), false)
+      await view.close()
+    }
+    assert.equal(manager.groups.size, 0)
+  })
+
   it('restores the previous payload and users before rejecting a failed mode switch', async () => {
     const stream = await setup()
     stream.ack()

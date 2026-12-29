@@ -58,4 +58,16 @@ export async function check (cache: NamedCache<number, string>, options: ViewOpt
   // @ts-expect-error No mutations.
   keys.add(1)
   await keys.close()
+  const projected = await cache.projectedView(Filters.present(), text => text === null ? null : text.length, options)
+  const length: number | null | undefined = projected.get(1)
+  console.log(length)
+  // @ts-expect-error The retained value is the projection.
+  const text: string | null | undefined = projected.get(1)
+  // @ts-expect-error A stored null can match the predicate.
+  await cache.projectedView(Filters.always(), (value: string) => value.length)
+  // @ts-expect-error Asynchronous projections are unsupported.
+  await cache.projectedView(Filters.always(), async value => value)
+  // @ts-expect-error A missing return value is not a projection.
+  await cache.projectedView(Filters.always(), () => {})
+  await projected.close()
 }

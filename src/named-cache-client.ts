@@ -32,7 +32,9 @@ import { processor } from './processors'
 import { queryIterator, QueryIterator, readQuery } from './query-stream'
 import { Session } from './session'
 import { util } from './util'
-import { ContinuousKeySet, ContinuousQueryCache, openKeyView, openView, ViewOptions } from './continuous-query-cache'
+import {
+  ContinuousKeySet, ContinuousQueryCache, openKeyView, openProjectedView, openView, ViewOptions, ViewProjection
+} from './continuous-query-cache'
 import { ViewGeneration, type ViewMode } from './view-generation'
 import { LiveView } from './live-view'
 import AbstractDoubleAggregator = aggregator.AbstractDoubleAggregator
@@ -65,7 +67,8 @@ export interface QueryStreamOptions {
   readonly comparator?: Comparator
 }
 
-type ViewEntry<K, V> = MapEntry<K, V> & { identity: KeyIdentity, valueBytes: Uint8Array }
+/** @internal */
+export type ViewEntry<K, V> = MapEntry<K, V> & { identity: KeyIdentity, valueBytes: Uint8Array }
 
 async function collectAssociated<T> (rows: AsyncIterable<T>, set: LocalSet<T>): Promise<LocalSet<T>> {
   for await (const row of rows) set.add(row)
@@ -110,6 +113,13 @@ export interface NamedMap<K, V> {
 
   /** Maintain only matching keys using lite membership events and filtered key queries. */
   keyView (predicate: Filter, options?: ViewOptions): Promise<ContinuousKeySet<K>>
+
+  /**
+   * Filter original entries on the server and retain locally projected values.
+   * The callback must be synchronous, deterministic and return null or a result
+   * that round-trips through the session serializer.
+   */
+  projectedView<R> (predicate: Filter, project: ViewProjection<V, R>, options?: ViewOptions): Promise<ContinuousQueryCache<K, R>>
 
   /** Access already framed values on this POF map. Throws for other formats. */
   encoded (): EncodedPofMap<K>
@@ -1149,15 +1159,19 @@ export class NamedCacheClient<K = any, V = any>
     return openKeyView(this, predicate, options)
   }
 
+  projectedView<R> (predicate: Filter, project: ViewProjection<V, R>, options?: ViewOptions): Promise<ContinuousQueryCache<K, R>> {
+    return openProjectedView(this, predicate, project, options)
+  }
+
   /** @internal One acknowledged subscription and snapshot generation. */
   async bootstrapView (predicate: Filter, options?: ViewOptions): Promise<ViewGeneration<K, V>> {
     return new ViewGeneration(this, this.serializer, this.internalEmitter, predicate, options).start()
   }
 
   /** @internal Start a managed view. Its owner can cancel even during initial load. */
-  createView (predicate: Filter, options?: ViewOptions, mode?: ViewMode): LiveView<K, V> {
+  createView<R = V> (predicate: Filter, options?: ViewOptions, mode?: ViewMode<V, R>): LiveView<K, V, R> {
     if (!this.active) throw new Error('Cache is inactive')
-    return LiveView.start(this, this.serializer, this.internalEmitter, predicate, options, mode)
+    return LiveView.start<K, V, R>(this, this.serializer, this.internalEmitter, predicate, options, mode)
   }
 
   /** @internal Remove a retired view even if the listener stream was lost. */

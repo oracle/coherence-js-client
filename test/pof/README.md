@@ -381,6 +381,13 @@ They disallow entry queries while testing repairs, interrupted streams, expiry,
 stored null and an unregistered POF value. A separate check closes one key view
 while an entry view continues to receive departures.
 
+The [local projection cases](projected-view-live-tests.js) compare all eight
+score transitions with separately queried source values. They check that a
+matching null projection survives, a missed write is projected on reload and
+expiry removes the key. They also project a large Account within a small
+resident budget, exercise separate Integer and Long keys in POF, and check
+sibling membership after the projected view closes.
+
 The [recovery scenarios](../view/recovery.js) compare the live image to fresh server
 queries after writes settle. They interrupt the reader's real event stream three times,
 hold reconnect until writes complete, and require a new snapshot before reads resume.

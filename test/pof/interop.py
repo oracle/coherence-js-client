@@ -178,6 +178,7 @@ def main():
                     "test/pof/live-tests.js", "test/pof/control-live-tests.js", "test/pof/query-live-tests.js",
                     "test/pof/aggregation-live-tests.js", "test/pof/processor-live-tests.js",
                     "test/pof/event-control-live-tests.js", "test/map-listener-pof-tests.js",
+                    "test/pof/projected-view-live-tests.js",
                     "test/map-encoded-tests.js", "test/pof/view-live-tests.js", "test/pof/near-live-tests.js",
                 ], env=env, cwd=HERE.parents[1], stdout=sys.stderr, check=True, timeout=180)
 

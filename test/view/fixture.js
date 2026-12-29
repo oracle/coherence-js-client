@@ -35,7 +35,7 @@ function fixture (serializer = json) {
     },
     read: () => []
   })
-  const row = (key, value) => ({ identity: cache.keySpace.fromKey(key), valueBytes: serializer.serialize(value) })
+  const row = (key, value) => ({ identity: cache.keySpace.fromKey(key), value, valueBytes: serializer.serialize(value) })
   const notify = bytes => {
     const change = new MapEventResponse().setId(2).setKey(bytes).setNewvalue(Buffer.of(21, 123))
     cache.listener.emit('update', new event.MapEvent(cache, change, serializer))
