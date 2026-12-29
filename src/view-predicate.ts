@@ -30,27 +30,34 @@ function exact<T extends extractor.ValueExtractor> (value: unknown, type: { prot
     value['@class'] === 'extractor.' + type.name
 }
 
-function propertyStep (step: unknown): boolean {
-  if (exact(step, extractor.UniversalExtractor)) {
-    const name = step['name']
-    const args = step['params']
-    return typeof name === 'string' && name.trim().length > 0 && !name.includes('(') &&
-      (args == null || (Array.isArray(args) && args.length === 0))
+function propertyStep (step: unknown, methods: boolean): boolean {
+  if (exact(step, extractor.IdentityExtractor)) return true
+  if (!exact(step, extractor.UniversalExtractor)) return false
+  const args = step['params']
+  if (args != null && (!Array.isArray(args) || args.length !== 0)) return false
+  const name = step['name']
+  if (typeof name !== 'string') return false
+  const property = methods && name.endsWith('()') ? name.slice(0, -2) : name
+  return property.trim().length > 0 && !property.includes('(') && !(methods && property.includes(')'))
+}
+
+/** @internal Projections operate on materialized values. Only a predicate
+ * can access the key or the binary entry. */
+export function validateValueExtractor (value: extractor.ValueExtractor, usage: 'view' | 'projection'): void {
+  const steps = exact(value, extractor.ChainedExtractor) ? value.extractors : [value]
+  if (!Array.isArray(steps) || !steps.length) throw new TypeError('Empty ' + usage + ' extractor chain')
+  for (const step of steps) {
+    if (!propertyStep(step, usage === 'projection')) throw new TypeError('Unsupported ' + usage + ' extractor')
   }
-  return exact(step, extractor.IdentityExtractor)
 }
 
 function validateExtractor (value: extractor.ValueExtractor): void {
   if (exact(value, extractor.PofExtractor)) return // POF only, rejected by toJSON on JSON caches
-  const target = exact(value, extractor.KeyExtractor) ? value.extractor : value
-  const steps = exact(target, extractor.ChainedExtractor) ? target.extractors : [target]
-  if (!Array.isArray(steps) || !steps.length) throw new TypeError('Empty view extractor chain')
-  for (const step of steps) {
-    if (!propertyStep(step)) throw new TypeError('Unsupported view extractor')
-  }
+  validateValueExtractor(exact(value, extractor.KeyExtractor) ? value.extractor : value, 'view')
 }
 
-function validate (value: filter.Filter, depth = 0): void {
+/** @internal Stateless predicates usable on both query and listener paths. */
+export function validateViewPredicate (value: filter.Filter, depth = 0): void {
   if (depth > 64) throw new RangeError('View predicate too deeply nested')
   if (!(value instanceof filter.Filter) || !predicates.has(Object.getPrototypeOf(value)) ||
       predicates.get(Object.getPrototypeOf(value)) !== value['@class']) {
@@ -59,9 +66,9 @@ function validate (value: filter.Filter, depth = 0): void {
   if (value instanceof filter.ExtractorFilter) {
     validateExtractor(value['extractor'])
   } else if (value instanceof filter.ArrayFilter) {
-    for (const child of value['filters']) validate(child, depth + 1)
+    for (const child of value['filters']) validateViewPredicate(child, depth + 1)
   } else if (value instanceof filter.NotFilter) {
-    validate(value['filter'], depth + 1)
+    validateViewPredicate(value['filter'], depth + 1)
   }
 }
 
@@ -71,7 +78,7 @@ export class ViewPredicate extends filter.Filter {
   private readonly bytes: Buffer
 
   constructor (predicate: filter.Filter, serializer: util.Serializer) {
-    validate(predicate)
+    validateViewPredicate(predicate)
     super(predicate['@class'])
     this.bytes = serializer.serializeControl?.('filter', predicate) ?? serializer.serialize(predicate)
   }

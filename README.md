@@ -1042,6 +1042,34 @@ After a stream gap or a change to the shared subscription options, discard stale
 `MapListener` with the stream generation. Recovery waits for acknowledgements.
 It cannot replay missed events.
 
+### Projecting event values
+
+Use `listenProjected` to select events with a filter and have Coherence extract
+just the part of each old and new value you need. For example, on a string map
+you can listen for lengths while an ordinary key listener receives the strings.
+
+```typescript
+const lengths = await map.listenProjected<number>(
+  null, Extractors.extract('length()'),
+  change => console.log(change.type, change.key, change.oldValue, change.newValue)
+)
+// Later, stop only this callback.
+await lengths.close()
+```
+
+The first argument accepts a continuous view predicate or `null` for all entries.
+The server evaluates the predicate on the original entries. The extractor works
+on the values and can be identity, a property, a no-argument method such as
+`length()`, or a chain of these. Key, binary-path and multi-extractors are
+unsupported for the projection. Missing values are `null`. The key, cache name
+and event flags describe the original change.
+
+JSON and POF subscriptions share the existing v0 listener lifecycle. Only the
+filter IDs selected by the server receive a transformed event. Equal projections
+share a server registration and close independently. The optional fourth
+`AbortSignal` cancels a pending registration. Use `close(signal)` to remove an
+acknowledged subscription. Reconnection restores subscriptions without replay.
+
 ### Cut/Paste Example
 Here's an example that can be pasted into a new node project that is using this library:
 

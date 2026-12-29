@@ -12,6 +12,7 @@ import { extractor, Extractors } from './extractors'
 import { filter } from './filters'
 import { defaultPofLimits, extractionTypes, PofSerializer, PofValue } from './pof'
 import { processor } from './processors'
+import { EventProjection } from './event-projection'
 import { ViewPredicate } from './view-predicate'
 
 export type ControlKind = 'filter' | 'recordFilter' | 'event' | 'extractor' | 'processor' | 'aggregator' | 'comparator'
@@ -337,6 +338,11 @@ export class PofControls {
   }
 
   private eventFilter (value: unknown): PofValue {
+    if (exact(value, EventProjection)) {
+      // Java writes a boxed Boolean when old and new use the same extractor.
+      const transformer = control(121, { type: 'Boolean', value: true }, this.extract(value.transformer.extractorNew, false))
+      return control(88, this.eventFilter(value.filter), transformer)
+    }
     if (!exact(value, filter.MapEventFilter)) throw new TypeError('Unsupported POF event filter')
     const { mask, filter: predicate } = value
     if (!Number.isInteger(mask) || mask <= 0 || mask > 0x3f) throw new TypeError('Invalid POF event mask')
