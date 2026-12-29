@@ -75,10 +75,18 @@ closes the queue stream and ensures by name on a new stream. The value must
 be present exactly once. The topic checks compare positions in both directions
 and verify zero remaining messages after committing to a durable group.
 
-These are internal interoperability checks over plaintext and the default
+The JSON record also lists the two public queue kinds in `recovered`. For
+each, Java checks the head and drains two JS offers in order, then JS drains
+two Java offers. Local release preserves pending items. Pre-cancelled mutations
+leave the queue unchanged. A second session destroys the queue and writes a
+new marker after recreating it. The first must receive the destruction event,
+reject the old handle, read the marker from a new handle and exchange an empty
+string in reverse. A sibling retains its zero marker on the original stream.
+
+These interoperability checks use plaintext and the default
 scope. They do not establish automatic recovery, multichannel ordering or
 general POF messaging support. The standard plaintext and TLS test cycles
-also read a v0 write over a v1 cache stream on the same session channel.
+also cover public FIFO operations and read a v0 write over a v1 cache stream.
 
 ### Ordered indexes during partition transfer
 

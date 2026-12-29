@@ -6,6 +6,7 @@ the network transport.
 
 ### Features
 * Familiar `Map`-like interface for manipulating entries
+* [JSON FIFO and paged queues](#json-queues) over gRPC v1
 * [Near caches](#near-caches) for repeated single-key and bulk reads
 * [Read-only Continuous Query Caches](#continuous-query-caches) for local reads of a filtered result
 * Cluster-side querying and aggregation of map entries
@@ -114,6 +115,60 @@ const high = Filters.greater(Extractors.identity(), 10)
 const count = await scores.aggregate(high, Aggregators.count())
 const values = await scores.values(high, new SafeComparator())
 ```
+
+### JSON queues
+
+Use `await session.getQueue(name)` for FIFO or pass `QueueType.Paged` for a
+paged queue. Both use gRPC v1 QueueService on the session channel. A JSON
+session and a proxy with QueueService are required. Cache operations on the
+same session continue to use v0. POF queues, deques, topics and per-offer
+expiry are outside this API.
+
+```js
+import { Session, QueueType } from '@oracle/coherence'
+const session = new Session()
+try {
+  const jobs = await session.getQueue('jobs', QueueType.Paged)
+  jobs.once('destroyed', queue => console.log(queue.name, 'destroyed'))
+  const result = await jobs.offerTail('build', { signal: AbortSignal.timeout(5000) })
+  if (result.succeeded) {
+    console.log('Accepted at', result.index)
+    console.log('Next', await jobs.peekHead())
+    console.log('Removed', await jobs.pollHead())
+  } else {
+    console.log('Offer declined', result.reason)
+  }
+  await jobs.release()
+} finally {
+  await session.close()
+}
+```
+
+- `peekHead()` and `pollHead()` return immediately with `null` when empty.
+  A top-level null, undefined or a value that serializes to JSON null is
+  rejected before sending. Values such as `false`, `0` and `''` round-trip.
+  Use `size()`, `isEmpty()`, `isReady()` and `clear()` for queue management.
+- An accepted offer includes an exact `bigint` index, possibly zero. A negative
+  acknowledgement returns `succeeded: false`. The Java queue's failed-insertion
+  sentinel (`Long.MIN_VALUE`) maps to `capacity`. Other negative acknowledgements
+  map to `rejected`. The protocol supplies no remaining capacity count.
+- Pass `{ signal, deadline }` as the last argument of a remote operation,
+  including `getQueue(name, QueueType.FIFO, options)`. Both fields are optional.
+  A deadline is a Date or an absolute Unix time in milliseconds. Transport
+  errors, timeouts and cancellation reject the promise. An operation already
+  sent may have taken effect, including a destructive poll. The client never
+  replays it. Check application state before deciding whether to retry.
+- A session shares a live handle by scope and name. Use the same kind and
+  value type for every caller. `release()` retires it for all local callers
+  and preserves the data. `destroy()` removes the remote queue and waits for
+  its own acknowledgement, even if the `destroyed` event arrives earlier.
+  Use `on`, `once` or `off` with `released`, `destroyed` and `truncated`.
+  The callback receives the handle. A truncate notification leaves it active.
+- After destruction, stream loss or an interrupted destroy, call
+  `getQueue` again to acquire a new handle. A peer destroy can leave an old
+  proxy ID bound to the name. New acquisitions use a fresh stream while
+  sibling handles and pending calls finish on the original one. A lost
+  stream retires all its handles. Closing the session closes every stream.
 
 ### Range filters
 
