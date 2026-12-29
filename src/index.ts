@@ -16,6 +16,8 @@ export type { ContinuousQueryCache, ContinuousKeySet, ProjectedView, ViewMembers
 export type { ViewIndex, ViewIndexOptions } from './view-index'
 export type { ViewChange, ViewChangeOptions, ViewKeyChange, ViewSubscription } from './view-changes'
 export { ViewCapacityError } from './view-generation'
+export type { ContinuousAggregation, ContinuousAggregationOptions } from './continuous-aggregation'
+export { ContinuousAggregationUnsupportedError } from './v1/transport'
 export type { NearCache, NearCacheOptions, NearCacheStats } from './near-cache'
 export { FloatVector, ByteVector, BitVector, DocumentChunk, BinaryQuantIndex, QueryResult } from './vectors'
 export type { Vector } from './vectors'

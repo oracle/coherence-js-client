@@ -116,13 +116,24 @@ def associations(s2, storage, env):
                 process.kill()
 
 
+def continuous_support(deps):
+    """Expected capability on the homogeneous test cluster, independent of client negotiation."""
+    request = "com/oracle/coherence/grpc/messages/cache/v1/ContinuousAggregationRequest.class"
+    for jar in deps.split(os.pathsep):
+        if Path(jar).name.startswith("coherence-grpc-"):
+            with zipfile.ZipFile(jar) as archive:
+                if request in archive.namelist():
+                    return True
+    return False
+
+
 def conformance_tests(core, env, deps):
     proxy, = [p for p in deps.split(os.pathsep) if Path(p).name.startswith("coherence-grpc-proxy-common-")]
     with zipfile.ZipFile(proxy) as jar:
         fixed = "com/oracle/coherence/grpc/proxy/common/v0/SortedResultHelper.class" in jar.namelist()
     if not fixed:
         print("Skipping sorted object, null and signed number cases before oracle/coherence#228", file=sys.stderr)
-    env = dict(env, CE_SORTED_RESULTS=str(fixed).lower())
+    env = dict(env, CE_SORTED_RESULTS=str(fixed).lower(), CE_CONTINUOUS=str(continuous_support(deps)).lower())
     files = ["test/pof/encoded-live-tests.js", "test/pof/width-live-tests.js", "test/pof/path-live-tests.js"]
     files.extend(["test/pof/comparator-live-tests.js", "test/pof/query-stream-live-tests.js"])
     files.extend(["test/pof/like-live-tests.js", "test/pof/event-metadata-live-tests.js"])
@@ -131,6 +142,7 @@ def conformance_tests(core, env, deps):
     files.extend(["test/pof/view-predicates-live-tests.js", "test/pof/view-repairs-live-tests.js"])
     files.extend(["test/pof/key-view-live-tests.js", "test/pof/projected-view-live-tests.js"])
     files.extend(["test/pof/view-changes-live-tests.js", "test/pof/view-index-live-tests.js"])
+    files.append("test/pof/continuous-aggregation-live-tests.js")
     files.extend(["test/pof/hierarchy-live-tests.js", "test/pof/projection-live-tests.js"])
     # The 14.1.2 line has no CE vector classes or registrations.
     if core.startswith("coherence-14.1.2-"):

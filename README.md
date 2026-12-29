@@ -8,7 +8,7 @@ caches, queues and topics in a Coherence cluster over gRPC.
 * [FIFO and paged queues](#queues), [deques](#double-ended-queues) and [topics](#topic-publishers) over gRPC v1 with JSON or [POF](#pof-messaging)
 * [Near caches](#near-caches) for repeated single-key and bulk reads
 * [Read-only Continuous Query Caches](#continuous-query-caches) for local reads of a filtered result
-* Cluster-side querying and aggregation of map entries
+* Cluster-side querying, aggregation and [continuous aggregation](#continuous-aggregation) of map entries
 * Cluster-side manipulation of map entries using `EntryProcessors`
 * Registration of listeners to be notified of map mutations
 
@@ -154,8 +154,8 @@ messages.
 
 Use `await session.getQueue(name)` for FIFO or pass `QueueType.Paged` for a
 paged queue. Use `await session.getDeque(name)` for a double-ended queue.
-All three require a proxy with gRPC v1 QueueService. Cache operations on
-the same session continue to use v0. Per-offer expiry is unsupported.
+All three require a proxy with gRPC v1 QueueService. Ordinary cache operations
+on the same session continue to use v0. Per-offer expiry is unsupported.
 
 ```js
 import { Session, QueueType } from '@oracle/coherence'
@@ -980,6 +980,49 @@ await map.aggregate(Aggregators.sum('age'))
 await map.aggregate(Filters.greater('age', 40), Aggregators.count())
 // 2
 ```
+
+##### Continuous aggregation
+
+When you read the same aggregate repeatedly, you can ask Coherence to
+maintain it on the storage members. Define a Count, Min, Max, Sum, Average
+or Distinct operation with a [view predicate](#continuous-query-caches).
+Use `Filters.always()` for all entries. Creating the definition freezes the
+filter and aggregator locally. Each `query()` reads the current result.
+
+```js
+// This application owns the registration on the scores cache.
+const scores = session.getCache('scores')
+const aboveTen = Filters.greater(Extractors.identity(), 10)
+const count = scores.continuousAggregation(aboveTen, Aggregators.count())
+await count.register()
+try {
+  await scores.set('a', 12)
+  console.log(await count.query({ signal: AbortSignal.timeout(5000) }))
+} finally {
+  await count.remove()
+}
+```
+
+**Equivalent definitions share one registration.** Removing it affects
+every client using the same cache, filter and aggregator. If another
+application manages the definition, call only `query()`. Releasing a handle
+or closing a session ends its pending calls and leaves the registration
+in place. A lost reply can leave the outcome of a registration or removal
+unknown. The client never replays either operation.
+
+Each call opens a private gRPC v1 stream on the session channel with the
+cache's scope and serializer. It requires CacheService protocol 2. A proxy
+selecting version 1 causes `ContinuousAggregationUnsupportedError`. All
+storage owners must also support continuous aggregation. Backing service
+errors reach the caller without a fallback scan. Ordinary cache operations
+and listeners keep using v0.
+
+Pass an optional `signal` or absolute `deadline` (Date or Unix milliseconds)
+to any operation. One deadline covers negotiation, cache acquisition and
+the operation. Results use the same conversions as `aggregate()`. In
+TypeScript specify the decoded shape, for example
+`scores.continuousAggregation<number>(aboveTen, Aggregators.count())`.
+The query type also allows null for empty aggregates.
 
 #### Entry Processing
 

@@ -299,6 +299,24 @@ POF storage. The fixture registers the Java record `CompositeKey` (10001) and
    Within ten seconds update Ada's balance to 44L in Java. The JS peer checks the
    listener key and both values, then removes the listener with a new key instance.
 
+## Continuous aggregation
+
+[Scripted transport tests](../continuous-aggregation-tests.js) check the
+Java `ControlFixtures` and `AggregationFixtures` frames inside CacheService
+operation 29, including a POF cache opened on a JSON session. They exercise
+negotiation, cancellation, stream isolation and terminal response validation.
+
+The [split-member checks](continuous-aggregation-live-tests.js) run JSON
+and POF against both storage formats. On the homogeneous Java fixture,
+`interop.py` checks the gRPC libraries for `ContinuousAggregationRequest`
+to set the expected outcome independently of the client. CE 14.1.2-0-10
+and 15.1.1-0-6 selected protocol 1. CE 26.1.0-0-0, 26.10 and 27.01 build 78
+supported all six operations. Checks include predicate entry and exit,
+empty results, shared registration through a second session, explicit
+removal and continued v0 access. The production client negotiates the
+protocol on each call. A supporting proxy can still reject registration
+if a storage owner lacks support.
+
 ## Live gRPC v0 checks
 
 Use a disposable CE conversion fixture with a plaintext proxy on its own port, default scope,

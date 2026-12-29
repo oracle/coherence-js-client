@@ -9,6 +9,7 @@ import {CallOptions, ClientReadableStream, Deadline, Metadata, ServiceError} fro
 import { addAbortListener, EventEmitter } from 'events'
 import { BytesValue } from 'google-protobuf/google/protobuf/wrappers_pb'
 import { aggregator, SimilaritySearch } from './aggregators'
+import { defineAggregation, type ContinuousAggregation } from './continuous-aggregation'
 import { type BinaryQuantIndex, QueryResult } from './vectors'
 
 import { event } from './events'
@@ -430,6 +431,13 @@ export interface NamedMap<K, V> {
   aggregate<R> (aggregator: EntryAggregator<K, V, R>): Promise<R>
 
   /**
+   * Freeze a server-maintained Count, Min, Max, Sum, Average or Distinct definition.
+   * Registration is explicit. Each operation requires CacheService protocol 2 and
+   * support on all storage owners. R describes the decoded result for this serializer.
+   */
+  continuousAggregation<R = unknown> (predicate: Filter, agent: EntryAggregator<K, V>): ContinuousAggregation<R>
+
+  /**
    * Invoke the passed {@link processor.EntryProcessor} against the entry specified by the
    * passed key, returning the result of the invocation.
    *
@@ -802,6 +810,7 @@ export class NamedCacheClient<K = any, V = any>
    * to be handled independent of the eventual events seen by the client application.
    */
   private readonly internalEmitter: EventEmitter = new EventEmitter()
+  private aggregationLifetime?: AbortController
 
   /**
    * Create a new NamedCacheClient with the specified address and cache name.
@@ -993,14 +1002,24 @@ export class NamedCacheClient<K = any, V = any>
             if (operation instanceof SimilaritySearch) checkSearchResults(value, operation.maxResults)
             return value
           }
-          let result: any = resp ? self.toValue(resp.getValue_asU8()) : undefined
-          if (result && result.entries !== undefined && typeof result.entries !== 'function') {
-            result = result.entries
-          }
-          return numericReturn && typeof result === 'string' ? Number(result) : result
+          return resp ? self.jsonAggregate(resp.getValue_asU8(), numericReturn) : undefined
         })
       })
     })
+  }
+
+  private jsonAggregate (bytes: Uint8Array, numeric: boolean): any {
+    let result = this.toValue<any>(bytes)
+    if (result && result.entries !== undefined && typeof result.entries !== 'function') result = result.entries
+    return numeric && typeof result === 'string' ? Number(result) : result
+  }
+
+  continuousAggregation<R = unknown> (predicate: Filter, agent: EntryAggregator<K, V>): ContinuousAggregation<R> {
+    if (!this.active) throw new Error('Cache is inactive')
+    this.aggregationLifetime ??= new AbortController()
+    const numeric = agent instanceof AbstractDoubleAggregator
+    return defineAggregation<K, V, R>(this, this.session, this.aggregationLifetime.signal, predicate, agent,
+      bytes => this.serializer instanceof PofContext ? this.controlResult<R>(bytes) : this.jsonAggregate(bytes, numeric))
   }
 
   /**
@@ -1793,6 +1812,7 @@ export class NamedCacheClient<K = any, V = any>
         // noinspection JSIgnoredPromiseFromCall
         self.mapEventsHandler.closeEventStream()
         self._destroyed = true
+        self.aggregationLifetime?.abort(new Error('Cache is destroyed'))
         self.emit(MapLifecycleEvent.DESTROYED, cacheName) // notify NamedCacheClient level listeners
       }
     })
@@ -1808,6 +1828,7 @@ export class NamedCacheClient<K = any, V = any>
         // noinspection JSIgnoredPromiseFromCall
         self.mapEventsHandler.closeEventStream()
         self._released = true
+        self.aggregationLifetime?.abort(new Error('Cache is released'))
         self.emit(MapLifecycleEvent.RELEASED, cacheName, this.serializer.format) // notify NamedCacheClient level listeners
       }
     })
