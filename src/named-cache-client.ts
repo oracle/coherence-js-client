@@ -1891,7 +1891,7 @@ export class NamedCacheClient<K = any, V = any>
       ? new PofKeyMap<K, T>(this.keySpace)
       : new HashMap<K, T>()
     return this.collectStream(call, result, (e: Entry) => {
-      const key = serializer.deserialize(e.getKey_asU8())
+      const key = deserializeKey<K>(serializer, e.getKey_asU8())
       if (key == null) {
         throw new Error('Missing key in gRPC entry')
       }

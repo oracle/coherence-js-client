@@ -65,6 +65,21 @@ using `25.03` if intentionally using `java.math.BigInteger` or `java.math.BigDec
 | java.math.BigInteger | BigInt (ECMA standard)                                           |
 | java.math.BigDecimal | Decimal ([decimal.js](https://www.npmjs.com/package/decimal.js)) |
 
+### Large JSON integer keys
+
+Use `new JsonIntegerKey(9007199254740993n)` for a bare JSON integer outside
+the safe JavaScript `number` range. The key decoder returns this immutable
+type for signed and unsigned 64-bit integer tokens outside that range.
+Read its `.value` as a `bigint`. Use a `number` for safe integers.
+A plain `bigint` still identifies a tagged Java BigInteger. JSON value
+decoding is unchanged.
+
+Numeric keys that would lose precision, negative zero and non-finite numbers
+are rejected. For example, `9007199254740993` has already been rounded by
+JavaScript before the client sees it. Supply the integer literal with the
+`n` suffix to the constructor. Large integer keys use the existing full
+filtered repair scan in continuous views.
+
 ### Examples
 
 > NOTE: The following examples assume the Coherence container is running locally.
