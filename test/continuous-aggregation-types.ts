@@ -17,7 +17,7 @@ export async function check (scores: NamedMap<string, number>, cache: NamedCache
   const distinct: number[] | null = await values.query()
   console.log(result, distinct)
   // @ts-expect-error Empty results are nullable.
-  const required: number = await count.query()
+  console.log((await count.query()).toFixed())
   // @ts-expect-error An absolute deadline is a number or Date.
   await count.register({ deadline: 'tomorrow' })
   // @ts-expect-error Removal is explicit.

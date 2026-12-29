@@ -1010,7 +1010,7 @@ export class NamedCacheClient<K = any, V = any>
 
   private jsonAggregate (bytes: Uint8Array, numeric: boolean): any {
     let result = this.toValue<any>(bytes)
-    if (result && result.entries !== undefined && typeof result.entries !== 'function') result = result.entries
+    if (result?.entries !== undefined && typeof result.entries !== 'function') result = result.entries
     return numeric && typeof result === 'string' ? Number(result) : result
   }
 
