@@ -15,6 +15,8 @@ const { Account, accountType } = require('./account')
 const { CompositeKey, keyType } = require('./portable')
 const { scores } = require('../view/scenarios')
 
+const compareHex = (a, b) => a.localeCompare(b)
+
 function keysFor (storage) {
   const keys = [
     true, '1', new pof.Int16(1), 1, 1n, new pof.BigInteger(1n),
@@ -36,7 +38,7 @@ async function until (ready, label) {
 async function lifecycle (cache, source, keys) {
   const wire = new PofSerializer()
   const hex = key => cache.serializer.serialize(key).toString('hex')
-  const batch = keys.map(hex).sort()
+  const batch = keys.map(hex).sort(compareHex)
   const seed = new Map(keys.map(k => [k, 11]))
   while (seed.size < 32) seed.set('other-' + seed.size, 99)
   await source.setAll(seed)
@@ -47,7 +49,7 @@ async function lifecycle (cache, source, keys) {
   cache.client.entrySet = function (request, ...args) {
     const filter = wire.deserialize(request.getFilter_asU8())
     const requested = filter.typeId === 72
-      ? filter.fields[1][1].value.map(node => wire.serialize(node).toString('hex')).sort()
+      ? filter.fields[1][1].value.map(node => wire.serialize(node).toString('hex')).sort(compareHex)
       : undefined
     calls.push({ requested, rows: [] })
     return rpc.call(this, request, ...args)
@@ -83,11 +85,11 @@ async function lifecycle (cache, source, keys) {
     assert.equal(view.size, 32)
     const first = calls.shift()
     assert.equal(first.requested, undefined)
-    assert.deepEqual(first.rows.sort(), [...seed.keys()].map(hex).sort())
+    assert.deepEqual(first.rows.sort(compareHex), [...seed.keys()].map(hex).sort(compareHex))
     assert.equal(calls.length, 2)
     for (const call of calls.splice(0)) {
       assert.deepEqual(call.requested, batch)
-      assert.deepEqual(call.rows.sort(), batch)
+      assert.deepEqual(call.rows.sort(compareHex), batch)
     }
     for (const key of keys) {
       assert.equal(view.get(key), 13, hex(key))
