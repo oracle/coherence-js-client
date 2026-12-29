@@ -13,9 +13,11 @@ import type { filter } from './filters'
 import type { NamedCacheClient } from './named-cache-client'
 import type { util } from './util'
 import {
-  limit, ViewCapacityError, ViewGeneration, ViewInvalidation, type ViewMode, ViewOverloadError, ViewProjectionError
+  defaultViewBytes, defaultViewEntries, limit, ViewCapacityError, ViewGeneration,
+  ViewInvalidation, type ViewMode, ViewOverloadError, ViewProjectionError
 } from './view-generation'
 import { ViewPredicate } from './view-predicate'
+import { ViewObservers } from './view-changes'
 
 const { DESTROYED, RELEASED } = event.MapLifecycleEvent
 const verification = new ViewInvalidation('verification')
@@ -35,6 +37,7 @@ export class LiveView<K, V, R = V> {
   private worker?: Promise<void>
   // Let consumers use their own Node typings' default event map.
   readonly events: EventEmitter = new EventEmitter()
+  readonly observers: ViewObservers
   private active?: ViewGeneration<K, V, R>
   private published?: ViewGeneration<K, V, R>
   private terminal?: 'failed' | 'closed'
@@ -64,6 +67,8 @@ export class LiveView<K, V, R = V> {
     this.interval = verifyIntervalMillis === undefined ? undefined : limit(verifyIntervalMillis)
     this.predicate = new ViewPredicate(predicate, serializer)
     this.options = { ...limits, signal: this.signal }
+    this.observers = new ViewObservers(cache.keySpace, serializer,
+      limits.maxEntries ?? defaultViewEntries, limits.maxBytes ?? defaultViewBytes)
     this.lifecycle.prependListener(DESTROYED, this.destroy)
     this.lifecycle.prependListener(RELEASED, this.release)
     if (signal) this.abort = addAbortListener(signal, () => this.stop(signal.reason, 'closed'))
@@ -149,6 +154,7 @@ export class LiveView<K, V, R = V> {
     this.publishedAt = performance.now()
     this.published = generation
     this.synchronized++
+    generation.publish(this.observers)
     if (this.synchronized > 1) this.changed()
     this.waiting?.resolve()
     this.waiting = undefined
@@ -176,6 +182,7 @@ export class LiveView<K, V, R = V> {
       this.lastCause = reason instanceof ViewOverloadError ? 'overload' : 'reconciliation'
     }
     this.armDeadline()
+    this.observers.reset()
     this.changed(true)
   }
 
@@ -205,6 +212,7 @@ export class LiveView<K, V, R = V> {
     this.terminal = state
     if (reason instanceof ViewCapacityError) this.lastCause = 'capacity'
     if (reason instanceof ViewProjectionError) this.lastCause = 'projection'
+    this.observers.stop(state === 'failed' ? { reason } : undefined)
     this.controller.abort(reason)
     this.changed()
     clearTimeout(this.deadline)

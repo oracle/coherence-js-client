@@ -8,6 +8,7 @@
 import type { filter } from './filters'
 import type { LiveView } from './live-view'
 import type { NamedCacheClient } from './named-cache-client'
+import type { ViewChange, ViewChangeOptions, ViewKeyChange, ViewSubscription } from './view-changes'
 
 /** Limits are positive integers. Each view has its own lifetime and budget. */
 export interface ViewOptions {
@@ -67,6 +68,8 @@ export interface ViewMembership<K> {
 
 /** A local read-only set. Iteration returns detached keys and never loads values. */
 export interface ContinuousKeySet<K> extends ViewMembership<K>, AsyncIterable<K> {
+  /** Replay the current keys and observe subsequent membership changes locally. */
+  changes (options?: ViewChangeOptions): ViewSubscription<ViewKeyChange<K>>
   /** Iterate one local image. A reset or close invalidates outstanding iterators. */
   keys (): AsyncIterableIterator<K>
 }
@@ -76,6 +79,8 @@ export interface ContinuousKeySet<K> extends ViewMembership<K>, AsyncIterable<K>
  * to callers are detached. A present null is distinct from an absent key.
  */
 export interface ContinuousQueryCache<K, V> extends ViewMembership<K>, AsyncIterable<readonly [K, V | null]> {
+  /** Replay the current image and observe committed local results. Changes can coalesce. */
+  changes (options?: ViewChangeOptions): ViewSubscription<ViewChange<K, V>>
   get (key: K): V | null | undefined
   /** Iterate one local image. A reset or close invalidates outstanding iterators. */
   entries (): AsyncIterableIterator<readonly [K, V | null]>
@@ -140,6 +145,7 @@ export async function openProjectedView<K, V, R> (
 function valueView<K, V, R> (live: LiveView<K, V, R>): Promise<ContinuousQueryCache<K, R>> {
   const entries = () => iterate<readonly [K, R | null]>(live.entries())
   return ready(live, Object.assign(membership(live), {
+    changes: (options?: ViewChangeOptions) => live.observers.changes<K, R>(options),
     get: (key: K) => live.current.get(key), entries, [Symbol.asyncIterator]: entries
   }))
 }
@@ -149,5 +155,8 @@ export async function openKeyView<K, V> (cache: NamedCacheClient<K, V>, predicat
                                          options?: ViewOptions): Promise<ContinuousKeySet<K>> {
   const live = cache.createView(predicate, options, 'keys')
   const keys = () => iterate(live.current.keys())
-  return ready(live, Object.assign(membership(live), { keys, [Symbol.asyncIterator]: keys }))
+  return ready(live, Object.assign(membership(live), {
+    changes: (options?: ViewChangeOptions) => live.observers.keyChanges<K>(options),
+    keys, [Symbol.asyncIterator]: keys
+  }))
 }

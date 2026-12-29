@@ -59,6 +59,24 @@ A later read decodes a fresh copy. Projection can reduce resident memory.
 It still requires source bindings and full source traffic. For transformed
 listener events alone, see `cache.listenProjected`.
 
+## Local changes
+
+Subscription replay and delivery share the same publication boundary. A new
+reader during repair sees the old committed rows first. After all chunks pass
+validation, the view queues changes for clean keys together with the commit.
+A key changed again during the request keeps its old row until a clean repair.
+A reader joining during recovery starts with the replacement image.
+
+Each queue charges one slot per row or marker and the lengths of the key
+identity and both retained value frames. The queue holds references to
+immutable frames. Only the consumer runs the decoders, with a generation
+check before delivery. Aborting, failing or overflowing one subscription
+discards its backlog without disturbing the other readers.
+
+For individual server events use a map listener. A local delete can mean a
+predicate exit, expiry or removal. Reconciliation can skip intermediate
+states. See [local change subscriptions](README.md#local-change-subscriptions).
+
 ## Extend options for separate review
 
 Java's `MapViewBuilder` and the C++ and .NET Extend `ViewBuilder` expose
@@ -71,7 +89,6 @@ enabled by the current view API.
 | --- | --- | --- |
 | Local queries | Operate on one committed generation, preserving typed key identity, nulls, duplicate values and explicit ordering. Reject unsupported local expressions. Stop an iterator if its generation retires. | A bounded client-side scan needs no new RPC. Java-only methods and custom comparators cannot run locally without matching implementations. |
 | Local indexes | Publish each index together with the rows it covers. Charge it to the memory budget, rebuild on recovery and check indexed results against scans. Keep local index ownership separate from `cache.addIndex()`, which targets the server. | Local maintenance needs no protocol change. Managing a shared server index would need its own lifetime contract. |
-| Entry events and transformations | Derive insert, update and delete from committed membership changes. Preserve presence separately from null, bound queues and signal a reset if continuity is lost. Repairs can coalesce changes. | Local notifications can use the existing committed state. Complete mutation history needs replay support. v0 has no expiry flag, and server transformations need verified wire support. |
 | Write-through | Require explicit opt-in on an untransformed view. Check membership and proposed values on the owner, preserve conditional results and invalidate after uncertain outcomes. Never replay an ambiguous write. | A read followed by a separate write races concurrent changes. Each operation needs a verified atomic server processor or new server support. Projected values have no general inverse. |
 
 Any extension would keep the current rules for independent closure, bounded

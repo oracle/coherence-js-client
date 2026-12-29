@@ -16,10 +16,13 @@ import type { NamedCacheClient, ViewEntry } from './named-cache-client'
 import { Float64 } from './pof-values'
 import type { util } from './util'
 import { ViewPredicate } from './view-predicate'
+import type { ViewObservers } from './view-changes'
 
 const { DESTROYED, RELEASED, TRUNCATED } = event.MapLifecycleEvent
 const { RESET } = event.ListenerLifecycleEvent
 const masks = filter.MapEventFilter
+export const defaultViewEntries = 100000
+export const defaultViewBytes = 64 * 1024 * 1024
 export type ViewMode<V, R> = 'keys' | 'entries' | ViewProjection<V, R>
 // Keys-only membership and null projections occupy no resident value bytes.
 const membership = Buffer.alloc(0)
@@ -63,6 +66,7 @@ export class ViewGeneration<K, V, R = V> {
   private readonly controller = new AbortController()
   readonly signal: AbortSignal = this.controller.signal
   private readonly image = new Map<KeyIdentity, Buffer>()
+  private observers?: ViewObservers
   private readonly maxEntries: number
   private readonly maxBytes: number
   private readonly maxDirtyKeys: number
@@ -85,8 +89,8 @@ export class ViewGeneration<K, V, R = V> {
                private readonly mode: ViewMode<V, R> = 'entries') {
     this.timeout = limit(options.timeoutMillis ?? 30000)
     this.deadline = performance.now() + this.timeout
-    this.maxEntries = limit(options.maxEntries ?? 100000)
-    this.maxBytes = limit(options.maxBytes ?? 64 * 1024 * 1024)
+    this.maxEntries = limit(options.maxEntries ?? defaultViewEntries)
+    this.maxBytes = limit(options.maxBytes ?? defaultViewBytes)
     this.maxDirtyKeys = limit(options.maxDirtyKeys ?? 4096)
     options.signal?.throwIfAborted()
     this.predicate = predicate instanceof ViewPredicate ? predicate : new ViewPredicate(predicate, serializer)
@@ -97,6 +101,12 @@ export class ViewGeneration<K, V, R = V> {
   get size (): number { return this.image.size }
   get residentBytes (): number { return this.committed }
   get pendingKeys (): number { return this.dirtyCount }
+
+  /** Attach only after bootstrap and all of its catch-up reads are complete. */
+  publish (observers: ViewObservers): void {
+    this.observers = observers
+    observers.publish(this.image)
+  }
 
   has (key: K): boolean {
     return this.image.has(this.cache.keySpace.fromKey(key))
@@ -240,6 +250,7 @@ export class ViewGeneration<K, V, R = V> {
       this.bytes -= id.length
       if (this.dirty.has(id)) continue
       const previous = this.image.get(id)
+      this.observers?.change(id, previous, updates.get(id))
       if (previous) {
         this.bytes -= id.length + previous.length
         this.image.delete(id)

@@ -892,6 +892,40 @@ See the runnable [JavaScript](test/view/example.js) and [TypeScript](test/view/e
 examples and [write churn comparison](test/view/README.md). The
 [view design notes](VIEWS.md) compare the current API with Java and Extend.
 
+##### Local change subscriptions
+
+Use `view.changes()` on an entry, key or projected view to follow its committed
+results. Each iterator starts on its first read. It replays the current rows
+as inserts, then emits `synchronized` even for an empty view. Later repairs
+can combine several writes. Equal encoded results produce no update.
+
+```js
+// Track a view of string keys. Discard the old image on a gap.
+const members = new Set()
+const changes = view.changes({ maxPending: 10002, maxBytes: 8 * 1024 * 1024 })
+for await (const change of changes) {
+  switch (change.kind) {
+    case 'reset': members.clear(); break
+    case 'insert': members.add(change.key); break
+    case 'delete': members.delete(change.key); break
+    case 'synchronized': console.log(change.generation, members.size); break
+  }
+}
+```
+
+Each change has a `generation`. A reset discards queued work for the retired
+generation. Wait for the replacement inserts and `synchronized` before using
+the rebuilt result. Keys-only changes carry no values. Other inserts include
+`newValue`, deletes include `oldValue` and updates include both. A present
+side can be null. Keys and values are detached copies.
+
+Allow room for the full replay. The default `maxPending` is the view's entry
+limit plus two markers. The default `maxBytes` is the view's byte limit.
+Overflow throws `ViewCapacityError` on that iterator only. Use one pending
+read per iterator. A loop break or `await changes.close()` detaches it.
+Pass `signal` to cancel a subscription, including a pending read. Closing the
+view ends its streams. A terminal failure rejects the next read once.
+
 #### Aggregation
 
 Coherence provides developers with the ability to process some subset of the entries in a map,
