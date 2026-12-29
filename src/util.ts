@@ -1511,13 +1511,13 @@ export namespace util {
     }
 
     /** @internal Each subscribe allocates a fresh ID. Removal carries the original ID. */
-    listenerRequest (target: ListenerTarget, subscribe: boolean, lite = false, originalId?: number): MapListenerRequest {
+    listenerRequest (target: ListenerTarget, subscribe: boolean, lite = false, originalId?: number, priming = false): MapListenerRequest {
       const request = new MapListenerRequest()
       this.initRequest(request)
       request.setUid(this.generateNextRequestId(target.kind))
       request.setSubscribe(subscribe)
       request.setLite(lite)
-      request.setPriming(false)
+      request.setPriming(priming)
       if (target.kind === 'filter') {
         request.setType(MapListenerRequest.RequestType.FILTER)
         request.setFilterid(originalId ?? ++this.nextFilterId)

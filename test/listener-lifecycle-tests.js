@@ -96,6 +96,74 @@ describe('Acknowledged v0 listener lifecycle', () => {
     return stream.last
   }
 
+  it('reads synthetic and priming independently without decoding payloads or inferring expiry', async () => {
+    const stream = await setup()
+    stream.ack()
+    const serializer = { deserialize: () => assert.fail('unexpected decode') }
+    for (const synthetic of [false, true]) {
+      for (const priming of [false, true]) {
+        const wire = new MapEventResponse().setId(3).setSynthetic(synthetic).setPriming(priming)
+          .setKey(Uint8Array.of(1)).setOldvalue(Uint8Array.of(2)).setNewvalue(Uint8Array.of(3))
+        const change = new event.MapEvent(cache, wire, serializer)
+        wire.setSynthetic(!synthetic).setPriming(!priming)
+        assert.equal(change.synthetic, synthetic)
+        assert.equal(change.priming, priming)
+        assert.equal(change.expired, undefined)
+      }
+    }
+  })
+
+  it('only allows key priming and delivers the initial value before the ACK', async () => {
+    const stream = await setup()
+    stream.ack()
+    assert.throws(() => new event.MapListener({ priming: 'false' }), /boolean/)
+    const user = new event.MapListener({ priming: true, captureRejections: true })
+    for (const args of [[], [true], [null], [selector()]]) {
+      await assert.rejects(cache.addMapListener(user, ...args), /single key/)
+    }
+    assert.equal(stream.writes.length, 1)
+    const received = []
+    user.on(UPDATE, change => received.push([change.key, change.newValue, change.priming, change.synthetic]))
+    const added = cache.addMapListener(user, false, false)
+    await tick()
+    assert.equal(stream.last.getPriming(), true)
+    const change = new MapEventResponse().setId(2).setKey(json.serialize(false))
+      .setNewvalue(json.serialize(7)).setPriming(true).setSynthetic(true)
+    stream.emit('data', new MapListenerResponse().setEvent(change))
+    assert.deepEqual(received, [[false, 7, true, true]])
+    stream.ack()
+    await added
+    stream.update(stream.last, false)
+    assert.deepEqual(received[1], [false, 2, false, false])
+    stream.onWrite = request => stream.ack(request)
+    await cache.removeMapListener(user, false)
+    assert.equal(stream.last.getPriming(), true)
+    assert.equal(stream.last.getSubscribe(), false)
+  })
+
+  it('tracks shared key priming through registration, rejection and downgrade', async () => {
+    const stream = await setup()
+    stream.ack()
+    const ordinary = listener()
+    const first = new event.MapListener({ priming: true })
+    const second = new event.MapListener({ priming: true })
+    const options = () => stream.writes.slice(1).map(request => [request.getSubscribe(), request.getPriming()])
+    const ack = request => stream.ack(request)
+    stream.onWrite = ack
+    await cache.addMapListener(ordinary, 'k')
+    stream.onWrite = request => request.getPriming() ? stream.deny(request) : ack(request)
+    await assert.rejects(cache.addMapListener(first, 'k'), /denied/)
+    assert.deepEqual(options(), [[true, false], [false, false], [true, true], [true, false]])
+    stream.onWrite = ack
+    await cache.addMapListener(first, 'k')
+    await cache.addMapListener(second, 'k')
+    await cache.removeMapListener(first, 'k')
+    assert.deepEqual(options().slice(4), [[false, false], [true, true]])
+    await cache.removeMapListener(second, 'k')
+    await cache.removeMapListener(ordinary, 'k')
+    assert.deepEqual(options().slice(6), [[false, true], [true, false], [false, false]])
+  })
+
   it('detaches only the new view if its second subscription fails', async () => {
     const stream = await setup()
     stream.ack()

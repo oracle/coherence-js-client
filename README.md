@@ -712,13 +712,37 @@ acknowledgement is still in flight. Keep keys and filters stable until removal.
 Subscriptions with identical serialized selectors share one server registration.
 Lite listeners can receive values while a full listener is present.
 
+Each `MapEvent` exposes the server's `synthetic` and `priming` flags even when
+a lite listener receives no values. The JS client uses gRPC v0, which omits the
+expiry flag. `change.expired` is therefore `undefined`. A synthetic deletion alone
+doesn't identify its cause.
+
+To request the current value when the server registers a single key, attach the
+callback before subscribing.
+
+```javascript
+const prices = new event.MapListener({ priming: true })
+prices.on(event.MapEventType.UPDATE, change => {
+  console.log(change.priming ? 'Initial price' : 'Updated price', change.newValue)
+})
+await map.addMapListener(prices, '0001')
+```
+
+Priming applies to the shared key subscription. Adding the first priming listener
+or removing the last one changes the server registration. All listeners on that
+key can receive a priming event at registration and after reconnect. Joining an
+already primed subscription doesn't request another initial value. While priming
+is enabled for a key, the v0 proxy can omit `oldValue` even on ordinary updates
+to full listeners sharing that key. Use a separate session if a listener needs
+the old value. All-entry and filter listeners reject the priming option.
+
 Listener changes use the session's readiness and request timeouts. To cancel
 a pending change, pass an `AbortSignal` as the fourth argument to `addMapListener`
 or the third argument to `removeMapListener`. A failed change preserves previously
 acknowledged listeners. A thrown or rejected event callback produces a Node warning
 and other callbacks can still run.
 
-After a stream gap or a lite/full resubscription, discard stale local data on
+After a stream gap or a change to the shared subscription options, discard stale local data on
 `event.ListenerLifecycleEvent.RESET` and refresh it from the server on
 `event.ListenerLifecycleEvent.READY`. Both events are emitted on the affected
 `MapListener` with the stream generation. Recovery waits for acknowledgements.

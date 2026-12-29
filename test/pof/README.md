@@ -291,7 +291,7 @@ The [JS binding](account.js) uses String, Long and String at indexes 0, 1 and 2.
 ```sh
 export COHERENCE_SERVER_ADDRESS="$HOST:$PORT"
 export S1_MANIFEST
-node_modules/.bin/mocha test/pof/live-tests.js test/pof/control-live-tests.js test/pof/query-live-tests.js test/pof/aggregation-live-tests.js test/pof/event-control-live-tests.js test/map-listener-pof-tests.js test/pof/view-live-tests.js test/pof/near-live-tests.js --exit
+node_modules/.bin/mocha test/pof/live-tests.js test/pof/control-live-tests.js test/pof/query-live-tests.js test/pof/aggregation-live-tests.js test/pof/event-control-live-tests.js test/pof/event-metadata-live-tests.js test/map-listener-pof-tests.js test/pof/view-live-tests.js test/pof/near-live-tests.js --exit
 ```
 
 The live suite allocates random cache names. It exercises both storage services, including
@@ -301,6 +301,11 @@ from the pinned manifest and use a second JS session for writes. They check rout
 to each public listener, keys, full old/new values and a standalone lite-only
 subscription. They also interrupt the stream, deliberately miss writes, refresh
 from a filtered snapshot after each of three reconnects, then recreate the cache.
+The [event metadata tests](event-metadata-live-tests.js) exercise JSON and POF clients
+against both stores. They check single-key priming and ordinary updates across
+reconnects, TTL and explicit deletion on lite and shared full subscriptions, and
+near-cache invalidation. The v0 protocol reports synthetic and priming flags
+independently and leaves expiry unknown.
 The [listener lifecycle tests](../listener-lifecycle-tests.js) check exact UID and filter ID handling.
 
 The [near cache scenarios](../near/live.js) hold actual unary responses and
