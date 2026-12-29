@@ -58,3 +58,18 @@ it('shares the session channel with a public JSON queue and deque', async functi
     await session.close()
   }
 })
+
+it('preserves POF Integer and Long on the session channel', async function () {
+  this.timeout(15000)
+  const session = new Session({ format: 'pof' })
+  try {
+    const deque = await session.getDeque(randomUUID())
+    assert.ok((await deque.offerTail(1n)).succeeded)
+    assert.ok((await deque.offerHead(1)).succeeded)
+    assert.equal(await deque.pollTail(), 1n)
+    assert.equal(await deque.pollHead(), 1)
+    await deque.destroy()
+  } finally {
+    await session.close()
+  }
+})

@@ -8,7 +8,7 @@ const assert = require('node:assert/strict')
 const { EventEmitter, getEventListeners } = require('node:events')
 const { mock } = require('node:test')
 const { beforeEach, afterEach, describe, it } = require('mocha')
-const { Session, QueueType, util } = require('../lib')
+const { PofFrame, Session, QueueType, util } = require('../lib')
 const protocol = require('../lib/v1/protocol')
 const { pack, unpack } = protocol
 const wire = 'coherence.concurrent.queue.v1.'
@@ -25,11 +25,16 @@ class Stream extends EventEmitter {
     return this.writable
   }
 
+  constructor (format) {
+    super()
+    this.format = format
+  }
+
   cancel () { this.cancelled++ }
 
   start () {
     assert.equal(this.init.protocol, 'QueueService')
-    assert.equal(this.init.format, 'json')
+    assert.equal(this.init.format, this.format)
     this.emit('data', { id: '1', response: 'init', init: { protocolVersion: 1 } })
   }
 
@@ -54,14 +59,14 @@ class Stream extends EventEmitter {
   }
 }
 
-describe('JSON named queues', () => {
+describe('Named queues', () => {
   let session, streams, openStream
 
   beforeEach(() => {
     session = new Session({ scope: 'tenant' })
     streams = []
     openStream = mock.method(protocol, 'openStream', () => {
-      const stream = new Stream()
+      const stream = new Stream(session.options.format)
       streams.push(stream)
       return stream
     })
@@ -82,19 +87,40 @@ describe('JSON named queues', () => {
     return result
   }
 
-  it('checks names, format, type and cancellation before opening a stream', async () => {
+  it('checks names, type and cancellation before opening a stream', async () => {
     await assert.rejects(session.getQueue('  '), /name/)
     await assert.rejects(session.getQueue('jobs', 'Unknown'), /type/)
     await assert.rejects(session.getQueue('jobs', undefined, { signal: AbortSignal.abort() }), { name: 'AbortError' })
     await assert.rejects(session.getQueue('jobs', undefined, { deadline: new Date(0) }), /deadline/)
-    const pof = new Session({ format: 'pof' })
-    try {
-      await assert.rejects(pof.getQueue('jobs'), /JSON/)
-      await assert.rejects(pof.getDeque('jobs'), /JSON/)
-    } finally {
-      await pof.close()
-    }
     assert.equal(streams.length, 0)
+  })
+
+  it('uses the session POF format at both ends and keeps decode failures local to the read', async () => {
+    await session.close()
+    session = new Session({ format: 'pof', scope: 'tenant' })
+    const q = await acquire('jobs', 7, QueueType.Deque)
+    const [s] = streams
+    assert.equal(s.init.scope, 'tenant')
+    const bytes = hex => Buffer.from(hex, 'hex')
+    await assert.rejects(q.offerHead({}), /Unregistered POF/)
+    await assert.rejects(q.offerTail(new PofFrame(bytes('154201'))), /Unregistered POF/)
+    await assert.rejects(q.offerTail(null), /null/)
+    assert.equal(s.requests.length, 1)
+
+    for (const value of [codec.serialize(1), bytes('1564'), bytes('1542'), bytes('15939c010040')]) {
+      const read = q.peekTail()
+      s.answer('PeekTail', 7, pack('coherence.common.v1.OptionalValue', { present: true, value }))
+      await assert.rejects(read)
+    }
+    const offer = q.offerHead(9007199254740993n)
+    const payload = unpack('google.protobuf.BytesValue', s.requests.at(-1).message)
+    assert.deepEqual(payload.value, bytes('15428180808080808020'))
+    s.answer('OfferHead', 7, pack(wire + 'QueueOfferResult', { succeeded: true, index: '-1' }))
+    assert.deepEqual(await offer, { succeeded: true, index: -1n })
+    const poll = q.pollTail()
+    s.answer('PollTail', 7, pack('coherence.common.v1.OptionalValue', { present: true, value: payload.value }))
+    assert.equal(await poll, 9007199254740993n)
+    assert.equal(streams.length, 1)
   })
 
   it('shares one deque ensure and keeps the reverse operations off FIFO and paged handles', async () => {

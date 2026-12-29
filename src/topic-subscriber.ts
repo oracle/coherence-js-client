@@ -6,7 +6,7 @@
 
 import type { NamedTopic, TopicOptions, TopicPosition } from './named-topic'
 import type { Session } from './session'
-import { util } from './util'
+import type { MessageCodec } from './v1/message-codec'
 import { pack, unpack, type Payload } from './v1/protocol'
 import { topic } from './v1/publication'
 import { budget, type Budget, type TopicStream, watch } from './v1/topic-stream'
@@ -93,25 +93,23 @@ function commitResult (payload: Payload | undefined, element: TopicElement<unkno
   return { status, channel, position: at, head, error: reply.error?.message, successful: confirmed && !reply.error }
 }
 
-function delivery<V> (row: Delivery): TopicElement<V> {
+function delivery<V> (row: Delivery, codec: MessageCodec): TopicElement<V> {
   const at = position(row.position)
   if (row.channel < 0 || at.page < 0 || at.offset < 0) throw new Error('Invalid delivery channel or position')
   const time = row.timestamp
   if (!time || time.nanos < 0 || time.nanos >= 1e9) throw new Error('Invalid delivery timestamp')
   const timestamp = new Date(Number(time.seconds) * 1000 + Math.floor(time.nanos / 1e6))
   if (Number.isNaN(timestamp.getTime())) throw new Error('Invalid delivery timestamp')
-  const value = util.SerializerRegistry.instance().serializer('json').deserialize(row.value)
-  if (value == null) throw new Error('Unexpected null topic element')
-  return Object.freeze({ channel: row.channel, position: at, timestamp, value: value as V })
+  return Object.freeze({ channel: row.channel, position: at, timestamp, value: codec.decode<V>(row.value) })
 }
 
-function decodeBatch<V> (payload: Payload | undefined, max: number): TopicElement<V>[] {
+function decodeBatch<V> (payload: Payload | undefined, max: number, codec: MessageCodec): TopicElement<V>[] {
   const response = unpack<{ status: string, values: Delivery[] }>(topic + 'SimpleReceiveResponse', payload)
   const { status, values } = response
   if (status === 'ChannelExhausted' && !values.length) return []
   if (status !== 'ReceiveSuccess') throw new Error('Receive failed with status ' + status)
   if (values.length > max) throw new Error('Too many values in receive response')
-  return values.map(row => delivery<V>(row))
+  return values.map(row => delivery<V>(row, codec))
 }
 
 /** @internal Terminal notifications can arrive before EnsureSimpleSubscriber completes. */
@@ -226,7 +224,7 @@ export class TopicSubscriber<V> implements Subscriber<V> {
       for (;;) {
         this.check()
         const reply = await this.stream.request('SimpleReceive', this.id, payload, limits)
-        const rows = decodeBatch<V>(reply?.message, max)
+        const rows = decodeBatch<V>(reply?.message, max, this.stream.codec)
         if (rows.length || this.completeOnEmpty) {
           for (const row of rows) this.receipts.add(row)
           return rows

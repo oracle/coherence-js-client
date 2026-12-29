@@ -5,7 +5,7 @@
  */
 
 import type { PublishResult, PublishStatus } from '../named-topic'
-import { util } from '../util'
+import type { MessageCodec } from './message-codec'
 import { pack, unpack, type Payload } from './protocol'
 import { MAX_BUFFERED_BYTES } from './transport'
 
@@ -55,20 +55,15 @@ export function acknowledgement (payload: Payload | undefined, channel: number, 
     successful: !topicFull && confirmedCount === submittedCount, statuses }
 }
 
-export function publication (channel: number, batch: readonly unknown[]): Payload {
+export function publication (channel: number, batch: readonly unknown[], codec: MessageCodec): Payload {
   if (!Array.isArray(batch) || !batch.length || batch.length > 65536) {
     throw new RangeError('A publish batch requires 1 to 65536 values')
   }
-  const codec = util.SerializerRegistry.instance().serializer('json')
-  const nullValue = codec.serialize(null)
   const values: Buffer[] = []
   let size = 0
   const count = batch.length
   for (let i = 0; i < count; ++i) {
-    const item = batch[i]
-    if (item == null) throw new TypeError('Cannot publish null or undefined')
-    const bytes = codec.serialize(item)
-    if (bytes.equals(nullValue)) throw new TypeError('Cannot publish JSON null')
+    const bytes = codec.encode(batch[i])
     size += bytes.length
     if (size > MAX_BUFFERED_BYTES) throw new RangeError('Publish batch exceeds buffer limit')
     values.push(bytes)

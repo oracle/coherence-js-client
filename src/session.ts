@@ -19,6 +19,7 @@ import {PathLike, readFileSync} from 'fs'
 import {event} from './events'
 
 import {NearCacheGroup} from './near-cache'
+import {MessageCodec} from './v1/message-codec'
 import {Topics, type NamedTopic, type TopicOptions} from './named-topic'
 import {Queues, QueueType, type NamedDeque, type NamedQueue, type QueueOptions} from './named-queue'
 import {closeServices} from './v1/transport'
@@ -222,7 +223,7 @@ export class Options {
     this._channelOptions = value
   }
 
-  /** Default cache format. JSON is used unless POF is explicitly selected. */
+  /** Session format for messaging and the default for caches. JSON is used unless POF is explicitly selected. */
   get format (): string {
     return this._format
   }
@@ -506,8 +507,8 @@ export class Session
    * that the keys are of the form <cache_name>:<serialization_format>.
    */
   private caches = new Map<string, NamedCacheClient>()
-  private readonly topics = new Topics(this)
-  private readonly queues = new Queues(this)
+  private readonly topics: Topics
+  private readonly queues: Queues
   private readonly groups = new Map<string, { fronts: NearCacheGroup, handles: Set<NamedCacheClient> }>()
 
   /**
@@ -556,7 +557,9 @@ export class Session
 
     this.pof = new PofContext(this.options.pofTypes)
     this.options.pofTypes = this.pof.types
-    this.serializer(this.options.format) // validate before opening a channel
+    const messages = new MessageCodec(this.serializer(this.options.format))
+    this.topics = new Topics(this, messages)
+    this.queues = new Queues(this, messages)
 
     // If TLS is enabled then create an SSL channel credentials object.
     if (this.options.tls.enabled) {
@@ -796,15 +799,15 @@ export class Session
     return this.getCache(name, format) as NamedMap<K, V>
   }
 
-  /** Acquire a shared JSON topic over gRPC v1 in the session scope. */
+  /** Acquire a shared topic over gRPC v1 in the session scope. */
   async getTopic<V> (name: string, options: TopicOptions = {}): Promise<NamedTopic<V>> {
     if (this.markedForClose || this._closed) throw new Error('Session is closing')
     return this.topics.get<V>(name, options)
   }
 
-  /** Acquire a shared JSON deque over gRPC v1 in the session scope. */
+  /** Acquire a shared deque over gRPC v1 in the session scope. */
   getQueue<V> (name: string, type: QueueType.Deque, options?: QueueOptions): Promise<NamedDeque<V>>
-  /** Acquire a shared JSON queue over gRPC v1 in the session scope. Defaults to FIFO. */
+  /** Acquire a shared queue over gRPC v1 in the session scope. Defaults to FIFO. */
   getQueue<V> (name: string, type?: QueueType, options?: QueueOptions): Promise<NamedQueue<V>>
   async getQueue<V> (name: string, type: QueueType = QueueType.FIFO, options: QueueOptions = {}): Promise<NamedQueue<V>> {
     if (this.markedForClose || this._closed) throw new Error('Session is closing')
