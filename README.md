@@ -216,8 +216,8 @@ Use `session.getTopic(name)` on a JSON session with gRPC v1 TopicService.
 The Java interoperability tests cover CE 15.1.1-0-6, 26.1, 26.10 and
 27.01-SNAPSHOT. CE 14.1.2-0-10 rejects topic negotiation with
 `FAILED_PRECONDITION`. Caches and queues remain usable on that session.
-Create a durable group on the server before publishing if a subscriber
-must read these messages later. This API covers publishing only.
+Use [a durable subscriber group](#json-topic-subscribers) before publishing
+if subscribers must read these messages later.
 
 ```js
 import { Session } from '@oracle/coherence'
@@ -274,6 +274,70 @@ try {
   topic and waits for its own acknowledgement. Listen for `released` and
   `destroyed` with `on`, `once` or `off`. After stream loss, explicitly
   acquire a new handle or publisher.
+
+### JSON topic subscribers
+
+Subscribers use the same JSON TopicService as publishers. Create a durable
+group **before** publishing. Each group has independent progress. Members of
+a group share its channels. An anonymous subscriber (no `group` option)
+receives new messages while connected and has no durable group to rejoin.
+
+```js
+import { Session } from '@oracle/coherence'
+
+const session = new Session()
+try {
+  const topic = await session.getTopic('orders')
+  const group = 'fulfillment'
+  await topic.ensureSubscriberGroup(group)
+  const reader = await topic.createSubscriber({ group })
+  try {
+    const row = await reader.receive({ signal: AbortSignal.timeout(30000) })
+    if (row) {
+      // Finish application processing before committing.
+      console.log(row.value, row.channel, row.position.page, row.position.offset)
+      const result = await reader.commit(row)
+      if (!result.successful) throw new Error(result.error ?? result.status)
+    }
+  } finally {
+    await reader.close()
+  }
+  console.log('Remaining', await topic.getRemainingMessages(group))
+  await topic.release()
+} finally {
+  await session.close()
+}
+```
+
+- `receive()` waits for one element. `receiveBatch(maxMessages)` waits for up
+  to a positive signed 32-bit count and can return a smaller batch spanning
+  channels. Set `completeOnEmpty: true` when creating the subscriber to poll.
+  Empty polls return `null` or `[]`. Blocking reads recheck confirmed emptiness
+  under one deadline. Values such as `false`, `0` and `''` are deliveries.
+- Reads consume messages without committing. Pass the **original element**
+  to its own subscriber's `commit`. The commit advances through that position
+  on that channel, so finish processing all earlier messages on the channel
+  first. For a batch, track progress separately per channel. The position
+  contains an exact `bigint` page and numeric offset. The timestamp is a
+  JavaScript `Date`.
+- Inspect `successful`, `status`, optional `error`, `position` and `head`.
+  Only matching `Committed` and `AlreadyCommitted` responses without errors
+  confirm progress. `Unowned`, `Rejected` and `NothingToCommit` do not.
+  An interrupted commit can have taken effect even if the promise rejects.
+  The client never replays it. Allow for redelivery and make processing
+  idempotent.
+- `getOwnedChannels()` returns a snapshot. Assignments can change as group
+  members join and leave. Use `heartbeat()` for an explicit heartbeat.
+  Concurrent receives run serially. Pass optional `signal` and absolute
+  `deadline` as for publishers. Cancelling a queued receive leaves the active
+  read alone. An interrupted active receive retires its private stream.
+  Rejoin explicitly with `topic.createSubscriber({ group })` to receive
+  uncommitted messages. A new member must commit its own deliveries.
+- `reader.close()` interrupts a blocked read and leaves the group intact.
+  `topic.release()` retires local handles. List durable groups with
+  `topic.getSubscriberGroups()`. Only use `topic.destroySubscriberGroup(group)`
+  when all members can discard that group's retained progress. Other groups
+  and publishers remain usable. `topic.destroy()` destroys the entire topic.
 
 ### Range filters
 

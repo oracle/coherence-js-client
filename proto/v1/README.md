@@ -41,10 +41,18 @@ The old one drains its remaining handles and pending replies. A lifecycle
 event alone never completes an operation.
 
 The [JSON topic API](../../README.md#json-topic-publishers) opens independent
-TopicService calls for the topic and each publisher on the session channel.
+TopicService calls for the topic, each publisher and each subscriber on
+the session channel.
 It waits for a correlated terminal before interpreting the publication
 result. Server error slots and unreported suffixes retain their input indexes.
 
+[Subscribers](../../README.md#json-topic-subscribers) use EnsureSimpleSubscriber
+and SimpleReceive. Only a completed empty receive can trigger another read.
+A lost stream retires its subscriber. CommitPosition requires the delivery's
+channel and exact PagedPosition. A lifecycle notification cannot acknowledge
+a commit or close. DestroySubscriber targets the child proxy by ID while
+DestroySubscriberGroup targets a group by name on the topic.
+
 The bindings are internal. Public cache APIs keep using v0. The
 [Java interoperability checks](../../test/conformance/README.md#v1-service-transport)
-also exercise test-only subscriber and POF requests.
+also exercise internal POF messaging requests.

@@ -10,6 +10,7 @@ const { randomUUID } = require('node:crypto')
 const { createInterface } = require('node:readline')
 const { status } = require('@grpc/grpc-js')
 const { once } = require('node:events')
+const subscribers = require('./subscribers')
 const { QueueType, Session } = require('../../lib')
 const { serviceFor, RequestError } = require('../../lib/v1/transport')
 const { pack, unpack } = require('../../lib/v1/protocol')
@@ -458,12 +459,14 @@ async function check (format) {
       await assert.rejects(session.getTopic(randomUUID()), /JSON session/)
     }
     const publisher = format === 'json' ? await publicPublishers(session) : undefined
+    const subscriber = format === 'json' && process.argv[2] !== 'absent'
+      ? await subscribers(observedSession, java) : undefined
     const messages = await topics(session, codec)
     await v0.set('a', 'after')
     assert.equal(await get('a'), 'after')
     assert.equal(await v0.get('a'), 'after')
     await v0.destroy()
-    console.log(JSON.stringify({ scenario: 'messaging', protocol: 'v1', format, kinds, recovered, publisher, ...messages, cacheReuse: true }))
+    console.log(JSON.stringify({ scenario: 'messaging', protocol: 'v1', format, kinds, recovered, publisher, subscriber, ...messages, cacheReuse: true }))
   } finally {
     await session.close()
   }
