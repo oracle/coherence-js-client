@@ -10,7 +10,7 @@ import type { Session } from '../session'
 import { decode, encode, type Envelope, openStream, type Payload, type Protocol, type Reply, type SubChannel } from './protocol'
 
 export const MAX_PENDING = 256
-const MAX_BUFFERED_BYTES = 16 * 1024 * 1024
+export const MAX_BUFFERED_BYTES = 16 * 1024 * 1024
 const INIT = '1'
 
 export class RequestError extends Error {

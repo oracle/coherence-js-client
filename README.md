@@ -121,8 +121,8 @@ const values = await scores.values(high, new SafeComparator())
 Use `await session.getQueue(name)` for FIFO or pass `QueueType.Paged` for a
 paged queue. Use `await session.getDeque(name)` for a double-ended queue.
 All three require a JSON session and a proxy with gRPC v1 QueueService.
-Cache operations on the same session continue to use v0. POF messaging,
-topics and per-offer expiry are outside this API.
+Cache operations on the same session continue to use v0. POF messaging
+and per-offer expiry are outside this API.
 
 ```js
 import { Session, QueueType } from '@oracle/coherence'
@@ -209,6 +209,71 @@ applied on the server. Check the outcome before issuing another mutation.
 `release()` preserves remote data. After a `destroyed` event or stream loss,
 use `getDeque` again for a new handle. A peer destroy moves new acquisitions
 to a fresh stream and leaves other active queues on their original stream.
+
+### JSON topic publishers
+
+Use `session.getTopic(name)` on a JSON session with gRPC v1 TopicService.
+The Java interoperability tests cover CE 15.1.1-0-6, 26.1, 26.10 and
+27.01-SNAPSHOT. CE 14.1.2-0-10 rejects topic negotiation with
+`FAILED_PRECONDITION`. Caches and queues remain usable on that session.
+Create a durable group on the server before publishing if a subscriber
+must read these messages later. This API covers publishing only.
+
+```js
+import { Session } from '@oracle/coherence'
+
+const session = new Session()
+try {
+  const topic = await session.getTopic('orders')
+  const publisher = await topic.createPublisher({ channel: 0 })
+  try {
+    const result = await publisher.publishBatch(['placed', 'shipped'], {
+      signal: AbortSignal.timeout(5000)
+    })
+    for (const [index, row] of result.statuses.entries()) {
+      if (row.status === 'accepted') {
+        console.log(index, result.channel, row.position.page, row.position.offset)
+      } else {
+        console.warn(index, row.status, row.message)
+      }
+    }
+    if (!result.successful) console.warn('Check delivery', result.topicFull, result.remainingCapacity)
+  } finally {
+    await publisher.close()
+  }
+  await topic.release()
+} finally {
+  await session.close()
+}
+```
+
+- `publish(value)` and `publishBatch(values)` resolve to a `PublishResult`.
+  One publisher sends calls serially. All values in a batch use one channel.
+  The default is channel 0. Override it at creation or per call with
+  `{ channel }` in the range 0 through `publisher.channelCount - 1`.
+  Ordering applies within a channel. Different channels can advance independently.
+  The publisher ID and position page are exact `bigint` values.
+- Check `successful` before relying on the entire batch. It requires one
+  confirmed position for every input and no full-topic response. A partial
+  result preserves each input's slot, including any server error or unreported
+  suffix. `acceptedCount` is the server's count, which can include error slots.
+  `confirmedCount` counts positions. `topicFull` and `remainingCapacity`
+  report backpressure. An unreported value has no confirmed outcome.
+- Send 1 to 65,536 non-null JSON values per batch. The publisher admits up
+  to 256 outstanding calls and 16 MiB of encoded payloads, subject to
+  transport limits. `maxBatchSize` is the server's byte-size hint.
+  The client never splits or retries a batch. Cancellation, a deadline,
+  stream loss or an invalid response rejects the call. A dispatched publish
+  may already have taken effect. Reconcile uncertain deliveries before retrying.
+  Pass `signal` or an absolute `deadline` as for queues. Time spent waiting
+  behind earlier calls counts toward the deadline.
+- A session shares a live topic by scope and name. Use the same value type
+  for every caller. Each publisher has its own stream. `publisher.close()`
+  drains prior calls and closes that publisher. `topic.release()` closes the
+  shared handle and its children locally. `topic.destroy()` removes the remote
+  topic and waits for its own acknowledgement. Listen for `released` and
+  `destroyed` with `on`, `once` or `off`. After stream loss, explicitly
+  acquire a new handle or publisher.
 
 ### Range filters
 

@@ -19,6 +19,7 @@ import {PathLike, readFileSync} from 'fs'
 import {event} from './events'
 
 import {NearCacheGroup} from './near-cache'
+import {Topics, type NamedTopic, type TopicOptions} from './named-topic'
 import {Queues, QueueType, type NamedDeque, type NamedQueue, type QueueOptions} from './named-queue'
 import {closeServices} from './v1/transport'
 import {NamedCache, NamedCacheClient, NamedMap} from './named-cache-client'
@@ -505,6 +506,7 @@ export class Session
    * that the keys are of the form <cache_name>:<serialization_format>.
    */
   private caches = new Map<string, NamedCacheClient>()
+  private readonly topics = new Topics(this)
   private readonly queues = new Queues(this)
   private readonly groups = new Map<string, { fronts: NearCacheGroup, handles: Set<NamedCacheClient> }>()
 
@@ -794,6 +796,12 @@ export class Session
     return this.getCache(name, format) as NamedMap<K, V>
   }
 
+  /** Acquire a shared JSON topic over gRPC v1 in the session scope. */
+  async getTopic<V> (name: string, options: TopicOptions = {}): Promise<NamedTopic<V>> {
+    if (this.markedForClose || this._closed) throw new Error('Session is closing')
+    return this.topics.get<V>(name, options)
+  }
+
   /** Acquire a shared JSON deque over gRPC v1 in the session scope. */
   getQueue<V> (name: string, type: QueueType.Deque, options?: QueueOptions): Promise<NamedDeque<V>>
   /** Acquire a shared JSON queue over gRPC v1 in the session scope. Defaults to FIFO. */
@@ -817,6 +825,7 @@ export class Session
     }
 
     this.markedForClose = true
+    this.topics.close()
     this.queues.close()
     closeServices(this)
     for (const entry of this.caches.entries()) {
