@@ -1,0 +1,197 @@
+/*
+ * Copyright (c) 2026, Oracle and/or its affiliates.
+ * Licensed under the Universal Permissive License v 1.0 as shown at
+ * https://oss.oracle.com/licenses/upl.
+ */
+
+// Test-only service operations. The public JS cache remains a v0 client.
+const assert = require('node:assert/strict')
+const { randomUUID } = require('node:crypto')
+const { createInterface } = require('node:readline')
+const { status } = require('@grpc/grpc-js')
+const { Session } = require('../../lib')
+const { serviceFor, RequestError } = require('../../lib/v1/transport')
+const { pack, unpack } = require('../../lib/v1/protocol')
+
+const cache = 'coherence.cache.v1.'
+const queue = 'coherence.concurrent.queue.v1.'
+const topic = 'coherence.topic.v1.'
+const google = 'google.protobuf.'
+const optional = 'coherence.common.v1.OptionalValue'
+const input = createInterface({ input: process.stdin })
+const responses = input[Symbol.asyncIterator]()
+
+async function java (op, name) {
+  console.log(JSON.stringify({ op, name }))
+  const row = await responses.next()
+  assert.ok(!row.done, 'Java peer exited early')
+  return row.value
+}
+
+async function queues (session, codec) {
+  let service = serviceFor(session, 'QueueService')
+  const ensure = async (name, type) => {
+    const result = await service.request('EnsureQueue', undefined, pack(queue + 'EnsureQueueRequest', { queue: name, type }))
+    assert.ok(result.target)
+    return result.target
+  }
+  async function offer (id, op, value) {
+    const reply = await service.request(op, id, pack(google + 'BytesValue', { value: codec.serialize(value) }))
+    const result = unpack(queue + 'QueueOfferResult', reply.message)
+    assert.equal(result.succeeded, true)
+    assert.equal(typeof result.index, 'string')
+  }
+  async function read (id, op, value) {
+    const result = unpack(optional, (await service.request(op, id)).message)
+    assert.equal(result.present, value !== undefined)
+    if (result.present) assert.deepEqual(codec.deserialize(result.value), value)
+  }
+
+  // Only re-open after a known success. A lost reply would be ambiguous.
+  const retained = randomUUID()
+  await offer(await ensure(retained, 'Queue'), 'OfferTail', 'once')
+  service.close()
+  service = serviceFor(session, 'QueueService')
+  const reopened = await ensure(retained, 'Queue')
+  await read(reopened, 'PollHead', 'once')
+  await read(reopened, 'PollHead')
+  assert.equal(await service.request('Destroy', reopened), undefined)
+
+  const kinds = ['Queue', 'Deque', 'PagedQueue']
+  for (const kind of kinds) {
+    const name = randomUUID()
+    const id = await ensure(name, kind)
+    if (kind === 'Queue') await assert.rejects(ensure(name, 'Deque'), RequestError)
+    await read(id, 'PeekHead')
+    if (kind === 'Deque') {
+      await offer(id, 'OfferTail', 'right')
+      await offer(id, 'OfferHead', 'left')
+      await read(id, 'PeekTail', 'right')
+      assert.equal(await java(kind, name), 'deque')
+      await read(id, 'PollTail', 'back')
+      await read(id, 'PollHead', 'front')
+    } else {
+      await offer(id, 'OfferTail', 'first')
+      await offer(id, 'OfferTail', 'second')
+      await read(id, 'PeekHead', 'first')
+      assert.equal(await java(kind, name), 'fifo')
+      await read(id, 'PollHead', 'one')
+      await read(id, 'PollHead', 'two')
+    }
+    await read(id, 'PollHead')
+    for (const value of [false, 0, '']) await offer(id, 'OfferTail', value)
+    for (const value of [false, 0, '', undefined]) await read(id, 'PollHead', value)
+    assert.equal(await service.request('Destroy', id), undefined)
+  }
+  return kinds
+}
+
+function position (value) {
+  const { page, offset } = unpack(topic + 'PagedPosition', value.position)
+  assert.equal(typeof page, 'string')
+  return page + '/' + offset
+}
+
+async function topics (session, codec) {
+  const service = serviceFor(session, 'TopicService')
+  async function ensure (name) {
+    const reply = await service.request('EnsureTopic', undefined, pack(topic + 'EnsureTopicRequest', { topic: name }))
+    assert.ok(reply.target)
+  }
+  async function destroy (kind, value) {
+    const type = kind === 'Topic' ? 'StringValue' : 'Int32Value'
+    const reply = await service.request('Destroy' + kind, undefined, pack(google + type, { value }))
+    unpack(google + 'Empty', reply.message)
+  }
+
+  const name = randomUUID()
+  if (process.argv[2] === 'absent') {
+    await assert.rejects(ensure(name), e => e.code === status.FAILED_PRECONDITION && /TopicService/.test(e.details))
+    return { topic: 'FAILED_PRECONDITION' }
+  }
+  await ensure(name)
+  assert.equal(await java('group', name), 'ready')
+  const publisher = await service.request('EnsurePublisher', undefined, pack(topic + 'EnsurePublisherRequest', { topic: name }))
+  const pub = unpack(topic + 'EnsurePublisherResponse', publisher.message)
+  assert.ok(pub.proxyId && pub.channelCount > 0)
+  const values = ['first', 'second'].map(v => codec.serialize(v))
+  const batch = await service.request('Publish', pub.proxyId, pack(topic + 'PublishRequest', { channel: 0, values }))
+  const result = unpack(topic + 'PublishResult', batch.message)
+  assert.equal(result.status, 'Success')
+  assert.equal(result.acceptedCount, 2)
+  assert.equal(result.channel, 0)
+  const published = result.valueStatus.map(item => {
+    assert.equal(item.state, 'position')
+    return position(item.position)
+  })
+  assert.equal(new Set(published).size, 2)
+  assert.deepEqual((await java('consume', name)).split(' '), published)
+  await destroy('Publisher', pub.proxyId)
+  await destroy('Topic', name)
+
+  const other = randomUUID()
+  await ensure(other)
+  const subscriber = await service.request('EnsureSimpleSubscriber', undefined,
+    pack(topic + 'EnsureSimpleSubscriberRequest', { topic: other, subscriberGroup: 'python', completeOnEmpty: true }))
+  const id = unpack(topic + 'EnsureSubscriberResponse', subscriber.message).proxyId
+  assert.ok(id)
+  const committed = (await java('publish', other)).split(' ')
+  assert.equal(committed.length, 2)
+  for (const value of ['one', 'two', undefined]) {
+    const reply = await service.request('SimpleReceive', id, pack(topic + 'SimpleReceiveRequest', { maxMessages: 1 }))
+    const received = unpack(topic + 'SimpleReceiveResponse', reply.message)
+    assert.equal(received.status, 'ReceiveSuccess')
+    assert.equal(received.values.length, value ? 1 : 0)
+    if (!value) break
+    const row = received.values[0]
+    assert.equal(row.channel, 0)
+    const expected = committed[value === 'one' ? 0 : 1]
+    assert.equal(position(row.position), expected)
+    assert.equal(codec.deserialize(row.value), value)
+    const commit = await service.request('CommitPosition', id,
+      pack(topic + 'ChannelAndPosition', { channel: row.channel, position: row.position }))
+    const ack = unpack(topic + 'CommitResponse', commit.message)
+    assert.equal(ack.status, 'Committed')
+    assert.ok(!ack.error)
+    assert.equal(ack.channel, row.channel)
+    assert.equal(position(ack.position), expected)
+  }
+  assert.equal(await java('remaining', other), '0')
+  await destroy('Subscriber', id)
+  await destroy('Topic', other)
+  return { topic: 'ok', published, committed }
+}
+
+async function check (format) {
+  const session = new Session({ format })
+  try {
+    const name = randomUUID()
+    const v0 = session.getCache(name)
+    const codec = v0.getSerializer()
+    await v0.set('a', 'v0')
+    await v0.set('b', 'other')
+    const service = serviceFor(session, 'CacheService')
+    const { target } = await service.request('EnsureCache', undefined, pack(cache + 'EnsureCacheRequest', { cache: name }))
+    assert.ok(target)
+    async function get (key) {
+      const reply = await service.request('Get', target, pack(google + 'BytesValue', { value: codec.serialize(key) }))
+      const result = unpack(optional, reply.message)
+      return result.present ? codec.deserialize(result.value) : undefined
+    }
+    assert.deepEqual(await Promise.all(['b', 'missing', 'a'].map(get)), ['other', undefined, 'v0'])
+    const kinds = await queues(session, codec)
+    const messages = await topics(session, codec)
+    await v0.set('a', 'after')
+    assert.equal(await get('a'), 'after')
+    assert.equal(await v0.get('a'), 'after')
+    await v0.destroy()
+    console.log(JSON.stringify({ scenario: 'messaging', protocol: 'v1', format, kinds, ...messages, cacheReuse: true }))
+  } finally {
+    await session.close()
+  }
+}
+
+check('json').then(() => check('pof')).catch(error => {
+  console.error(error)
+  process.exitCode = 1
+}).finally(() => input.close())

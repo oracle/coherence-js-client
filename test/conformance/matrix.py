@@ -12,6 +12,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 import scenarios
@@ -23,11 +24,42 @@ REVISION = "a2163b9e3d960a980196788d77a8d71c0c643625"
 DIGEST = "dfff94c06b9dc453cb5e7ffbdc80435aeb95841a749d1aa83bb58c6ebdda3c19"
 
 
+def messaging(s2, cp, core):
+    """Use Python #412's native Java peer with the shipped cache and topic mappings."""
+    with s2.cluster(cp, "grpc.client.interop.MessagingPeer") as (member, _, port):
+        absent = member.request("schema topic", "OK") == "absent"
+        if absent != core.name.startswith("coherence-14.1.2"):
+            raise AssertionError(f"Unexpected TopicService availability on {core.name}")
+        env = dict(os.environ, COHERENCE_SERVER_ADDRESS=f"{s2.HOST}:{port}")
+        command = ["node", HERE / "messaging.js", "absent" if absent else "present"]
+        with subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as peer:
+            timer = threading.Timer(110, peer.kill)
+            timer.start()
+            try:
+                formats = []
+                for line in peer.stdout:
+                    row = json.loads(line)
+                    if "op" in row:
+                        result = member.request(f"{row['op']} {row['name']}", "OK")
+                        print(result, file=peer.stdin, flush=True)
+                    else:
+                        formats.append(row["format"])
+                        print(json.dumps(dict(row, ce=core.name)), flush=True)
+                if peer.wait(timeout=5) or formats != ["json", "pof"]:
+                    raise RuntimeError(f"Incomplete v1 messaging checks on {core.name}")
+            finally:
+                timer.cancel()
+                if peer.poll() is None:
+                    peer.kill()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("fixtures", type=Path)
     parser.add_argument("classpath", type=Path)
-    parser.add_argument("--transfer-only", action="store_true", help="run only the two-storage index checks")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--transfer-only", action="store_true", help="run only the two-storage index checks")
+    selection.add_argument("--messaging-only", action="store_true", help="run only the v1 transport checks")
     parser.add_argument("--strict-index", action="store_true", help="require direct lookup even on pre-#244 builds")
     args = parser.parse_args()
     fixtures = args.fixtures.resolve()
@@ -50,7 +82,7 @@ def main():
     node = subprocess.check_output(["node", "-v"], text=True).strip()
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     print(json.dumps(dict(scenario="environment", client="js", revision=commit, node=node,
-                          protocol="v0", fixture=REVISION, unsupported=["gRPC v1", "JSON POF remainder edit"],
+                          protocol="v0", fixture=REVISION, unsupported=["v1 S4 peer", "JSON POF remainder edit"],
                           manifestSha256=DIGEST, ce=core.name, tag=tag or core.stem[len("coherence-"):],
                           coreSha256=hashlib.sha256(core.read_bytes()).hexdigest(),
                           image=os.environ.get("CE_IMAGE_DIGEST"))), flush=True)
@@ -59,11 +91,16 @@ def main():
         if args.transfer_only:
             transfer.run(s2, s2.compile_fixture(deps, temp, [member]), core, args.strict_index)
             return
+        java_peer = HERE / "MessagingPeer.java"
+        if args.messaging_only:
+            messaging(s2, s2.compile_fixture(deps, temp, [java_peer]), core)
+            return
         recovery = s2.MAIN / "java/grpc/client/interop/recovery"
         cp = interop.compile_fixture(s2, deps, temp, [
             recovery / "InteropBarriers.java", recovery / "InteropReferenceCache.java", HERE / "Peer.java",
-            s2.MAIN / "java/grpc/client/interop/PortableFixtures.java", member,
+            s2.MAIN / "java/grpc/client/interop/PortableFixtures.java", member, java_peer,
         ])
+        messaging(s2, cp, core)
         # Binary key extraction and the delegated tenant lookup share the S1 key.
         interop.add_key(s2, temp)
         with s2.cluster(cp, "grpc.client.interop.Peer") as members:
@@ -87,6 +124,6 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as error:
-        print(json.dumps(dict(scenario="failure", protocol="v0", error=str(error),
+        print(json.dumps(dict(scenario="failure", error=str(error),
                               ms=(time.monotonic() - start) * 1000)), flush=True)
         raise

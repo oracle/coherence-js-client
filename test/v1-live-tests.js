@@ -1,0 +1,36 @@
+/*
+ * Copyright (c) 2026, Oracle and/or its affiliates.
+ * Licensed under the Universal Permissive License v 1.0 as shown at
+ * https://oss.oracle.com/licenses/upl.
+ */
+const assert = require('node:assert/strict')
+const { randomUUID } = require('node:crypto')
+const { it } = require('mocha')
+const { Session } = require('../lib')
+const { serviceFor } = require('../lib/v1/transport')
+const { pack, unpack } = require('../lib/v1/protocol')
+
+// Runs against the same CE image during both the plaintext and TLS cycles.
+it('reads v0 writes over a v1 CacheService stream on the session channel', async function () {
+  this.timeout(15000)
+  const session = new Session()
+  try {
+    const name = randomUUID()
+    const cache = session.getCache(name)
+    const codec = cache.getSerializer()
+    await cache.set('k', 'before')
+    const v1 = serviceFor(session, 'CacheService')
+    const { target } = await v1.request('EnsureCache', undefined,
+      pack('coherence.cache.v1.EnsureCacheRequest', { cache: name }))
+    assert.ok(target)
+    const reply = await v1.request('Get', target, pack('google.protobuf.BytesValue', { value: codec.serialize('k') }))
+    const result = unpack('coherence.common.v1.OptionalValue', reply.message)
+    assert.equal(result.present, true)
+    assert.equal(codec.deserialize(result.value), 'before')
+    v1.close()
+    assert.equal(await cache.get('k'), 'before')
+    await cache.destroy()
+  } finally {
+    await session.close()
+  }
+})
