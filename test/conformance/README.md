@@ -53,6 +53,33 @@ node test/pof/verify.js < "$fixtures/pof/manifest.json" > "$tck/js-frames.json"
 env -u COHERENCE_VERSION python3 -B test/conformance/matrix.py "$fixtures" /path/to/cp.txt
 ```
 
+### v1 service transport
+
+The matrix runs a separate pair of JVMs with the stock cache and topic
+mappings and the unchanged [Python #412 Java peer](https://github.com/oracle/coherence-py-client/blob/df60c9951cc52794f28d2b36a906fee3efd3d9f9/tests/fixtures/messaging/MessagingPeer.java).
+Append `--messaging-only` to the Python command above for this check alone.
+The JS peer uses the [packaged v1 protocols](../../proto/v1/README.md) and
+emits one `messaging` record per format. The public JS cache and S4 adapter
+continue to use v0.
+
+| CE line | FIFO, paged queue and deque | Topic publisher and subscriber |
+| --- | --- | --- |
+| 14.1.2 | Bidirectional | Init must return FAILED_PRECONDITION when the service is absent |
+| 15.1.1, 26.1, 26.10, 27.01-SNAPSHOT | Bidirectional | Bidirectional on channel 0 with explicit commits |
+
+Each JSON and POF session compares concurrent v1 reads with v0 writes,
+exchanges strings with Java and verifies cache reuse. JS distinguishes empty
+polls from false, zero and empty strings. A conflicting queue kind must fail
+without retiring the original queue. After an acknowledged offer, the client
+closes the queue stream and ensures by name on a new stream. The value must
+be present exactly once. The topic checks compare positions in both directions
+and verify zero remaining messages after committing to a durable group.
+
+These are internal interoperability checks over plaintext and the default
+scope. They do not establish automatic recovery, multichannel ordering or
+general POF messaging support. The standard plaintext and TLS test cycles
+also read a v0 write over a v1 cache stream on the same session channel.
+
 ### Ordered indexes during partition transfer
 
 The matrix also starts a fresh pair of storage members using the S2 mappings,

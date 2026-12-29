@@ -19,6 +19,7 @@ import {PathLike, readFileSync} from 'fs'
 import {event} from './events'
 
 import {NearCacheGroup} from './near-cache'
+import {closeServices} from './v1/transport'
 import {NamedCache, NamedCacheClient, NamedMap} from './named-cache-client'
 import {util} from './util'
 import {PofContext, PofType} from './pof-context'
@@ -800,6 +801,7 @@ export class Session
     }
 
     this.markedForClose = true
+    closeServices(this)
     for (const entry of this.caches.entries()) {
       await entry[1].release()
     }
