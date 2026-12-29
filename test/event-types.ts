@@ -5,7 +5,20 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
-import { event, type NamedMap } from '../lib'
+import { event, Extractors, type NamedMap } from '../lib'
+
+export async function listenForLengths (map: NamedMap<string, string>, signal: AbortSignal) {
+  const subscription: event.ProjectionSubscription = await map.listenProjected<number>(
+    null, Extractors.extract('length()'), change => {
+      const key: string = change.key
+      const before: number | null = change.oldValue
+      const after: number | null = change.newValue
+      // @ts-expect-error the projection returns a length, not the original value
+      const original: string | null = change.newValue
+      return { key, before, after, original }
+    }, signal)
+  await subscription.close(signal)
+}
 
 export function listen (map: NamedMap<string, number>) {
   const options: event.MapListenerOptions = { priming: true, captureRejections: true }

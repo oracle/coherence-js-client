@@ -6,8 +6,11 @@
  */
 
 const assert = require('node:assert/strict')
+const { readFileSync } = require('node:fs')
+const { join } = require('node:path')
 const { describe, it } = require('mocha')
 const { util, event, filter, Filters, Extractors, Processors, Aggregators, SafeComparator } = require('../lib')
+const { EventProjection } = require('../lib/event-projection')
 const { NamedCacheClient } = require('../lib/named-cache-client')
 const { PofContext } = require('../lib/pof-context')
 const { MapEventResponse } = require('../lib/grpc/messages_pb')
@@ -26,6 +29,23 @@ const wire = predicate => factory.keySet(predicate).getFilter_asU8()
 // Additional ExternalizableHelper.toBinary examples checked with Java
 // ConfigurablePofContext on CE 26.10 and 27.01-SNAPSHOT build 64.
 describe('Native POF request controls', () => {
+  it('matches the Java event transformer in POF and its JSON aliases and defaults', () => {
+    const [pofFrame, jsonFrame] = readFileSync(join(__dirname, 'pof/ProjectionFixtures.hex'), 'utf8')
+      .trim().split('\n').map(line => Buffer.from(line.split(' ')[2], 'hex'))
+    const projection = new EventProjection(null, Extractors.extract('length()'))
+    assert.deepEqual(factory.eventTarget(projection).bytes, pofFrame)
+    const json = new util.JSONSerializer()
+    const expected = json.deserialize(jsonFrame)
+    // The JS controls use short aliases for built-in filters and extractors.
+    for (const control of [expected.filter, expected.filter.filter,
+      expected.transformer.extractorOld, expected.transformer.extractorNew]) {
+      control['@class'] = control['@class'].replace(/^util\./, '')
+      if (control.target === 0) delete control.target
+    }
+    const request = new util.RequestFactory('controls', '', json)
+    assert.deepEqual(json.deserialize(request.eventTarget(projection).bytes), expected)
+  })
+
   it('distinguishes Java filter arrays from collections and preserves boxed operands', () => {
     const cases = [
       [gt, '158601000034004001410a40'],

@@ -37,6 +37,7 @@ import {
   ValuesRequest
 } from './grpc/messages_pb'
 import { MapEntry, NamedCacheClient } from './named-cache-client'
+import type { EventProjection } from './event-projection'
 import type { ControlKind } from './pof-controls'
 import { processor } from './processors'
 import Decimal from "decimal.js";
@@ -1261,8 +1262,13 @@ export namespace util {
     /** @internal Snapshot the serialized selector for matching, removal and recovery. */
     listenerTarget (selector: filter.MapEventFilter<K, V> | K | null): ListenerTarget {
       return selector instanceof filter.MapEventFilter
-        ? { kind: 'filter', bytes: this.control('event', selector) }
+        ? this.eventTarget(selector)
         : { kind: 'key', bytes: selector === null ? this._serializer.serialize(null) : this.encodeKey(selector) }
+    }
+
+    /** @internal Encode before entering the listener queue so restore and removal use the same bytes. */
+    eventTarget (selector: filter.MapEventFilter<K, V> | EventProjection): ListenerTarget {
+      return { kind: 'filter', bytes: this.control('event', selector) }
     }
 
     /** @internal Each subscribe allocates a fresh ID. Removal carries the original ID. */

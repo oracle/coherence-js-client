@@ -22,7 +22,7 @@ HERE = Path(__file__).resolve().parent
 def compile_fixture(s2, deps, temp, extras):
     """Regenerate the Java fixtures and independently verify edited records on this classpath."""
     suites = ["BetweenFixtures", "KeyIdentityFixtures", "TypeFixtures", "FutureFixtures", "UniformFixtures",
-              "AssociationFixtures", "HierarchyFixtures", "RecorderFixtures"]
+              "AssociationFixtures", "HierarchyFixtures", "RecorderFixtures", "ProjectionFixtures"]
     sources = [HERE / (name + ".java") for name in suites]
     cp = s2.compile_fixture(deps, temp, [*extras, HERE / "AssociationPeer.java", HERE / "EvolutionFixtures.java", *sources])
     # Keep the exact resource path expected by Python's Java generator.
@@ -129,7 +129,7 @@ def conformance_tests(core, env, deps):
     files.extend(["test/pof/between-live-tests.js", "test/pof/index-live-tests.js"])
     files.extend(["test/pof/key-identity-live-tests.js", "test/pof/types-live-tests.js", "test/pof/tagged-live-tests.js"])
     files.extend(["test/pof/view-predicates-live-tests.js", "test/pof/view-repairs-live-tests.js"])
-    files.append("test/pof/hierarchy-live-tests.js")
+    files.extend(["test/pof/hierarchy-live-tests.js", "test/pof/projection-live-tests.js"])
     # The 14.1.2 line has no CE vector classes or registrations.
     if core.startswith("coherence-14.1.2-"):
         print("Skipping POF vector search on CE 14.1.2", file=sys.stderr)

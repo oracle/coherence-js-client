@@ -273,6 +273,7 @@ The indexed fields follow the corresponding Java class's `writeExternal(PofWrite
 | SafeComparator 43, InverseComparator 42 | Optional delegate at 0. Safe writes the null-first flag at 1 when true. |
 | ExtractorComparator 44, ChainedComparator 40 | Value extractor or ordered Object[] of comparators at 0. |
 | MapEventFilter 79 | Mask at 0 and predicate at 1. Public subscriptions with 0x14 lite and 0x29 full, reconnects and cache recreation. |
+| MapEventTransformerFilter 88 | Event filter at 0 and ExtractorEventTransformer 121 at 1. The transformer uses a boxed true at 0 and one value extractor at 1 for both old and new values. |
 
 Unsupported builders, including parameterized extractors, custom comparators
 and scripts, fail locally. POF controls cannot be used as
@@ -326,6 +327,15 @@ reconnects, TTL and explicit deletion on lite and shared full subscriptions, and
 near-cache invalidation. The v0 protocol reports synthetic and priming flags
 independently and leaves expiry unknown.
 The [listener lifecycle tests](../listener-lifecycle-tests.js) check exact UID and filter ID handling.
+
+[ProjectionFixtures.java](ProjectionFixtures.java) regenerates the Java `length()`
+selector shared with [Python #429](https://github.com/oracle/coherence-py-client/pull/429)
+and [Go #222](https://github.com/oracle/coherence-go-client/issues/222).
+The [request tests](../pof-controls-tests.js) compare exact POF bytes and JSON
+controls accounting for short aliases and the default value target.
+The [projection tests](projection-live-tests.js) run alongside the metadata tests
+on both storage services. They check the ordinary filter and key listeners,
+near invalidation, projected old and new lengths, reconnect and removal.
 
 The [near cache scenarios](../near/live.js) hold actual unary responses and
 bulk completion while a second session changes the data. They check remote

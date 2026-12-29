@@ -515,6 +515,14 @@ export interface NamedMap<K, V> {
   removeMapListener (listener: event.MapListener<K, V>, keyOrFilter?: ListenerSelector<K>, signal?: AbortSignal): Promise<void>;
 
   /**
+   * Filter source events and extract the old and new values on the server.
+   * Pass null for all entries. The signal covers registration only.
+   * Close the returned subscription to stop this callback.
+   */
+  listenProjected<R> (predicate: Filter | null, property: ValueExtractor,
+                      callback: (change: event.ProjectedEvent<K, R>) => void, signal?: AbortSignal): Promise<event.ProjectionSubscription>
+
+  /**
    * Add an index to this map.
    *
    * @remarks
@@ -1065,6 +1073,12 @@ export class NamedCacheClient<K = any, V = any>
   /**
    * @inheritDoc
    */
+  listenProjected<R> (predicate: Filter | null, property: ValueExtractor,
+                      callback: (change: event.ProjectedEvent<K, R>) => void, signal?: AbortSignal): Promise<event.ProjectionSubscription> {
+    return this.mapEventsHandler.listenProjected(predicate, property, callback, signal)
+  }
+
+  /** @inheritDoc */
   addMapListener (listener: event.MapListener<K, V>, keyOrFilterOrLite?: ListenerSelector<K> | boolean, isLite: boolean = false, signal?: AbortSignal): Promise<void> {
     if (arguments.length === 2 && typeof keyOrFilterOrLite === 'boolean') {
       return this.mapEventsHandler.registerFilterListener(listener, null, keyOrFilterOrLite)

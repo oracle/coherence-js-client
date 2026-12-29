@@ -9,7 +9,8 @@ const assert = require('node:assert/strict')
 const { EventEmitter, getEventListeners } = require('node:events')
 const { setImmediate: tick } = require('node:timers/promises')
 const { afterEach, describe, it } = require('mocha')
-const { event, Filters, util } = require('../lib')
+const { event, Extractors, Filters, util } = require('../lib')
+const { InvalidationListener } = require('../lib/events')
 const { NearCacheGroup } = require('../lib/near-cache')
 const { KeySpace } = require('../lib/key-identity')
 const { NamedCacheClient } = require('../lib/named-cache-client')
@@ -54,6 +55,14 @@ class Stream extends EventEmitter {
     const change = new MapEventResponse().setId(2).setKey(json.serialize(key))
       .setOldvalue(json.serialize(1)).setNewvalue(json.serialize(2))
     if (request.getFilterid()) change.setFilteridsList([request.getFilterid()])
+    this.emit('data', new MapListenerResponse().setEvent(change))
+  }
+
+  projected (id) {
+    const change = new MapEventResponse().setId(2).setKey(json.serialize('key'))
+      .setTransformationstate(MapEventResponse.TransformationState.TRANSFORMED)
+      .setOldvalue(json.serialize(5)).setNewvalue(json.serialize(7)).setSynthetic(true)
+      .setFilteridsList([id, id])
     this.emit('data', new MapListenerResponse().setEvent(change))
   }
 }
@@ -272,6 +281,95 @@ describe('Acknowledged v0 listener lifecycle', () => {
         assert.equal(change.expired, undefined)
       }
     }
+  })
+
+  it('routes transformed events once per matching filter ID and never to same-key listeners', async () => {
+    const stream = await setup()
+    stream.ack()
+    stream.onWrite = request => stream.ack(request)
+    const seen = []
+    const watch = (label, user = listener()) => user.on(UPDATE, change => seen.push([label, change.newValue]))
+    await cache.addMapListener(watch('key'), 'key')
+    await cache.addMapListener(watch('internal', new InvalidationListener()), 'key')
+    const selected = watch('selected')
+    await cache.addMapListener(selected, selector())
+    const id = stream.last.getFilterid()
+    await cache.addMapListener(watch('ordinary'))
+    const other = stream.last.getFilterid()
+    const { TRANSFORMED, TRANSFORMABLE, NON_TRANSFORMABLE } = MapEventResponse.TransformationState
+    function push (state, value, ...ids) {
+      const change = new MapEventResponse().setId(2).setKey(json.serialize('key')).setNewvalue(json.serialize(value))
+        .setTransformationstate(state).setFilteridsList(ids)
+      stream.emit('data', new MapListenerResponse().setEvent(change))
+    }
+    push(TRANSFORMED, 5, id, id)
+    push(TRANSFORMABLE, 'hello', other)
+    await cache.removeMapListener(selected, selector())
+    push(TRANSFORMED, 7, id)
+    push(TRANSFORMED, 8)
+    push(NON_TRANSFORMABLE, 'after')
+    assert.deepEqual(seen, [
+      ['selected', 5], ['internal', 'hello'], ['ordinary', 'hello'], ['key', 'hello'],
+      ['internal', 'after'], ['key', 'after']
+    ])
+  })
+
+  it('shares one frozen projection, isolates near invalidation and retries a denied close', async () => {
+    const { stream, front } = await nearSetup()
+    const calls = []
+    const watch = label => change => calls.push([label, change.type, change.key, change.oldValue, change.newValue, change.synthetic])
+    const length = Extractors.extract('length()')
+    const first = cache.listenProjected(null, length, watch('A'))
+    length.name = 'changed'
+    await tick()
+    const request = stream.last
+    assert.equal(request.getLite(), false)
+    const id = request.getFilterid()
+    stream.projected(id)
+    stream.ack()
+    const a = await first
+    const b = await cache.listenProjected(Filters.always(), Extractors.extract('length()'), watch('B'))
+    stream.update(request)
+    stream.projected(id)
+    await a.close()
+    assert.equal(stream.last, request)
+    const close = b.close()
+    await tick()
+    assert.equal(stream.last.getSubscribe(), false)
+    assert.equal(stream.last.getFilterid(), id)
+    assert.deepEqual(stream.last.getFilter_asU8(), request.getFilter_asU8())
+    stream.deny()
+    await assert.rejects(close, /denied/)
+    stream.projected(id)
+    stream.onWrite = request => stream.ack(request)
+    await b.close()
+    stream.projected(id)
+    assert.deepEqual(calls, ['A', 'A', 'B', 'B'].map(label => [label, UPDATE, 'key', 5, 7, true]))
+    assert.equal(await front.get('key'), 1)
+    await front.close()
+  })
+
+  it('rejects unsupported projections and pre-cancelled changes before sending', async () => {
+    const stream = await setup()
+    stream.ack()
+    const self = Extractors.identity()
+    const watch = () => {}
+    for (const property of [
+      Extractors.key(), Extractors.pof(0), Extractors.multi('a,b'), Extractors.extract('substring', [1]),
+      Extractors.chained([]), Extractors.chained([self, Extractors.key()]), Extractors.extract('()')
+    ]) {
+      await assert.rejects(cache.listenProjected(null, property, watch), /projection extractor/)
+    }
+    await assert.rejects(cache.listenProjected(selector(), self, watch), /predicate/)
+    await assert.rejects(cache.listenProjected(null, self, null), /callback/)
+    await assert.rejects(cache.listenProjected(null, self, watch, AbortSignal.abort()), { name: 'AbortError' })
+    assert.equal(stream.writes.length, 1)
+    stream.onWrite = request => stream.ack(request)
+    const sub = await cache.listenProjected(null, Extractors.chained('owner.length()'), watch)
+    await assert.rejects(sub.close(AbortSignal.abort()), { name: 'AbortError' })
+    assert.equal(stream.writes.length, 2)
+    await sub.close()
+    assert.equal(stream.writes.length, 3)
   })
 
   it('only allows key priming and delivers the initial value before the ACK', async () => {

@@ -7,6 +7,8 @@
 
 import {ClientDuplexStream} from '@grpc/grpc-js'
 import {EventEmitter} from 'events'
+import {EventProjection} from './event-projection'
+import type {extractor} from './extractors'
 import {filter} from './filters'
 import {MapEventResponse, MapListenerRequest, MapListenerResponse} from './grpc/messages_pb'
 import {NamedCacheServiceClient} from './grpc/services_grpc_pb'
@@ -33,6 +35,23 @@ export function notify (listener: EventEmitter, type: string, value: unknown): v
 export namespace event {
 
   import Filter = filter.Filter
+
+  /** The original key and metadata with server-extracted values. */
+  export interface ProjectedEvent<K, R> {
+    readonly name: string
+    readonly type: MapEventType
+    readonly key: K
+    readonly oldValue: R | null
+    readonly newValue: R | null
+    readonly synthetic: boolean
+    readonly priming: boolean
+    readonly expired: boolean | undefined
+  }
+
+  export interface ProjectionSubscription {
+    /** Remove this callback, waiting for the server when it is the last one. */
+    close (signal?: AbortSignal): Promise<void>
+  }
 
   export interface MapListenerOptions {
     /** Forwarded to Node's EventEmitter. */
@@ -111,12 +130,16 @@ export namespace event {
       this._source = () => source
       this.serializer = serializer
       this._id = mapEventResponse.getId()
+      this.transformed = mapEventResponse.getTransformationstate() === MapEventResponse.TransformationState.TRANSFORMED
       this._synthetic = mapEventResponse.getSynthetic()
       this._priming = mapEventResponse.getPriming()
       this.keyBytes = mapEventResponse.getKey_asU8()
       this.newValueBytes = mapEventResponse.getNewvalue_asU8()
       this.oldValueBytes = mapEventResponse.getOldvalue_asU8()
     }
+
+    /** Whether the proxy projected the event values for selected filters. */
+    readonly transformed: boolean
 
     private readonly _synthetic: boolean
     private readonly _priming: boolean
@@ -392,10 +415,39 @@ export namespace event {
         this.current?.fail(new Error('Invalid map event'))
         return
       }
-      const targets = change.getFilteridsList().map(id => 'filter:' + id)
-      targets.push('key:' + Buffer.from(change.getKey_asU8()).toString('base64'))
-      const listeners = targets.flatMap(target => Array.from(this.routes.get(target)?.listeners.keys() ?? []))
+      const targets = new Set(change.getFilteridsList().map(id => 'filter:' + id))
+      // The server sends a separate original event for the same key. A projection
+      // with missing or retired filter IDs has no recipient.
+      if (change.getTransformationstate() !== MapEventResponse.TransformationState.TRANSFORMED) {
+        targets.add('key:' + Buffer.from(change.getKey_asU8()).toString('base64'))
+      }
+      const listeners = [...targets].flatMap(target => Array.from(this.routes.get(target)?.listeners.keys() ?? []))
       this.deliver(listeners, type, () => new MapEvent(this.namedMap, change, this.serializer))
+    }
+
+    async listenProjected<R> (predicate: Filter | null, property: extractor.ValueExtractor,
+                              callback: (change: ProjectedEvent<K, R>) => void, signal?: AbortSignal): Promise<ProjectionSubscription> {
+      signal?.throwIfAborted()
+      if (typeof callback !== 'function') throw new TypeError('Expected a projection callback')
+      const target = this.reqFactory.eventTarget(new EventProjection(predicate, property))
+      const listener = new MapListener<K, V>()
+      for (const type of Object.values(MapEventType)) {
+        listener.on(type, (change: MapEvent<K, R>) => {
+          if (!change.transformed) return
+          return callback({
+            name: change.name, type, synthetic: change.synthetic, priming: change.priming, expired: change.expired,
+            get key () { return change.key },
+            get oldValue () { return change.oldValue ?? null },
+            get newValue () { return change.newValue ?? null }
+          })
+        })
+      }
+      await this.change(listener, target, false, signal)
+      return {
+        close: async signal => {
+          if (!this.closed) await this.change(listener, target, undefined, signal)
+        }
+      }
     }
 
     async registerKeyListener (listener: MapListener<K, V>, key: K, lite = false, signal?: AbortSignal): Promise<void> {
