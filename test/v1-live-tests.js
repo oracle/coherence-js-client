@@ -6,7 +6,7 @@
 const assert = require('node:assert/strict')
 const { randomUUID } = require('node:crypto')
 const { it } = require('mocha')
-const { Session } = require('../lib')
+const { Session, Filters, Aggregators, ContinuousAggregationUnsupportedError } = require('../lib')
 const { serviceFor } = require('../lib/v1/transport')
 const { pack, unpack } = require('../lib/v1/protocol')
 
@@ -15,7 +15,7 @@ it('reads v0 writes over a v1 CacheService stream on the session channel', async
   this.timeout(15000)
   const session = new Session()
   try {
-    const name = randomUUID()
+    const name = 'java-protocols-' + randomUUID()
     const cache = session.getCache(name)
     const codec = cache.getSerializer()
     await cache.set('k', 'before')
@@ -23,6 +23,17 @@ it('reads v0 writes over a v1 CacheService stream on the session channel', async
     const { target } = await v1.request('EnsureCache', undefined,
       pack('coherence.cache.v1.EnsureCacheRequest', { cache: name }))
     assert.ok(target)
+    // Exercise the isolated version negotiation on both plaintext and TLS.
+    // The original protocol-1 cache ID must still work afterwards.
+    const count = cache.continuousAggregation(Filters.always(), Aggregators.count())
+    const supported = await count.register().then(() => true, error => {
+      if (error instanceof ContinuousAggregationUnsupportedError) return false
+      throw error
+    })
+    if (supported) {
+      assert.equal(await count.query(), 1)
+      await count.remove()
+    }
     const reply = await v1.request('Get', target, pack('google.protobuf.BytesValue', { value: codec.serialize('k') }))
     const result = unpack('coherence.common.v1.OptionalValue', reply.message)
     assert.equal(result.present, true)

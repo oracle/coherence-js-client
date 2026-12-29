@@ -19,6 +19,13 @@ export class RequestError extends Error {
   }
 }
 
+/** The proxy selected CacheService 1, which cannot maintain aggregations. */
+export class ContinuousAggregationUnsupportedError extends Error {
+  constructor () {
+    super('Continuous aggregation requires CacheService protocol 2')
+  }
+}
+
 type RequestOptions = { signal?: AbortSignal, deadline?: number | Date }
 
 interface Request {
@@ -68,7 +75,7 @@ export class Service {
 
   constructor (private readonly session: Session, readonly protocol: Protocol,
                private readonly scope: string, private readonly format: string,
-               private readonly connect = openStream) {}
+               private readonly connect = openStream, private readonly version: 1 | 2 = 1) {}
 
   get closed (): boolean { return !!this.failure }
 
@@ -141,7 +148,7 @@ export class Service {
       () => this.close(timeout(this.protocol + ' Init')))
     this.blocked = !stream.write({
       id: INIT, init: { scope: this.scope, format: this.format, protocol: this.protocol,
-        protocolVersion: 1, supportedProtocolVersion: 1 }
+        protocolVersion: this.version, supportedProtocolVersion: 1 }
     })
   }
 
@@ -170,21 +177,37 @@ export class Service {
     }
   }
 
+  private initialize (response: Envelope): void {
+    if (response.id === INIT && response.response === 'error') {
+      throw new RequestError(response.error.message, response.error.error)
+    }
+    const selected = response.id === INIT && response.response === 'init' ? response.init.protocolVersion : undefined
+    if (this.version === 2 && selected === 1) throw new ContinuousAggregationUnsupportedError()
+    if (selected !== this.version) throw new Error('Invalid ' + this.protocol + ' v1 Init response')
+    this.stopInit?.()
+    this.ready = true
+    this.flush()
+  }
+
+  private accept (request: Request, message: Payload): void {
+    const reply = decode(this.protocol, message)
+    // A cache response can omit its ID. Queue and topic replies must echo it.
+    const omitted = this.protocol === 'CacheService' && reply.target === 0
+    if (reply.type !== 'Message' || (request.target && !omitted && reply.target !== request.target)) {
+      throw new Error('Unexpected ' + this.protocol + ' response or proxy ID')
+    }
+    if (request.consume) return request.consume(reply)
+    if (request.response) throw new Error('Multiple replies to a unary v1 request')
+    const bytes = reply.message?.value.length ?? 0
+    if (this.buffered + bytes > MAX_BUFFERED_BYTES) throw new Error('v1 buffer limit exceeded')
+    this.buffered += bytes
+    request.response = reply
+  }
+
   private receive (response: Envelope): void {
     if (response.response === 'heartbeat') return
+    if (!this.ready) return this.initialize(response)
     const { id } = response
-    if (!this.ready) {
-      if (id === INIT && response.response === 'error') {
-        throw new RequestError(response.error.message, response.error.error)
-      }
-      if (id !== INIT || response.response !== 'init' || response.init.protocolVersion !== 1) {
-        throw new Error('Invalid ' + this.protocol + ' v1 Init response')
-      }
-      this.stopInit?.()
-      this.ready = true
-      this.flush()
-      return
-    }
     if (id === '0') {
       if (response.response !== 'message') throw new Error('Invalid v1 event envelope')
       const event = decode(this.protocol, response.message)
@@ -194,6 +217,10 @@ export class Service {
     }
     const request = this.pending.get(id)
     if (!request) return // Late response to a retired request
+    if (request.deadline <= Date.now()) {
+      this.reject(id, timeout(this.protocol))
+      return
+    }
     if (request.queued) throw new Error('Response before v1 request dispatch')
     switch (response.response) {
       case 'complete':
@@ -205,19 +232,7 @@ export class Service {
         return
       case 'message':
         try {
-          const reply = decode(this.protocol, response.message)
-          if (reply.type !== 'Message' || (request.target && reply.target !== request.target)) {
-            throw new Error('Unexpected ' + this.protocol + ' response or proxy ID')
-          }
-          if (request.consume) {
-            request.consume(reply)
-          } else {
-            if (request.response) throw new Error('Multiple replies to a unary v1 request')
-            const bytes = reply.message?.value.length ?? 0
-            if (this.buffered + bytes > MAX_BUFFERED_BYTES) throw new Error('v1 buffer limit exceeded')
-            this.buffered += bytes
-            request.response = reply
-          }
+          this.accept(request, response.message)
         } catch (error) {
           this.reject(id, error)
         }
@@ -263,16 +278,36 @@ export class Service {
   }
 }
 
-const channels = new WeakMap<Session, Map<string, Service> | null>()
+const channels = new WeakMap<Session, Map<string | symbol, Service> | null>()
 
-/** Never share an initialized stream across protocols, scopes or serializers. */
-export function serviceFor (session: Session, protocol: Protocol): Service {
+function activeServices (session: Session): Map<string | symbol, Service> {
   let services = channels.get(session)
   if (services === null || session.closed) throw new Error('Session is closing')
   if (!services) {
     services = new Map()
     channels.set(session, services)
   }
+  return services
+}
+
+/** A private protocol-2 cache ID namespace for one continuous aggregation call. */
+export async function withAggregationStream<T> (session: Session, format: string,
+                                                 run: (service: Service) => Promise<T>): Promise<T> {
+  const services = activeServices(session)
+  const id = Symbol()
+  const service = new Service(session, 'CacheService', session.scope, format, openStream, 2)
+  services.set(id, service)
+  try {
+    return await run(service)
+  } finally {
+    services.delete(id)
+    service.close()
+  }
+}
+
+/** Never share an initialized stream across protocols, scopes or serializers. */
+export function serviceFor (session: Session, protocol: Protocol): Service {
+  const services = activeServices(session)
   const key = JSON.stringify([protocol, session.scope, session.options.format])
   let service = services.get(key)
   if (!service || service.closed) {

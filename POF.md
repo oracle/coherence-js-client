@@ -2,7 +2,9 @@
 
 Use Portable Object Format (POF) when the application shares Java type IDs and
 indexed fields with Coherence, or needs to move already framed values. The Node
-client uses gRPC v0 for caches and v1 for [queues, deques and topics](README.md#pof-messaging).
+client uses gRPC v0 for ordinary cache operations and v1 for
+[continuous aggregation](README.md#continuous-aggregation) and
+[queues, deques and topics](README.md#pof-messaging).
 Both use the same session registrations and need no JVM on the client.
 JSON remains the default.
 
