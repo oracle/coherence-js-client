@@ -5,7 +5,7 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
-import { Extractors, filter, Filters, pof, PofFrame, type NamedCache, type PofProperty } from '../../lib'
+import { Extractors, filter, Filters, pof, PofFrame, type NamedCache, type PofProperty, type PofType } from '../../lib'
 
 // Compile the documented public paths against the package declarations.
 export const boxedId: PofProperty = { index: 1, name: 'id', type: 'Long', boxed: true }
@@ -71,4 +71,19 @@ export async function uniform (cache: NamedCache<string, pof.UniformMap<string, 
   pof.encode(new pof.ObjectArray([1], 'Integer'))
   // @ts-expect-error A decimal requires an individual tag.
   pof.encode(new pof.UniformCollection('BigDecimal', []))
+}
+
+class Person { name: string | null = null }
+class Employee extends Person { balance = 0n }
+
+export const portableTypes: PofType[] = [
+  { portable: true, typeId: 10110, version: 1, ctor: Person, properties: [{ index: 0, name: 'name', type: 'String' }] },
+  { portable: true, typeId: 10101, version: 2, ctor: Employee, properties: [{ index: 0, name: 'balance', type: 'Long' }] }
+]
+
+export function editEmployee (value: Employee): Employee {
+  const version: number = pof.dataVersion(value, 10110)
+  // @ts-expect-error A Long property must stay a bigint.
+  pof.withChanges(value, { balance: 3 })
+  return pof.withChanges(value, { name: version ? 'Grace' : null, balance: 43n })
 }

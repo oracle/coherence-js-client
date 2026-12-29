@@ -8,6 +8,7 @@
 import { PofContext } from './pof-context'
 import { PofFrame } from './pof-frame'
 
+export { dataVersion, withChanges } from './pof-hierarchy'
 export { BigDecimal, DecimalBits } from './pof-decimal'
 export type { UniformArrayType, UniformType } from './pof-tags'
 export { Character, Character as Char, ObjectArray, SparseArray, UniformCollection, UniformMap } from './pof-values'

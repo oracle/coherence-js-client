@@ -281,6 +281,53 @@ known properties into a new instance loses the suffix. See the
 Unknown fields and version mismatches otherwise fail. Cycles and object identity
 references are unsupported.
 
+### Inherited portable schemas
+
+For classes using Java `PortableTypeSerializer`, mark **each** level with
+`portable: true` in `pofTypes`. Register the base first and declare only the
+fields introduced by that class. Indexes are local to a class, so both levels
+below use index 0. Names must be unique across the hierarchy.
+
+```js
+const { Session, pof } = require('@oracle/coherence')
+class Person { name = null }
+class Employee extends Person { balance = 0n }
+const session = new Session({
+  format: 'pof',
+  pofTypes: [
+    { portable: true, typeId: 10110, version: 1, ctor: Person,
+      properties: [{ index: 0, name: 'name', type: 'String' }] },
+    { portable: true, typeId: 10101, version: 2, ctor: Employee,
+      properties: [{ index: 0, name: 'balance', type: 'Long' }] }
+  ]
+})
+const staff = session.getCache('staff')
+const employee = await staff.get('a')
+if (employee) {
+  console.log(pof.dataVersion(employee), pof.dataVersion(employee, 10110))
+  await staff.set('a', pof.withChanges(employee, { name: 'Grace', balance: 43n }))
+}
+```
+
+Java stores one nested record for each type ID, in numeric order. Each level
+evolves independently. Its writer uses the greater of the registered version
+and the received version. Missing levels receive field defaults. The reader
+retains unknown intermediate classes and unread trailing properties without
+running their factories. The leaf constructor or `create` factory builds the
+whole instance. `pof.dataVersion(value, typeId?)` reports the received version
+for a level, defaulting to the leaf, and returns zero for a missing level or
+a new instance.
+
+Write a decoded instance back through its original session. Edit writable
+fields directly or use `pof.withChanges` to make a shallow copy with the
+retained data, including for frozen instances. Copying fields with object
+spread loses the hidden data. Portable registrations are always evolvable.
+Ordinary registrations keep their flat layout. Cross-version exchanges were
+verified on POF storage. Conversion to another serializer requires matching
+classes and registrations on the server.
+
+### Wire limits
+
 A frame contains exactly one `15` marker plus one complete POF root. Type ID 21 can
 legitimately start that root with another `15`. Validation uses the [native wire
 reader](src/pof.ts) with limits of 4 MiB, 100,000 elements and nesting depth 64.

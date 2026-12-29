@@ -21,10 +21,17 @@ It compares 12 control fields from actual gRPC requests with the Java frames and
 the original 49 frames for independent Java decoding.
 
 The verifier and `test/pof-values-tests.js` independently check that `PofFrame`
-preserves all 337 Java frames (49 original, 7 portable, 44 control, 18 query,
+preserves all 351 Java frames (49 original, 7 portable, 44 control, 18 query,
 22 aggregation, 21 processor, 22 vector, 31 path, 9 comparator, 5 range, 9 key identity,
-66 future, 12 type and 22 uniform fixtures) and rejects the five invalid cases.
+66 future, 12 type, 22 uniform, 7 association and 7 hierarchy fixtures) and rejects the five invalid cases.
 Structural forwarding is independent of support for typed application values.
+
+[HierarchyFixtures.java](HierarchyFixtures.java) and [its seven frames](HierarchyFixtures.hex)
+come unchanged from [Python #408](https://github.com/oracle/coherence-py-client/tree/e28219b304285ad97482f7b5dfb72337c089b2ae/tests/fixtures/pof).
+The hex file has SHA-256 `028e78900abfa2a5acf0c2dd3bda6010f7ef374ca008648a24832e2c3837486b`.
+Each CE run regenerates the frames and gives Java the three edits produced
+by [hierarchy.js](hierarchy.js). Two [live sessions](hierarchy-live-tests.js)
+exchange the old and new schemas on POF storage and inspect the stored frames.
 
 [FutureFixtures.java](FutureFixtures.java) and [its 66 frames](FutureFixtures.hex)
 come unchanged from the [Python Java fixture](https://github.com/oracle/coherence-py-client/tree/16862ed56c6f4d663099dcb99c6155f8bce73b4e/tests/fixtures/pof).
