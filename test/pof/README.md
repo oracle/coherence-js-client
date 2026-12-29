@@ -311,6 +311,14 @@ change entries during the initial query and a repair. They compare the complete 
 a fresh filtered query. The same suite exercises the eight S3 transitions with same-key
 markers, expiry and present null, false and zero.
 
+The [predicate cases](view-predicates-live-tests.js) mirror
+[Python #390](https://github.com/oracle/coherence-py-client/blob/694614da7ed73de8de303fce36fed99c0520fdf0/tests/view_predicates.py).
+They compare each view with an independent filtered query and explicit expected
+rows through updates, removal, expiry, a missed insert during a listener gap
+and a delete after recovery. The [offline tests](../view-predicate-tests.js)
+check the same captured predicate across subscriptions and queries using the
+existing QueryFixtures and PathFixtures, including after caller mutation.
+
 The [recovery scenarios](../view/recovery.js) compare the live image to fresh server
 queries after writes settle. They interrupt the reader's real event stream three times,
 hold reconnect until writes complete, and require a new snapshot before reads resume.

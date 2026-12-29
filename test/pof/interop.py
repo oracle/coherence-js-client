@@ -103,6 +103,7 @@ def conformance_tests(core, env, deps):
     files.append("test/pof/like-live-tests.js")
     files.extend(["test/pof/between-live-tests.js", "test/pof/index-live-tests.js"])
     files.extend(["test/pof/key-identity-live-tests.js", "test/pof/types-live-tests.js", "test/pof/tagged-live-tests.js"])
+    files.append("test/pof/view-predicates-live-tests.js")
     # The 14.1.2 line has no CE vector classes or registrations.
     if core.startswith("coherence-14.1.2-"):
         print("Skipping POF vector search on CE 14.1.2", file=sys.stderr)

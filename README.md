@@ -457,9 +457,19 @@ await map.values(Filters.not(Filters.arrayContains('hobbies', 'gardening')))
 Use `await cache.view(predicate, options)` on a `NamedCache` or `NamedMap` to keep a
 filtered set of entries in memory. Creation waits for the server to acknowledge
 both subscriptions, return the initial query and reconcile changes observed
-during loading. The predicate is captured at creation. Use a supported stateless
-filter such as `Filters.greater` or `Filters.always()`. Event filters, paging and
-key restrictions are unsuitable as view predicates.
+during loading. The view captures the predicate once. The initial query, both
+subscriptions, repairs and replacement snapshots all use that same predicate.
+
+You can combine comparisons with `Filters.like`, `regex`, `present`, `contains`,
+`containsAny` and `containsAll`. For example,
+`Filters.like(Extractors.key(), 'order!_%', '!')` selects string keys starting
+with the literal prefix `order_`. Use identity, property or chained property
+extractors on values or keys. Direct [POF paths](POF.md#key-and-pof-field-extraction)
+such as `Extractors.pof(1, 'Long').fromKey()` require a POF session and POF storage.
+
+The view rejects method calls, multi-extractors, custom subclasses, event filters,
+paging and query-only key restrictions before subscribing. Ordinary backing
+queries retain their existing extractor support.
 
 ```js
 const { Filters, Extractors } = require('@oracle/coherence')
