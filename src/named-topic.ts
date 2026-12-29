@@ -86,7 +86,7 @@ function budget (session: Session, operation: string, options: TopicOptions) {
   const { signal } = options
   signal?.throwIfAborted()
   const deadline = Number(options.deadline ?? session.callOptions().deadline ?? Infinity)
-  if (!(deadline > Date.now())) throw timeout(operation)
+  if (Number.isNaN(deadline) || deadline <= Date.now()) throw timeout(operation)
   return { deadline, signal }
 }
 
@@ -143,14 +143,17 @@ class TopicStream extends Service {
       if (this.topicId !== undefined && event.target !== this.topicId) return
       if (unpack<{ type: string }>(topic + 'NamedTopicEvent', event.message).type === 'TopicDestroyed') this.destroyed()
     } else if (type === 'type.googleapis.com/' + topic + 'PublisherEvent') {
-      if (this.publisherProxyId !== undefined && event.target !== this.publisherProxyId) return
-      const { type: state } = unpack<{ type: string }>(topic + 'PublisherEvent', event.message)
-      if (state === 'PublisherDestroyed' || state === 'PublisherReleased') {
-        this.withdraw(event.target)
-        if (this.onRetire) this.onRetire()
-        else this.close(new Error('Publisher retired while opening'))
-      }
+      this.publisherEvent(event)
     }
+  }
+
+  private publisherEvent (event: Reply): void {
+    if (this.publisherProxyId !== undefined && event.target !== this.publisherProxyId) return
+    const { type } = unpack<{ type: string }>(topic + 'PublisherEvent', event.message)
+    if (type !== 'PublisherDestroyed' && type !== 'PublisherReleased') return
+    this.withdraw(event.target)
+    if (this.onRetire) this.onRetire()
+    else this.close(new Error('Publisher retired while opening'))
   }
 
   close (error?: Error): void {

@@ -147,7 +147,9 @@ describe('JSON topic publishers', () => {
     }
     await assert.rejects(session.getTopic('  '), /name/)
     await assert.rejects(session.getTopic('orders', { signal: AbortSignal.abort() }), { name: 'AbortError' })
-    await assert.rejects(session.getTopic('orders', { deadline: new Date(0) }), /deadline/)
+    for (const deadline of [new Date(0), new Date(Number.NaN)]) {
+      await assert.rejects(session.getTopic('orders', { deadline }), /deadline/)
+    }
     assert.equal(streams.length, 0)
     const handle = await open()
     await assert.rejects(handle.createPublisher({ channel: -1 }), RangeError)
@@ -261,13 +263,13 @@ describe('JSON topic publishers', () => {
 
   it('bounds inputs and never sends invalid, cancelled or expired values', async () => {
     const { publisher, stream } = await child(await open())
-    for (const value of [null, undefined, NaN, { toJSON: () => null }]) {
+    for (const value of [null, undefined, Number.NaN, { toJSON: () => null }]) {
       await assert.rejects(publisher.publish(value), TypeError)
     }
-    for (const values of [[], Array(65537), 'text', ['a'.repeat(16 * 1024 * 1024)]]) {
+    for (const values of [[], new Array(65537), 'text', ['a'.repeat(16 * 1024 * 1024)]]) {
       await assert.rejects(publisher.publishBatch(values), RangeError)
     }
-    for (const channel of [-1, 0.5, 17, NaN]) {
+    for (const channel of [-1, 0.5, 17, Number.NaN]) {
       await assert.rejects(publisher.publish(1, { channel }), RangeError)
     }
     await assert.rejects(publisher.publish(1, { deadline: 0 }), /deadline/)
