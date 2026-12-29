@@ -473,9 +473,9 @@ export namespace aggregator {
    * containing the estimated query cost and corresponding execution steps.
    *
    * ```javascript
-   *   const agent  = new QueryRecorder(RecordType.EXPLAIN);
-   *   const record = (QueryRecord) cache.aggregate(someFilter, agent);
-   *   console.print(JSON.stringify(record));
+   *   const agent = Aggregators.record(aggregator.RecordType.EXPLAIN)
+   *   const record = await cache.aggregate(someFilter, agent)
+   *   console.dir(record, { depth: null })
    * ```
    *
    * @typeParam K  the type of the Map entry keys
@@ -500,7 +500,16 @@ export namespace aggregator {
      * The type object to be sent to the remote cluster.
      * @internal
      */
-    protected readonly type: object
+    protected readonly type: { enum: string }
+
+    /** Mode sent by this recorder. */
+    get recordType (): RecordType {
+      switch (this.type?.enum) {
+        case QueryRecorder.EXPLAIN: return RecordType.EXPLAIN
+        case QueryRecorder.TRACE: return RecordType.TRACE
+        default: throw new TypeError('Invalid QueryRecorder mode')
+      }
+    }
 
     /**
      * Construct a new `QueryRecorder`.
@@ -518,7 +527,7 @@ export namespace aggregator {
      * @param type  the {@link RecordType}
      * @internal
      */
-    private static getType (type: RecordType): object {
+    private static getType (type: RecordType): { enum: string } {
       switch (type) {
         case RecordType.EXPLAIN:
           return {enum: this.EXPLAIN}
@@ -943,16 +952,13 @@ export class Aggregators {
   }
 
   /**
-   * Returns a new {@link aggregator.QueryRecorder} aggregator which may be used is used to produce an object that
-   * contains an estimated or actual cost of the query execution for a given {@link filter.Filter}.
+   * Estimate a query with EXPLAIN (default) or measure it with TRACE.
+   * POF returns an immutable QueryRecord. Use it as the sole aggregator
+   * over the whole cache or a filter without an explicit key set.
    *
    * @typeParam K  the type of the Map entry keys
    * @typeParam V  the type of the Map entry values
-   *
    * @param type the {@link aggregator.RecordType}
-   *
-   * @return a new {@link aggregator.QueryRecorder} aggregator which may be used is used to produce an object that
-   *         contains an estimated or actual cost of the query execution for a given {@link filter.Filter}
    */
   static record<K = any, V = any> (type: aggregator.RecordType = aggregator.RecordType.EXPLAIN): aggregator.QueryRecorder<K, V> {
     return new aggregator.QueryRecorder<K, V>(type)

@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import time
 import uuid
 import zipfile
@@ -80,10 +81,24 @@ def exercise(s2, first, second, process, strict):
         if status != "complete" and not legacy:
             raise RuntimeError(f"Unexpected original member index for {name}: {status}")
         statuses[name] = status
-    report = json.loads(js.request(json.dumps(statuses), "RESULT"))
+    groups = {store: [m.request("keys " + store, "KEYS").split() for m in (first, second)] for store in masks}
+    report = json.loads(js.request(json.dumps(dict(statuses=statuses, groups=groups)), "RESULT"))
+    # Each fresh cache keeps its ten keys throughout both updates and removal.
+    names = report["balanced"]
+    expected = {f"{store}-balanced-{field}-{order}" for store in groups
+                for field in ("identity", "owner", "balance") for order in ("natural", "safe")}
+    expected.update(f"{store}-balanced-balance-unordered" for store in groups)
+    if set(names) != expected or len(names) != len(expected):
+        raise RuntimeError(f"Expected 14 fresh balanced caches, got {names}")
+    for name in names:
+        for member, keys in zip((first, second), groups[name.split("-")[0]], strict=True):
+            actual = member.request("local " + name, "LOCAL").split()
+            if sorted(keys) != sorted(actual):
+                raise RuntimeError(f"Unexpected primary keys on {member.role} for {name}: {actual}")
     process.stdin.close()
     if process.wait(timeout=10) or agreement(first, second) != state:
         raise RuntimeError("JS transfer checks failed or ownership changed after settlement")
+    print("Verified native POF plans on transfer and 14 balanced caches", file=sys.stderr)
     report["ownershipSha256"] = hashlib.sha256(state.encode()).hexdigest()
     return report
 

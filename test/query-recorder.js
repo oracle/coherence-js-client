@@ -6,11 +6,13 @@
  */
 
 const assert = require('node:assert/strict')
-const { aggregator, Aggregators } = require('../lib')
+const { aggregator, Aggregators, QueryRecord } = require('../lib')
+const { comparePlans, exactObserver } = require('./pof/compare-plans')
 
 function checkLookup (lookup, property, mode) {
   // Older CE versions prefix the extractor name with a dot.
-  assert.ok(lookup.extractor === property || lookup.extractor === '.' + property, JSON.stringify(lookup))
+  const names = property ? [property, '.' + property] : ['IdentityExtractor', '{id}']
+  assert.ok(names.includes(lookup.extractor), JSON.stringify(lookup))
   assert.equal(lookup.ordered, mode === 'ordered', JSON.stringify(lookup))
   if (mode === 'none') {
     assert.ok(!lookup.index, JSON.stringify(lookup))
@@ -26,7 +28,8 @@ function checkCount (n, limit) {
 // For a single predicate each partial has one lookup, possibly followed
 // by a residual scan. Coherence may merge equivalent partials across members.
 function inspect (record, type, property, mode, total) {
-  assert.equal(record.type.enum, aggregator.RecordType[type])
+  if (record instanceof QueryRecord) assert.equal(record.type, type)
+  else assert.equal(record.type.enum, aggregator.RecordType[type])
   let before = 0
   const cost = { retained: 0, scanned: 0, scanMatches: 0 }
   for (const { steps } of record.results) {
@@ -56,16 +59,26 @@ function inspect (record, type, property, mode, total) {
   return cost
 }
 
-async function observe (cache, predicate, property, mode, total) {
+async function observe (cache, predicate, property, mode, total, native) {
   const { EXPLAIN, TRACE } = aggregator.RecordType
-  const explain = await cache.aggregate(predicate, Aggregators.record(EXPLAIN))
-  inspect(explain, EXPLAIN, property, mode, total)
-  const trace = await cache.aggregate(predicate, Aggregators.record(TRACE))
-  return inspect(trace, TRACE, property, mode, total)
+  const observer = native ? exactObserver(cache) : cache
+  async function measure (type) {
+    const recorder = Aggregators.record(type)
+    const json = await observer.aggregate(predicate, recorder)
+    const cost = inspect(json, type, property, mode, total)
+    if (native) {
+      const plan = await native.cache.aggregate(native.predicate, recorder)
+      comparePlans(plan, json)
+      assert.deepEqual(inspect(plan, type, property, mode, total), cost)
+    }
+    return cost
+  }
+  await measure(EXPLAIN)
+  return measure(TRACE)
 }
 
-async function checkIndex (cache, predicate, property, mode, total, matched) {
-  const cost = await observe(cache, predicate, property, mode, total)
+async function checkIndex (cache, predicate, property, mode, total, matched, native) {
+  const cost = await observe(cache, predicate, property, mode, total, native)
   assert.equal(cost.retained, mode === 'none' ? total : matched, 'keys after ' + property + ' lookup')
 }
 

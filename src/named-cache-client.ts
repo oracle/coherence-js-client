@@ -949,6 +949,8 @@ export class NamedCacheClient<K = any, V = any>
     const self = this
     const request = this.requestFactory.aggregate(kfa, agg)
     const operation = agg ?? kfa
+    const recordMode = self.serializer instanceof PofContext && operation instanceof aggregator.QueryRecorder
+      ? operation.recordType : undefined
 
     let numericReturn = (kfa instanceof AbstractDoubleAggregator || agg instanceof AbstractDoubleAggregator)
     if (kfa instanceof PriorityAggregator) {
@@ -962,6 +964,10 @@ export class NamedCacheClient<K = any, V = any>
       self.client.aggregate(request, new Metadata(), this.session.callOptions(), (err, resp) => {
         self.resolveValue(resolve, reject, err, () => {
           if (self.serializer instanceof PofContext) {
+            if (recordMode !== undefined) {
+              if (!resp) throw new Error('Missing POF query record')
+              return self.serializer.deserializeQueryRecord(resp.getValue_asU8(), recordMode)
+            }
             const value = resp ? self.serializer.deserializeResult(resp.getValue_asU8()) : undefined
             if (operation instanceof SimilaritySearch) checkSearchResults(value, operation.maxResults)
             return value

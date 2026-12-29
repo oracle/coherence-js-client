@@ -1115,15 +1115,17 @@ export namespace util {
      * This can either be called with a single argument like `aggregate(EntryAggregator)` or like
      * `aggregate(Iterable<K> | Filter<V>, Aggregator)`
      */
-    aggregate<R = any> (kfa: Iterable<K> | filter.Filter | aggregator.EntryAggregator<K, V, R>, aggregator?: aggregator.EntryAggregator<K, V, R>): AggregateRequest {
+    aggregate<R = any> (kfa: Iterable<K> | filter.Filter | aggregator.EntryAggregator<K, V, R>, agent?: aggregator.EntryAggregator<K, V, R>): AggregateRequest {
       const request = new AggregateRequest()
       this.initRequest(request)
-      if (aggregator) {
+      if (agent) {
         // Two args invocation
-        request.setAggregator(this.control('aggregator', aggregator))
+        request.setAggregator(this.control('aggregator', agent))
+        const recording = this._serializer.format === 'pof' && agent instanceof aggregator.QueryRecorder
         if (kfa instanceof filter.Filter) {
-          request.setFilter(this.control('filter', kfa))
+          request.setFilter(this.control(recording ? 'recordFilter' : 'filter', kfa))
         } else {
+          if (recording) throw new TypeError('POF QueryRecorder does not support explicit keys')
           const encode = this.batchKeyEncoder()
           for (const key of (kfa as Iterable<K>)) request.addKeys(encode(key))
         }

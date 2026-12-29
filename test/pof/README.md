@@ -21,10 +21,16 @@ It compares 12 control fields from actual gRPC requests with the Java frames and
 the original 49 frames for independent Java decoding.
 
 The verifier and `test/pof-values-tests.js` independently check that `PofFrame`
-preserves all 351 Java frames (49 original, 7 portable, 44 control, 18 query,
+preserves all 358 Java frames (49 original, 7 portable, 44 control, 18 query,
 22 aggregation, 21 processor, 22 vector, 31 path, 9 comparator, 5 range, 9 key identity,
-66 future, 12 type, 22 uniform, 7 association and 7 hierarchy fixtures) and rejects the five invalid cases.
+66 future, 12 type, 22 uniform, 7 association, 7 hierarchy and 7 recorder fixtures) and rejects the five invalid cases.
 Structural forwarding is independent of support for typed application values.
+
+[RecorderFixtures.java](RecorderFixtures.java) and [its seven frames](RecorderFixtures.hex)
+come unchanged from [Python #409](https://github.com/oracle/coherence-py-client/tree/1ea6770fd2c8a8620fd421fead2052e3dd66d4a4/tests/fixtures/pof).
+The hex file has SHA-256 `37556e510f673ee81c42695c5056835150dc5934385ffaa136eecb1aae4c8b08`.
+Java regenerates both requests and five result cases on each release.
+The results exercise nested steps, empty plans and all four partition encodings.
 
 [HierarchyFixtures.java](HierarchyFixtures.java) and [its seven frames](HierarchyFixtures.hex)
 come unchanged from [Python #408](https://github.com/oracle/coherence-py-client/tree/e28219b304285ad97482f7b5dfb72337c089b2ae/tests/fixtures/pof).
@@ -155,12 +161,13 @@ stores. The two portable Java key classes use POF storage only.
 
 The same [fixture pin](https://github.com/oracle/coherence-py-client/tree/22cb3099ddfb419274f14eaa0e8188048c7885dd/tests/fixtures/pof)
 supplies `AggregationFixtures.java` and the 22 cases in `AggregationFixtures.hex`.
-They cover 15 supported requests, six result frames and the unsupported QueryRecorder
-boundary. The five-line aggregation runs use build 68 for the snapshot.
+They cover 16 requests including QueryRecorder and six result frames.
 
 | Aggregator | Java wire layout |
 | --- | --- |
 | Average 20, Sum 23, Distinct 29, Reducer 250, Max 24, Min 25 | Explicit false parallel flag at 0, extractor at 1. Max and Min include a null comparator at 2. |
+| QueryRecorder 251 | Boxed Integer at 0, EXPLAIN (0) or TRACE (1). |
+| QueryRecord 260, partial 261, step 262, lookup 263 | Mode and partials. Each partial has a PartitionSet (171) and recursive steps with lookup metadata. |
 | Top 252 | Parallel flag, extractor, natural or property comparator and positive count. |
 | Composite 26, Group 34 | Object array of aggregators, or group extractor, aggregator and optional having predicate. |
 | Priority 39 | Schedule at 0, nonzero execution and request timeouts at 1 and 2, nested aggregator at 10. |
@@ -230,8 +237,13 @@ not measure approximate search recall. See the [version limits](../../POF.md#vec
 The [live index tests](index-live-tests.js) exercise JSON and POF maps and
 caches against both storage formats on all five gRPC lines. Each handle creates
 an ordered index with natural order or `SafeComparator`, queries matching keys,
-updates a value and removes the index. A JSON handle on the same cache reads
-QueryRecorder results because the POF client does not decode them.
+updates a value and removes the index. Each POF client compares both
+[query plans](../../POF.md#query-plans) with a JSON observer on the same cache.
+The [comparison](compare-plans.js) reads signed partition words losslessly
+from the JSON response. It matches each partial by partition IDs and checks
+disjoint coverage of all 257 partitions, nested filters, estimates, key counts,
+extractors, index kinds and ordered flags. It ignores elapsed time and variable
+index descriptions after the index kind.
 
 `EXPLAIN` identifies the extractor, index and ordered flag. `TRACE` checks the
 actual candidate count before and after the lookup. With the index, the range
@@ -262,8 +274,8 @@ The indexed fields follow the corresponding Java class's `writeExternal(PofWrite
 | ExtractorComparator 44, ChainedComparator 40 | Value extractor or ordered Object[] of comparators at 0. |
 | MapEventFilter 79 | Mask at 0 and predicate at 1. Public subscriptions with 0x14 lite and 0x29 full, reconnects and cache recreation. |
 
-Unsupported builders, including parameterized extractors, custom comparators and
-scripts and QueryRecorder, fail locally. POF controls cannot be used as
+Unsupported builders, including parameterized extractors, custom comparators
+and scripts, fail locally. POF controls cannot be used as
 application values. The shared-subscription test combines all-entry lite invalidation,
 two identical pairs of view filters and a full public listener on the same cache.
 It checks the near-cache and view subscription patterns. Their local storage and

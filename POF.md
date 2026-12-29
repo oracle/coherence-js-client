@@ -439,7 +439,7 @@ An unsupported nested control also fails the enclosing request.
 | Filter composition | `and`, `or`, `xor`, `forKeys`, outermost `associatedWith` queries | `PredicateFilter` |
 | `Extractors` | `identity`, `identityCast`, `extract` for properties or no-argument methods, `chained`, `compose`, `andThen`, `multi`, `key`, `pof` | Parameterized extraction |
 | `Processors` | `extract`, `conditionalPut`, `conditionalPutAll`, `conditionalRemove`, `increment`, `multiply`, `nop`, `preload`, `touch`, `update`, `versionedPut`, `versionedPutAll`, `when`, `andThen` | `invokeAccessor`, `invokeMutator`, `script` |
-| `Aggregators` | `average`, `count`, `distinct`, `groupBy`, `max`, `min`, `priority`, `reduce`, `sum`, `top`, `andThen` | `record`, `script` |
+| `Aggregators` | `average`, `count`, `distinct`, `groupBy`, `max`, `min`, `priority`, `record`, `reduce`, `sum`, `top`, `andThen` | `script` |
 | Comparators | [Safe, extractor, inverse and chained comparators](README.md#ordering-query-results) | Custom POF delegates and sorting by binary entry paths |
 
 `Processors.extract(Extractors.multi('owner,balance'))` returns an ordered array,
@@ -512,7 +512,40 @@ JS object identity applies to object keys. Use a single grouping extractor.
 `Aggregators.top(2).orderBy('balance').ascending()` ranks whole records.
 `Aggregators.top(2).extract('balance')` returns the two largest balances.
 Priority timeouts must be safe integer milliseconds, with -1 for no timeout
-and 0 for the default. QueryRecorder needs an additional Java result binding.
+and 0 for the default.
+
+### Query plans
+
+Use `Aggregators.record()` for an EXPLAIN estimate. To measure the work the
+server performs, run TRACE with the same filter. For example, with a POF
+cache of the Accounts registered above, the following TypeScript reads the
+input and output key counts at each top-level step.
+
+```ts
+import { aggregator, Aggregators, Filters, type QueryRecord } from '@oracle/coherence'
+
+const filter = Filters.greater('balance', 42n)
+const trace = Aggregators.record(aggregator.RecordType.TRACE)
+const plan = await cache.aggregate<QueryRecord>(filter, trace)
+for (const partial of plan.results) {
+  for (const step of partial.steps) {
+    console.log(partial.partitions, step.filter, step.keySetSizePre, step.keySetSizePost)
+    console.log(step.indexLookupRecords, step.durationMillis)
+  }
+}
+```
+
+A POF `QueryRecord` is immutable. Its `type` is the requested
+`aggregator.RecordType`. Each partial reports the service's `partitionCount`,
+sorted partition IDs and steps. Coherence may combine equivalent partials.
+Inspect `subSteps` for compound filters and `indexLookupRecords` for each
+extractor, index description (null if absent) and ordered flag. Durations
+are `bigint` milliseconds, including Java's sentinel values. TRACE can
+report a residual scan as a separate step after an index lookup.
+
+Use the recorder on its own, with a filter or over the whole cache. Native
+POF rejects explicit keys, key-set filters, associated-key scopes and
+nested recorders. JSON retains its existing result shape.
 
 ### Entry processors
 
