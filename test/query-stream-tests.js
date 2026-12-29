@@ -120,6 +120,24 @@ describe('Streaming queries', () => {
     assert.equal(requests.length, 0)
   })
 
+  it('explicit close ends pending ordinary queries without waiting for data', async () => {
+    for (const method of ['streamEntries', 'streamKeys', 'streamValues']) {
+      for (const filter of [Filters.always(), Filters.always().associatedWith('a')]) {
+        const { cache, call, cancellations } = stub()
+        const rows = cache[method](filter)
+        const first = rows.next()
+        await tick()
+        await rows.return()
+        assert.equal((await first).done, true)
+        await rows.close()
+        assert.equal((await rows.next()).done, true)
+        await tick()
+        assert.equal(cancellations(), 1)
+        assert.equal(call.listenerCount('error'), 0)
+      }
+    }
+  })
+
   it('bounds read-ahead and cancels exactly once on early return', async () => {
     let produced = 0
     const { cache, call, cancellations, bytes } = stub(undefined, function () {

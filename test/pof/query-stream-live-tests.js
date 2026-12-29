@@ -37,6 +37,33 @@ for (const format of ['json', 'pof']) {
           [...data.values()].map(v => JSON.stringify(v)).sort(alphabetical))
       })
 
+      it('closes ordinary and paged iterators independently and reuses the session', async () => {
+        for (const method of ['keys', 'entries', 'values']) {
+          assert.deepEqual(await Array.fromAsync(await cache[method]()), [])
+        }
+        const data = new Map([['a', 'same'], ['b', 'same'], ['c', null]])
+        await cache.setAll(data)
+        for (const method of ['keys', 'entries', 'values']) {
+          const pages = await cache[method]()
+          const stream = 'stream' + method[0].toUpperCase() + method.slice(1)
+          for (const open of [() => pages.iterator(), () => cache[stream]()]) {
+            for (const consume of [false, true]) {
+              const rows = open()
+              if (consume) assert.equal((await rows.next()).done, false)
+              await rows.close()
+              await rows.close()
+              assert.deepEqual(await Array.fromAsync(rows), [])
+              assert.equal(await cache.get('b'), 'same')
+            }
+            const all = await Array.fromAsync(open())
+            assert.equal(all.length, data.size)
+            if (method === 'keys') assert.deepEqual(all.sort(alphabetical), [...data.keys()])
+            if (method === 'entries') assert.deepEqual(new Map(all.map(e => [e.key, e.value])), data)
+            if (method === 'values') assert.deepEqual(all.sort(), [null, 'same', 'same'])
+          }
+        }
+      })
+
       it('can stop a partial query and issue another on the same cache', async () => {
         const data = new Map(Array.from({ length: 180 }, (_, i) => [String(i), i]))
         await cache.setAll(data)

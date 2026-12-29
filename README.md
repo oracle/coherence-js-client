@@ -174,8 +174,35 @@ exhaustion confirms success. Use `break` to stop early or abort the signal
 to cancel a pending read. The session request deadline includes connection
 readiness. There is no automatic replay.
 
-The existing `keys()`, `entries()` and `values()` methods keep their set
-semantics. Streaming cannot recover rows or errors omitted by an older proxy.
+### Closing queries and paging
+
+Unfiltered `keys()`, `entries()` and `values()` return reusable paged collections.
+Each `for await` loop opens an independent iterator. Use `iterator({ signal })`
+to cancel a blocked read. The first `next()` starts the request deadline, which
+covers readiness and all subsequent pages. A slow consumer can exhaust it.
+
+```js
+const entries = await scores.entries()
+const rows = entries.iterator({ signal: AbortSignal.timeout(5000) })
+try {
+  const first = await rows.next()
+  if (!first.done) console.log(first.value.key)
+} finally {
+  await rows.close()
+}
+```
+
+Paged iterators and the three `stream*` methods share the same close behavior.
+Breaking a `for await` loop calls `return()`. Both `close()` and `return()` are
+idempotent, discard unread rows, finish a pending read as done and prevent
+further requests. Aborting the signal rejects the pending or next read with
+the caller's reason. The cache, session and other iterators remain usable.
+
+Consume the iterator to completion to observe any terminal error after the
+received rows. A failed page never advances to the next cookie. Paged values
+retain duplicate and null rows. Passing a filter to `keys`, `entries` or
+`values` still materializes a set. No iterator can recover rows or errors
+omitted by an older proxy.
 
 ### Associated-key queries
 
