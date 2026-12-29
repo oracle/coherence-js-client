@@ -6,7 +6,7 @@
  */
 
 import { Filters } from '../../lib'
-import type { ContinuousKeySet, NamedCache, ViewListener, ViewMetrics, ViewOptions, ViewState } from '../../lib'
+import type { ContinuousKeySet, NamedCache, ProjectedView, ViewIndex, ViewListener, ViewMetrics, ViewOptions, ViewState } from '../../lib'
 
 // Compile against the generated public declarations. Do not execute this file.
 export async function check (cache: NamedCache<number, string>, options: ViewOptions): Promise<void> {
@@ -56,6 +56,8 @@ export async function check (cache: NamedCache<number, string>, options: ViewOpt
     if (change.kind === 'delete') console.log(change.newValue)
   }
   await stream.close()
+  // @ts-expect-error Only projected views expose a local equality index.
+  view.index()
   await view.close()
   const keys: ContinuousKeySet<number> = await cache.keyView(Filters.present(), options)
   const cursor: AsyncIterableIterator<number> = keys.on('reset', listener).keys()
@@ -66,6 +68,8 @@ export async function check (cache: NamedCache<number, string>, options: ViewOpt
   keys.entries()
   // @ts-expect-error No mutations.
   keys.add(1)
+  // @ts-expect-error No projection in a membership view.
+  keys.index()
   for await (const change of keys.changes()) {
     // @ts-expect-error No values on keys-only changes.
     if (change.kind === 'insert') console.log(change.newValue)
@@ -73,6 +77,15 @@ export async function check (cache: NamedCache<number, string>, options: ViewOpt
   await keys.close()
   const projected = await cache.projectedView(Filters.present(), text => text === null ? null : text.length, options)
   const length: number | null | undefined = projected.get(1)
+  const typed: ProjectedView<number, number> = projected
+  const index: ViewIndex<number, number> = typed.index({ maxBytes: 1024 })
+  const matching: readonly number[] = index.keys(1)
+  console.log(index.keys(null), matching, index.closed, index.generation, index.residentBytes)
+  // @ts-expect-error The index matches projected numbers, not source strings.
+  projected.index().keys('foo')
+  // @ts-expect-error Local keys are read-only.
+  index.keys(2).push(3)
+  index.close()
   console.log(length)
   for await (const change of projected.changes()) {
     if (change.kind === 'insert') console.log(change.generation, change.newValue?.toFixed())

@@ -33,7 +33,7 @@ import { queryIterator, QueryIterator, readQuery } from './query-stream'
 import { Session } from './session'
 import { util } from './util'
 import {
-  ContinuousKeySet, ContinuousQueryCache, openKeyView, openProjectedView, openView, ViewOptions, ViewProjection
+  ContinuousKeySet, ContinuousQueryCache, openKeyView, openProjectedView, openView, ProjectedView, ViewOptions, ViewProjection
 } from './continuous-query-cache'
 import { ViewGeneration, type ViewMode } from './view-generation'
 import { LiveView } from './live-view'
@@ -119,7 +119,7 @@ export interface NamedMap<K, V> {
    * The callback must be synchronous, deterministic and return null or a result
    * that round-trips through the session serializer.
    */
-  projectedView<R> (predicate: Filter, project: ViewProjection<V, R>, options?: ViewOptions): Promise<ContinuousQueryCache<K, R>>
+  projectedView<R> (predicate: Filter, project: ViewProjection<V, R>, options?: ViewOptions): Promise<ProjectedView<K, R>>
 
   /** Access already framed values on this POF map. Throws for other formats. */
   encoded (): EncodedPofMap<K>
@@ -1159,7 +1159,7 @@ export class NamedCacheClient<K = any, V = any>
     return openKeyView(this, predicate, options)
   }
 
-  projectedView<R> (predicate: Filter, project: ViewProjection<V, R>, options?: ViewOptions): Promise<ContinuousQueryCache<K, R>> {
+  projectedView<R> (predicate: Filter, project: ViewProjection<V, R>, options?: ViewOptions): Promise<ProjectedView<K, R>> {
     return openProjectedView(this, predicate, project, options)
   }
 

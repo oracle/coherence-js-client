@@ -42,6 +42,22 @@ export function limit (size: number): number {
   return size
 }
 
+// Local index probes must use exactly the same encoding as resident results.
+export function encodeProjection (serializer: util.Serializer, result: unknown): Buffer {
+  if (result === null) return membership
+  if (result === undefined) throw new TypeError('Undefined projection')
+  if (typeof (result as { then?: unknown }).then === 'function') {
+    // A JS caller may have supplied an async mapper. Observe its rejection.
+    void Promise.resolve(result).catch(() => undefined)
+    throw new TypeError('Asynchronous projection')
+  }
+  const bytes = serializer.serialize(result)
+  if (!bytes.length || !isDeepStrictEqual(result, serializer.deserialize(bytes))) {
+    throw new TypeError('Projection does not round-trip through the session serializer')
+  }
+  return bytes
+}
+
 // The caller decodes a validated wire identity. InKeySetFilter uses the same
 // boxed POF roots and registered writers as ordinary cache operations.
 function restrictionKey<K> (key: K, format: string): K | Float64 | undefined {
@@ -244,6 +260,7 @@ export class ViewGeneration<K, V, R = V> {
     // that key. Keep its committed row until a subsequent clean read.
     retained += this.discardStale(updates)
     if (retained + updates.size > this.maxEntries) throw new ViewCapacityError('View entry limit exceeded')
+    this.observers?.prepareIndexes(this.imageBytes)
     // Only a successful complete query proves an omitted key is absent
     // from the view. It may have left, expired or been deleted.
     for (const id of this.batch) {
@@ -330,19 +347,7 @@ export class ViewGeneration<K, V, R = V> {
     const project = this.mode
     if (typeof project !== 'function') return row.valueBytes
     try {
-      const result = project(row.value)
-      if (result === null) return membership
-      if (result === undefined) throw new TypeError('Undefined projection')
-      if (typeof (result as { then?: unknown }).then === 'function') {
-        // A JS caller may have supplied an async mapper. Observe its rejection.
-        void Promise.resolve(result).catch(() => undefined)
-        throw new TypeError('Asynchronous projection')
-      }
-      const bytes = this.serializer.serialize(result)
-      if (!bytes.length || !isDeepStrictEqual(result, this.serializer.deserialize(bytes))) {
-        throw new TypeError('Projection does not round-trip through the session serializer')
-      }
-      return bytes
+      return encodeProjection(this.serializer, project(row.value))
     } catch (cause) {
       throw new ViewProjectionError('View projection failed', { cause })
     }

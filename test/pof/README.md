@@ -394,6 +394,12 @@ values, unchanged results, present null, predicate exits, expiry, overflow
 and replay after a held disconnect. Each check verifies that the local
 subscriptions leave the existing server routes in place.
 
+The [projection index cases](view-index-live-tests.js) compare each local
+bucket with a detached view scan and an independent filtered server query.
+They cover duplicate projections, POF Integer and Long, null, independent
+overflow, updates, predicate exit, removal, explicit rebuild after a held
+disconnect and expiry. The tests reject server index operations.
+
 The [recovery scenarios](../view/recovery.js) compare the live image to fresh server
 queries after writes settle. They interrupt the reader's real event stream three times,
 hold reconnect until writes complete, and require a new snapshot before reads resume.

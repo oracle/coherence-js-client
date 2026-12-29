@@ -77,6 +77,21 @@ For individual server events use a map listener. A local delete can mean a
 predicate exit, expiry or removal. Reconciliation can skip intermediate
 states. See [local change subscriptions](README.md#local-change-subscriptions).
 
+## Local projection indexes
+
+Each [local projection index](README.md#local-projection-indexes) groups
+keys by the exact encoded result within one generation. A null projection
+has its own bucket. The client charges each row's key identity and projected
+bytes, even when multiple rows share a bucket. It checks the final size
+after excluding re-dirtied keys and accounting for deletions. The view then
+updates surviving indexes and queues changes in the same synchronous commit.
+
+Creating or reading an index uses no server resources. A lookup rechecks
+the index after encoding the probe and decoding each key because application
+code can invalidate the generation. A gap discards every bucket. Rebuild
+explicitly from the next ready image. Use `cache.addIndex()` separately
+when the backing service needs an index for server queries.
+
 ## Extend options for separate review
 
 Java's `MapViewBuilder` and the C++ and .NET Extend `ViewBuilder` expose
@@ -88,7 +103,6 @@ enabled by the current view API.
 | Option | Required behavior | Server dependency |
 | --- | --- | --- |
 | Local queries | Operate on one committed generation, preserving typed key identity, nulls, duplicate values and explicit ordering. Reject unsupported local expressions. Stop an iterator if its generation retires. | A bounded client-side scan needs no new RPC. Java-only methods and custom comparators cannot run locally without matching implementations. |
-| Local indexes | Publish each index together with the rows it covers. Charge it to the memory budget, rebuild on recovery and check indexed results against scans. Keep local index ownership separate from `cache.addIndex()`, which targets the server. | Local maintenance needs no protocol change. Managing a shared server index would need its own lifetime contract. |
 | Write-through | Require explicit opt-in on an untransformed view. Check membership and proposed values on the owner, preserve conditional results and invalidate after uncertain outcomes. Never replay an ambiguous write. | A read followed by a separate write races concurrent changes. Each operation needs a verified atomic server processor or new server support. Projected values have no general inverse. |
 
 Any extension would keep the current rules for independent closure, bounded

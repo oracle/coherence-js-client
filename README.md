@@ -926,6 +926,39 @@ read per iterator. A loop break or `await changes.close()` detaches it.
 Pass `signal` to cancel a subscription, including a pending read. Closing the
 view ends its streams. A terminal failure rejects the next read once.
 
+##### Local projection indexes
+
+Use `index()` on a ready projected view for repeated equality lookups.
+Building it scans the committed rows once. Repairs update the buckets as
+the rows change. Both creation and lookup are synchronous and local.
+
+```js
+const lengths = await cache.projectedView(Filters.present(), text => text?.length ?? null)
+try {
+  const index = lengths.index({ maxBytes: 4 * 1024 * 1024 })
+  try {
+    console.log(index.keys(5))     // keys whose strings have length five
+    console.log(index.keys(null))  // keys with a present null projection
+  } finally {
+    index.close()
+  }
+} finally {
+  await lengths.close()
+}
+```
+
+`keys(result)` returns a frozen array of detached keys in unspecified
+order. Lookups compare the exact encoded projection, so POF Integer `1`
+and Long `1n` select distinct buckets. Use a probe that round-trips
+through the session serializer. An absent result returns an empty array.
+
+Each index covers one `generation`. A reset invalidates it immediately.
+After `await lengths.whenReady()`, call `lengths.index()` again to rebuild.
+The independent `maxBytes` defaults to the view's byte limit. An oversized
+build throws `ViewCapacityError`. Later overflow closes only that index
+and subsequent lookups throw the same error. Check `closed` and
+`residentBytes` on the handle. Closing the view ends all its indexes.
+
 #### Aggregation
 
 Coherence provides developers with the ability to process some subset of the entries in a map,
