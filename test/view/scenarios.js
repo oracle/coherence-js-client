@@ -14,9 +14,9 @@ const scores = Filters.greater(Extractors.identity(), 10)
 
 // Observe the actual view listener, including delivery on the provisional
 // route. Queue events even when they precede completion of the writer's RPC.
-async function run (format, storage, scenario) {
-  const subscriber = new Session({ format })
-  const writer = new Session({ format })
+async function run (format, storage, scenario, pofTypes = []) {
+  const subscriber = new Session({ format, pofTypes })
+  const writer = new Session({ format, pofTypes })
   const name = storage + '-view-' + randomUUID()
   const cache = subscriber.getCache(name)
   const source = writer.getCache(name)

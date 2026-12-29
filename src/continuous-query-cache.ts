@@ -25,6 +25,9 @@ export interface ViewOptions {
   signal?: AbortSignal
 }
 
+/** Synchronous local mapping of a matching source value, including stored nulls. */
+export type ViewProjection<V, R> = (value: V | null) => Exclude<R, PromiseLike<unknown> | void> | null
+
 export type ViewState = 'ready' | 'recovering' | 'closed' | 'failed'
 
 /** A point-in-time observation. Staged results never count as resident. */
@@ -84,7 +87,7 @@ async function * iterate<T> (rows: Iterable<T>): AsyncIterableIterator<T> {
 }
 
 /** @internal Keep the mutable cache, emitter and worker out of the public object. */
-function membership<K, V> (live: LiveView<K, V>): ViewMembership<K> {
+function membership<K, V, R> (live: LiveView<K, V, R>): ViewMembership<K> {
   const view: ViewMembership<K> = {
     get state () { return live.state },
     get ready () { return live.ready },
@@ -110,7 +113,7 @@ function membership<K, V> (live: LiveView<K, V>): ViewMembership<K> {
   return view
 }
 
-async function ready<K, V, T> (live: LiveView<K, V>, view: T): Promise<T> {
+async function ready<K, V, R, T> (live: LiveView<K, V, R>, view: T): Promise<T> {
   try {
     while (!live.ready) await live.whenReady()
     return Object.freeze(view)
@@ -123,8 +126,19 @@ async function ready<K, V, T> (live: LiveView<K, V>, view: T): Promise<T> {
 /** @internal */
 export async function openView<K, V> (cache: NamedCacheClient<K, V>, predicate: filter.Filter,
                                       options?: ViewOptions): Promise<ContinuousQueryCache<K, V>> {
-  const live = cache.createView(predicate, options)
-  const entries = () => iterate<readonly [K, V | null]>(live.entries())
+  return valueView(cache.createView(predicate, options))
+}
+
+/** @internal */
+export async function openProjectedView<K, V, R> (
+  cache: NamedCacheClient<K, V>, predicate: filter.Filter, project: ViewProjection<V, R>, options?: ViewOptions
+): Promise<ContinuousQueryCache<K, R>> {
+  if (typeof project !== 'function') throw new TypeError('Expected a view projection function')
+  return valueView(cache.createView<R>(predicate, options, project))
+}
+
+function valueView<K, V, R> (live: LiveView<K, V, R>): Promise<ContinuousQueryCache<K, R>> {
+  const entries = () => iterate<readonly [K, R | null]>(live.entries())
   return ready(live, Object.assign(membership(live), {
     get: (key: K) => live.current.get(key), entries, [Symbol.asyncIterator]: entries
   }))

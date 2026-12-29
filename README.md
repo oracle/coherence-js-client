@@ -809,7 +809,34 @@ filtered key queries for both loading and repair. It stores only key identities,
 so you can track a matching key even without a local binding for its POF value.
 A change that stays inside the predicate needs no repair. There is no value
 lookup on this view. A later backing cache read can observe a different state.
-Both view kinds share the lifecycle, limits and iteration rules below.
+
+Use `cache.projectedView(predicate, project, options)` to retain a smaller
+value for each matching key. For example, keep balances for EUR accounts.
+
+```js
+const balances = await accounts.projectedView(
+  Filters.equal('currency', 'EUR'),
+  account => account === null ? null : account.balance
+)
+try {
+  for await (const [id, balance] of balances) console.log(id, balance)
+} finally {
+  await balances.close()
+}
+```
+
+The server evaluates the predicate on original entries. The client receives
+full source values and runs the same local function on matching rows during
+loading, repair and recovery. Only encoded results and key identities count
+toward resident bytes. A null result retains the key with zero value bytes.
+Use a fast, deterministic synchronous function. It can receive a stored null
+and must return null or a value that round-trips through the session serializer.
+A thrown error, promise, `undefined` or lossy conversion rejects the initial
+load. On an open view this discards the batch, withdraws reads and starts
+bounded recovery from a fresh query. The client never publishes partial
+results. Check the projection error's `cause` for details.
+
+All three view kinds share the lifecycle, limits and iteration rules below.
 
 - Reads are synchronous and local. On a value view, `get` returns `undefined` for absence and
   `null` for a present null. `has` distinguishes those cases. Changing a returned

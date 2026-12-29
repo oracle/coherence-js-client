@@ -12,7 +12,9 @@ import { event, notify } from './events'
 import type { filter } from './filters'
 import type { NamedCacheClient } from './named-cache-client'
 import type { util } from './util'
-import { limit, ViewCapacityError, ViewGeneration, ViewInvalidation, type ViewMode, ViewOverloadError } from './view-generation'
+import {
+  limit, ViewCapacityError, ViewGeneration, ViewInvalidation, type ViewMode, ViewOverloadError, ViewProjectionError
+} from './view-generation'
 import { ViewPredicate } from './view-predicate'
 
 const { DESTROYED, RELEASED } = event.MapLifecycleEvent
@@ -22,7 +24,7 @@ const verification = new ViewInvalidation('verification')
  * @internal One worker per view, with at most one generation and one read
  * in flight. The backing cache owns the shared event stream and its reconnect.
  */
-export class LiveView<K, V> {
+export class LiveView<K, V, R = V> {
   private readonly predicate: ViewPredicate
   private readonly options: ViewOptions
   private readonly timeout: number
@@ -33,8 +35,8 @@ export class LiveView<K, V> {
   private worker?: Promise<void>
   // Let consumers use their own Node typings' default event map.
   readonly events: EventEmitter = new EventEmitter()
-  private active?: ViewGeneration<K, V>
-  private published?: ViewGeneration<K, V>
+  private active?: ViewGeneration<K, V, R>
+  private published?: ViewGeneration<K, V, R>
   private terminal?: 'failed' | 'closed'
   private synchronized = 0
   private lastCause?: string
@@ -45,9 +47,9 @@ export class LiveView<K, V> {
   private failures = 0
   private publishedAt = 0
 
-  static start<K, V> (cache: NamedCacheClient<K, V>, serializer: util.Serializer, lifecycle: EventEmitter,
-                      predicate: filter.Filter, options: ViewOptions = {}, mode: ViewMode = 'entries'): LiveView<K, V> {
-    const view = new LiveView(cache, serializer, lifecycle, predicate, options, mode)
+  static start<K, V, R = V> (cache: NamedCacheClient<K, V>, serializer: util.Serializer, lifecycle: EventEmitter,
+                             predicate: filter.Filter, options: ViewOptions = {}, mode: ViewMode<V, R> = 'entries'): LiveView<K, V, R> {
+    const view = new LiveView<K, V, R>(cache, serializer, lifecycle, predicate, options, mode)
     view.armDeadline()
     view.worker = view.run().catch(error => view.stop(error))
     return view
@@ -55,7 +57,7 @@ export class LiveView<K, V> {
 
   private constructor (private readonly cache: NamedCacheClient<K, V>, private readonly serializer: util.Serializer,
                        private readonly lifecycle: EventEmitter, predicate: filter.Filter, options: ViewOptions,
-                       private readonly mode: ViewMode) {
+                       private readonly mode: ViewMode<V, R>) {
     const { signal, verifyIntervalMillis, ...limits } = options
     signal?.throwIfAborted()
     this.timeout = limit(limits.timeoutMillis ?? 30000)
@@ -103,26 +105,30 @@ export class LiveView<K, V> {
     return this.waiting.promise
   }
 
-  get current (): ViewGeneration<K, V> {
+  get current (): ViewGeneration<K, V, R> {
     this.signal.throwIfAborted()
     if (!this.published) throw new Error('View is not synchronized')
     return this.published
   }
 
-  entries (): IterableIterator<[K, V]> {
+  entries (): IterableIterator<[K, R | null]> {
     return this.current.entries()
   }
 
   private async run (): Promise<void> {
     while (!this.signal.aborted) {
-      const generation = new ViewGeneration(this.cache, this.serializer, this.lifecycle, this.predicate, this.options, this.mode)
+      const generation = new ViewGeneration<K, V, R>(this.cache, this.serializer, this.lifecycle, this.predicate, this.options, this.mode)
       this.active = generation
       const reset = addAbortListener(generation.signal, () => this.withdraw(generation))
       try {
         await generation.start(() => this.publish(generation))
         await generation.maintain()
       } catch (error) {
-        if (error instanceof ViewCapacityError) this.stop(error)
+        // Reject bad initial projections directly. Once open, a fresh image may
+        // succeed after a source change. Never retry just the failed chunk.
+        if (error instanceof ViewCapacityError || (!this.synchronized && error instanceof ViewProjectionError)) {
+          this.stop(error)
+        }
       } finally {
         reset[Symbol.dispose]()
         await generation.close()
@@ -132,7 +138,7 @@ export class LiveView<K, V> {
     }
   }
 
-  private publish (generation: ViewGeneration<K, V>): void {
+  private publish (generation: ViewGeneration<K, V, R>): void {
     this.signal.throwIfAborted()
     if (performance.now() >= this.expiresAt) {
       this.stop(new Error('View synchronization timed out'))
@@ -152,7 +158,7 @@ export class LiveView<K, V> {
     }
   }
 
-  private withdraw (generation: ViewGeneration<K, V>): void {
+  private withdraw (generation: ViewGeneration<K, V, R>): void {
     this.active = undefined
     if (this.published !== generation) return
     this.published = undefined
@@ -164,6 +170,8 @@ export class LiveView<K, V> {
       // The owner handles these terminal transitions in the same event turn.
       if (reason.kind === 'released' || reason.kind === 'destroyed') return
       this.lastCause = reason.kind
+    } else if (reason instanceof ViewProjectionError) {
+      this.lastCause = 'projection'
     } else {
       this.lastCause = reason instanceof ViewOverloadError ? 'overload' : 'reconciliation'
     }
@@ -181,7 +189,7 @@ export class LiveView<K, V> {
   private async backoff (cause: unknown): Promise<void> {
     if (cause === verification) return
     if (this.failures >= 5) {
-      if (cause instanceof ViewOverloadError) throw cause
+      if (cause instanceof ViewOverloadError || cause instanceof ViewProjectionError) throw cause
       throw new Error('View recovery attempts exhausted', { cause })
     }
     const millis = Math.min(100 * 2 ** this.failures, 1000)
@@ -196,6 +204,7 @@ export class LiveView<K, V> {
     if (this.signal.aborted) return
     this.terminal = state
     if (reason instanceof ViewCapacityError) this.lastCause = 'capacity'
+    if (reason instanceof ViewProjectionError) this.lastCause = 'projection'
     this.controller.abort(reason)
     this.changed()
     clearTimeout(this.deadline)

@@ -5,7 +5,8 @@ goes to the server. Eviction is normal, so the resident keys cannot answer
 a query about the whole cache. For local membership, size and iteration over
 a filtered result, use a [continuous query cache](README.md#continuous-query-caches).
 Choose `cache.keyView(predicate)` to keep matching keys alone or
-`cache.view(predicate)` to retain values too. Each rejects reads during recovery
+`cache.view(predicate)` to retain values too. For a derived result use
+`cache.projectedView(predicate, project)`. Each rejects reads during recovery
 and fails if it cannot retain the complete result within its limits.
 
 ## Ownership and event coverage
@@ -40,6 +41,24 @@ ignores any extra value payloads from a shared full subscription. After both
 acknowledgements it loads keys, then rechecks membership for keys that changed
 during the scan. All repairs and reloads use filtered key queries.
 
+## Local projection
+
+A projected view uses the value view's two subscriptions. Deletes and exits
+request lite values (mask `0x14`). Inserts, arrivals and changes within the
+predicate request full values (`0x29`). Events queue keys for reconciliation.
+The view projects matching rows from filtered entry queries, including the
+initial scan and any replacements. It never infers membership from the
+projection or from a missing event value.
+
+The callback runs serially on the JS event loop and can be called again for
+the same entry. Avoid side effects and mutable external state. The session
+codec must reproduce each non-null result with deep strict equality. Failure
+rejects creation or resets an open view with cause `projection`. Recovery
+rebuilds from a fresh scan under the existing retry and time limits.
+A later read decodes a fresh copy. Projection can reduce resident memory.
+It still requires source bindings and full source traffic. For transformed
+listener events alone, see `cache.listenProjected`.
+
 ## Extend options for separate review
 
 Java's `MapViewBuilder` and the C++ and .NET Extend `ViewBuilder` expose
@@ -50,7 +69,6 @@ enabled by the current view API.
 
 | Option | Required behavior | Server dependency |
 | --- | --- | --- |
-| Projected values | Evaluate membership on the original entry. Apply the same frozen projection to the initial image, updates and repair results. Retain the key, allow null projections and reject failed conversions before publishing a batch. | A local projection can use today's full values. Reducing wire traffic requires a compatible projection on server queries and events, including repairs. |
 | Local queries | Operate on one committed generation, preserving typed key identity, nulls, duplicate values and explicit ordering. Reject unsupported local expressions. Stop an iterator if its generation retires. | A bounded client-side scan needs no new RPC. Java-only methods and custom comparators cannot run locally without matching implementations. |
 | Local indexes | Publish each index together with the rows it covers. Charge it to the memory budget, rebuild on recovery and check indexed results against scans. Keep local index ownership separate from `cache.addIndex()`, which targets the server. | Local maintenance needs no protocol change. Managing a shared server index would need its own lifetime contract. |
 | Entry events and transformations | Derive insert, update and delete from committed membership changes. Preserve presence separately from null, bound queues and signal a reset if continuity is lost. Repairs can coalesce changes. | Local notifications can use the existing committed state. Complete mutation history needs replay support. v0 has no expiry flag, and server transformations need verified wire support. |
