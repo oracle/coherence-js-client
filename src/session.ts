@@ -19,7 +19,7 @@ import {PathLike, readFileSync} from 'fs'
 import {event} from './events'
 
 import {NearCacheGroup} from './near-cache'
-import {Queues, QueueType, type NamedQueue, type QueueOptions} from './named-queue'
+import {Queues, QueueType, type NamedDeque, type NamedQueue, type QueueOptions} from './named-queue'
 import {closeServices} from './v1/transport'
 import {NamedCache, NamedCacheClient, NamedMap} from './named-cache-client'
 import {util} from './util'
@@ -794,10 +794,18 @@ export class Session
     return this.getCache(name, format) as NamedMap<K, V>
   }
 
-  /** Acquire a shared JSON FIFO or paged queue over gRPC v1 in the session scope. */
+  /** Acquire a shared JSON deque over gRPC v1 in the session scope. */
+  getQueue<V> (name: string, type: QueueType.Deque, options?: QueueOptions): Promise<NamedDeque<V>>
+  /** Acquire a shared JSON queue over gRPC v1 in the session scope. Defaults to FIFO. */
+  getQueue<V> (name: string, type?: QueueType, options?: QueueOptions): Promise<NamedQueue<V>>
   async getQueue<V> (name: string, type: QueueType = QueueType.FIFO, options: QueueOptions = {}): Promise<NamedQueue<V>> {
     if (this.markedForClose || this._closed) throw new Error('Session is closing')
     return this.queues.get<V>(name, type, options)
+  }
+
+  /** Equivalent to getQueue(name, QueueType.Deque, options). */
+  getDeque<V> (name: string, options?: QueueOptions): Promise<NamedDeque<V>> {
+    return this.getQueue<V>(name, QueueType.Deque, options)
   }
 
   /**

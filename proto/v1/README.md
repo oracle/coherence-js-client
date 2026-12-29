@@ -34,7 +34,7 @@ existing generation script.
   without replay. A fresh lookup opens a new generation and resources must be
   ensured again. Session shutdown cancels streams before closing the channel.
 
-The [JSON queue API](../../README.md#json-queues) keeps live handles by
+The [JSON queue and deque API](../../README.md#json-queues) keeps live handles by
 scope and name. After a peer destroy, an existing QueueService may still
 return the retired ID. New acquisitions switch to a fresh subChannel.
 The old one drains its remaining handles and pending replies. A lifecycle
@@ -42,4 +42,4 @@ event alone never completes an operation.
 
 The bindings are internal. Public cache APIs keep using v0. The
 [Java interoperability checks](../../test/conformance/README.md#v1-service-transport)
-also exercise test-only deque, topic and POF requests.
+also exercise test-only topic and POF requests.

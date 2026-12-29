@@ -29,50 +29,125 @@ async function java (op, name) {
   return row.value
 }
 
-async function publicQueues (session) {
-  const peer = new Session()
-  const result = []
-  async function offer (q, value) {
-    const ack = await q.offerTail(value)
-    assert.equal(ack.succeeded, true)
-    assert.equal(typeof ack.index, 'bigint')
+async function checkDeque (q, peer) {
+  assert.equal(await q.peekTail(), null)
+  assert.equal(await q.pollTail(), null)
+  assert.equal((await q.offerTail('right')).succeeded, true)
+  const left = await q.offerHead('left')
+  assert.equal(left.succeeded, true)
+  assert.equal(typeof left.index, 'bigint')
+  assert.equal(await q.peekHead(), 'left')
+  assert.equal(await q.peekTail(), 'right')
+  assert.equal(await q.size(), 2)
+  assert.equal(await java('Deque', q.name), 'deque')
+  assert.equal(await q.pollTail(), 'back')
+  assert.equal(await q.pollHead(), 'front')
+  assert.equal(await q.pollTail(), null)
+
+  const other = await peer.getDeque(q.name)
+  assert.equal((await q.offerTail('middle')).succeeded, true)
+  assert.equal((await other.offerHead('a')).succeeded, true)
+  assert.equal((await q.offerTail('z')).succeeded, true)
+  assert.equal(await other.pollTail(), 'z')
+  assert.equal(await q.pollHead(), 'a')
+  // Compete for one remaining element without assuming which client wins.
+  const reads = await Promise.all([q.pollHead(), other.pollTail()])
+  assert.ok(reads.includes('middle') && reads.includes(null))
+  assert.equal(await q.isEmpty(), true)
+  await other.release()
+}
+
+async function offerJson (q, value) {
+  const ack = await q.offerTail(value)
+  assert.equal(ack.succeeded, true)
+  assert.equal(typeof ack.index, 'bigint')
+}
+
+async function checkQueueOrder (session, peer, q) {
+  const { name, type } = q
+  assert.equal(q, await session.getQueue(name, type))
+  await assert.rejects(session.getQueue(name, type === QueueType.FIFO ? QueueType.Paged : QueueType.FIFO), /Conflicting/)
+  assert.equal(await q.isReady(), true)
+  assert.equal(await q.isEmpty(), true)
+  assert.equal(await q.peekHead(), null)
+  if (type === QueueType.Deque) {
+    assert.equal(await session.getDeque(name), q)
+    await checkDeque(q, peer)
+  } else {
+    await assert.rejects(session.getDeque(name), /Conflicting/)
+    await offerJson(q, 'first')
+    await offerJson(q, 'second')
+    assert.equal(await q.size(), 2)
+    assert.equal(await q.peekHead(), 'first')
+    assert.equal(await java(type, name), 'fifo')
+    assert.equal(await q.pollHead(), 'one')
+    assert.equal(await q.pollHead(), 'two')
   }
+  assert.equal(await q.pollHead(), null)
+}
+
+async function checkRelease (session, q) {
+  const { name, type } = q
+  const cancelled = { signal: AbortSignal.abort() }
+  await offerJson(q, false)
+  await assert.rejects(q.offerTail('unexpected', cancelled), { name: 'AbortError' })
+  await assert.rejects(q.pollHead(cancelled), { name: 'AbortError' })
+  if (type === QueueType.Deque) {
+    await assert.rejects(q.offerHead('unexpected', cancelled), { name: 'AbortError' })
+    await assert.rejects(q.pollTail(cancelled), { name: 'AbortError' })
+  }
+  await assert.rejects(q.clear(cancelled), { name: 'AbortError' })
+  await assert.rejects(q.destroy(cancelled), { name: 'AbortError' })
+  for (const value of [0, '']) await offerJson(q, value)
+  assert.equal(await q.size(), 3)
+  await q.release()
+  assert.ok(q.released && !q.destroyed)
+  const observed = await session.getQueue(name, type)
+  assert.notEqual(observed, q)
+  for (const value of [false, 0, '', null]) assert.equal(await observed.pollHead(), value)
+  await offerJson(observed, 'clear')
+  await observed.clear()
+  assert.equal(await observed.isEmpty(), true)
+  return observed
+}
+
+async function checkDequeStreamLoss (peer, producer, calls) {
+  const previous = calls.at(-1)
+  if (!previous) throw new Error('No QueueService call captured for the deque')
+  const before = calls.length
+  assert.equal((await producer.offerHead('retained')).succeeded, true)
+  const released = once(producer, 'released', { signal: AbortSignal.timeout(10000) })
+  previous.cancelWithStatus(status.CANCELLED, 'interrupt deque stream')
+  await released
+  assert.ok(producer.released && !producer.destroyed)
+  await assert.rejects(producer.pollTail(), /no longer active/)
+  const resumed = await peer.getDeque(producer.name)
+  assert.equal(calls.length, before + 1)
+  assert.notEqual(calls.at(-1), previous)
+  assert.equal(await resumed.pollTail(), 'retained')
+  assert.equal(await resumed.pollHead(), null)
+}
+
+async function publicQueues (session) {
+  // This peer opens only QueueService calls. Capture the real grpc-js stream
+  // so we can interrupt it after a confirmed offer and explicitly re-ensure.
+  const calls = []
+  const capture = (options, next) => {
+    const call = next(options)
+    calls.push(call)
+    return call
+  }
+  const peer = new Session({ callOptions: () => ({ deadline: Date.now() + 15000, interceptors: [capture] }) })
+  const result = []
   try {
-    for (const type of [QueueType.FIFO, QueueType.Paged]) {
+    for (const type of [QueueType.FIFO, QueueType.Paged, QueueType.Deque]) {
       const name = randomUUID()
       const sibling = await session.getQueue(randomUUID())
-      await offer(sibling, 0)
+      await offerJson(sibling, 0)
       const q = await session.getQueue(name, type)
-      assert.equal(q, await session.getQueue(name, type))
-      await assert.rejects(session.getQueue(name, type === QueueType.FIFO ? QueueType.Paged : QueueType.FIFO), /Conflicting/)
-      assert.equal(await q.isReady(), true)
-      assert.equal(await q.isEmpty(), true)
-      assert.equal(await q.peekHead(), null)
-      await offer(q, 'first')
-      await offer(q, 'second')
-      assert.equal(await q.size(), 2)
-      assert.equal(await q.peekHead(), 'first')
-      assert.equal(await java(type, name), 'fifo')
-      assert.equal(await q.pollHead(), 'one')
-      assert.equal(await q.pollHead(), 'two')
-      assert.equal(await q.pollHead(), null)
-      const cancelled = { signal: AbortSignal.abort() }
-      await offer(q, false)
-      await assert.rejects(q.offerTail('unexpected', cancelled), { name: 'AbortError' })
-      await assert.rejects(q.pollHead(cancelled), { name: 'AbortError' })
-      await assert.rejects(q.clear(cancelled), { name: 'AbortError' })
-      await assert.rejects(q.destroy(cancelled), { name: 'AbortError' })
-      for (const value of [0, '']) await offer(q, value)
-      assert.equal(await q.size(), 3)
-      await q.release()
-      assert.ok(q.released && !q.destroyed)
-      const observed = await session.getQueue(name, type)
-      assert.notEqual(observed, q)
-      for (const value of [false, 0, '', null]) assert.equal(await observed.pollHead(), value)
-      await offer(observed, 'clear')
-      await observed.clear()
-      assert.equal(await observed.isEmpty(), true)
-      await offer(observed, 'old')
+      await checkQueueOrder(session, peer, q)
+      const observed = await checkRelease(session, q)
+      await offerJson(observed, 'old')
       const source = await peer.getQueue(name, type)
       assert.equal(await source.peekHead(), 'old')
       // The old stream must survive for the sibling, but a new Ensure on it
@@ -83,12 +158,19 @@ async function publicQueues (session) {
       await assert.rejects(observed.peekHead(), /no longer active/)
       const producer = await peer.getQueue(name, type)
       assert.equal(await producer.pollHead(), null)
-      await offer(producer, 'fresh')
+      await offerJson(producer, 'fresh')
       const replacement = await session.getQueue(name, type)
       assert.notEqual(replacement, observed)
-      assert.equal(await replacement.pollHead(), 'fresh')
-      await offer(replacement, '')
-      assert.equal(await producer.pollHead(), '')
+      if (type === QueueType.Deque) {
+        assert.equal(await replacement.pollTail(), 'fresh')
+        assert.equal((await replacement.offerHead('')).succeeded, true)
+        assert.equal(await producer.pollTail(), '')
+        await checkDequeStreamLoss(peer, producer, calls)
+      } else {
+        assert.equal(await replacement.pollHead(), 'fresh')
+        await offerJson(replacement, '')
+        assert.equal(await producer.pollHead(), '')
+      }
       assert.equal(await session.getQueue(sibling.name), sibling)
       assert.equal(await sibling.pollHead(), 0)
       await replacement.destroy()
@@ -254,7 +336,10 @@ async function check (format) {
     assert.deepEqual(await Promise.all(['b', 'missing', 'a'].map(get)), ['other', undefined, 'v0'])
     const kinds = await queues(session, codec)
     const recovered = format === 'json' ? await publicQueues(session) : []
-    if (format === 'pof') await assert.rejects(session.getQueue(randomUUID()), /JSON session/)
+    if (format === 'pof') {
+      await assert.rejects(session.getQueue(randomUUID()), /JSON session/)
+      await assert.rejects(session.getDeque(randomUUID()), /JSON session/)
+    }
     const messages = await topics(session, codec)
     await v0.set('a', 'after')
     assert.equal(await get('a'), 'after')

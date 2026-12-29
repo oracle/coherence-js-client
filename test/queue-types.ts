@@ -4,7 +4,7 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
-import { type NamedQueue, type QueueOptions, type QueueOfferResult, QueueType, Session } from '../lib'
+import { type NamedDeque, type NamedQueue, type QueueOptions, type QueueOfferResult, QueueType, Session } from '../lib'
 
 export async function check (session: Session, options: QueueOptions) {
   const fifo: NamedQueue<string> = await session.getQueue<string>('jobs')
@@ -24,4 +24,21 @@ export async function check (session: Session, options: QueueOptions) {
   // @ts-expect-error Empty queues report null
   const empty: string = await fifo.peekHead()
   return next
+}
+
+export async function checkDeque (session: Session, options: QueueOptions) {
+  const deque: NamedDeque<number> = await session.getDeque<number>('tasks', options)
+  const other: NamedDeque<number> = await session.getQueue<number>('tasks', QueueType.Deque, options)
+  const queue: NamedQueue<number> = deque
+  const kind: QueueType.Deque = deque.type
+  const releases: NamedDeque<number>[] = []
+  deque.once('released', handle => releases.push(handle))
+  const ack: QueueOfferResult = await deque.offerHead(0, options)
+  const tail: number | null = await other.peekTail(options)
+  const removed: number | null = await deque.pollTail(options)
+  // @ts-expect-error The head and tail have the same element type
+  await deque.offerHead('0')
+  // @ts-expect-error Paged queues have no reverse operations
+  await (await session.getQueue<number>('paged', QueueType.Paged)).peekTail()
+  return { queue, kind, ack, tail, removed, releases }
 }

@@ -19,7 +19,8 @@ const queueKey = (scope: string, name: string) => JSON.stringify([scope, name])
 /** The server-side queue implementation requested by Session.getQueue. */
 export enum QueueType {
   FIFO = 'Queue',
-  Paged = 'PagedQueue'
+  Paged = 'PagedQueue',
+  Deque = 'Deque'
 }
 
 /** The deadline is an absolute date or Unix time in milliseconds. */
@@ -55,17 +56,28 @@ export interface NamedQueue<V> {
   release (): Promise<void>
   /** Destroy the remote queue and await the correlated acknowledgement. */
   destroy (options?: QueueOptions): Promise<void>
-  on (event: QueueLifecycleEvent, listener: (handle: NamedQueue<V>) => void): this
-  once (event: QueueLifecycleEvent, listener: (handle: NamedQueue<V>) => void): this
-  off (event: QueueLifecycleEvent, listener: (handle: NamedQueue<V>) => void): this
+  on (event: QueueLifecycleEvent, listener: (handle: this) => void): this
+  once (event: QueueLifecycleEvent, listener: (handle: this) => void): this
+  off (event: QueueLifecycleEvent, listener: (handle: this) => void): this
 }
 
-class QueueClient<V> extends EventEmitter implements NamedQueue<V> {
+/** A JSON double-ended queue with the same lifecycle as a NamedQueue. */
+export interface NamedDeque<V> extends NamedQueue<V> {
+  readonly type: QueueType.Deque
+  /** Prepend a non-null JSON value. A transport failure leaves the outcome unknown. */
+  offerHead (value: V, options?: QueueOptions): Promise<QueueOfferResult>
+  /** Return the last value without removing it, or null when empty. */
+  peekTail (options?: QueueOptions): Promise<V | null>
+  /** Remove and return the last value, or null when empty. */
+  pollTail (options?: QueueOptions): Promise<V | null>
+}
+
+class QueueClient<V, T extends QueueType = QueueType> extends EventEmitter implements NamedQueue<V> {
   private state: 'active' | 'destroying' | 'destroyed' | 'released' = 'active'
   private readonly codec = util.SerializerRegistry.instance().serializer('json')
   private readonly nullValue = this.codec.serialize(null)
 
-  constructor (readonly name: string, readonly type: QueueType, readonly id: number,
+  constructor (readonly name: string, readonly type: T, readonly id: number,
                private readonly stream: QueueStream) {
     super()
   }
@@ -83,21 +95,25 @@ class QueueClient<V> extends EventEmitter implements NamedQueue<V> {
     return this.stream.call(operation, this.id, payload, options)
   }
 
-  async offerTail (value: V, options?: QueueOptions): Promise<QueueOfferResult> {
+  offerTail (value: V, options?: QueueOptions): Promise<QueueOfferResult> {
+    return this.offer('OfferTail', value, options)
+  }
+
+  protected async offer (operation: 'OfferHead' | 'OfferTail', value: V, options?: QueueOptions): Promise<QueueOfferResult> {
     this.check()
     options?.signal?.throwIfAborted()
     if (value == null) throw new TypeError('Queues cannot contain null or undefined')
     const bytes = this.codec.serialize(value)
     // JSON.stringify also emits null for non-finite numbers and some toJSON implementations.
     if (bytes.equals(this.nullValue)) throw new TypeError('Queues cannot contain JSON null')
-    const reply = await this.call('OfferTail', options, pack(google + 'BytesValue', { value: bytes }))
+    const reply = await this.call(operation, options, pack(google + 'BytesValue', { value: bytes }))
     const result = unpack<{ succeeded: boolean, index: string }>(queue + 'QueueOfferResult', reply?.message)
     if (result.succeeded) return { succeeded: true, index: BigInt(result.index) }
-    // NamedQueue.append returns Long.MIN_VALUE when capacity prevents insertion.
+    // Both append and prepend return Long.MIN_VALUE when capacity prevents insertion.
     return { succeeded: false, reason: result.index === '-9223372036854775808' ? 'capacity' : 'rejected' }
   }
 
-  private async read (operation: string, options?: QueueOptions): Promise<V | null> {
+  protected async read (operation: 'PeekHead' | 'PeekTail' | 'PollHead' | 'PollTail', options?: QueueOptions): Promise<V | null> {
     const reply = await this.call(operation, options)
     const result = unpack<{ present: boolean, value: Buffer }>('coherence.common.v1.OptionalValue', reply?.message)
     if (!result.present) return null
@@ -159,6 +175,15 @@ class QueueClient<V> extends EventEmitter implements NamedQueue<V> {
   }
 }
 
+class DequeClient<V> extends QueueClient<V, QueueType.Deque> implements NamedDeque<V> {
+  offerHead (value: V, options?: QueueOptions): Promise<QueueOfferResult> {
+    return this.offer('OfferHead', value, options)
+  }
+
+  peekTail (options?: QueueOptions): Promise<V | null> { return this.read('PeekTail', options) }
+  pollTail (options?: QueueOptions): Promise<V | null> { return this.read('PollTail', options) }
+}
+
 /** IDs and name bindings are local to one QueueService subChannel. */
 class QueueStream extends Service {
   private readonly handles = new Map<number, QueueClient<unknown>>()
@@ -184,7 +209,9 @@ class QueueStream extends Service {
         this.detached = true
         throw new Error('Invalid or retired proxy ID for ' + name)
       }
-      const handle = new QueueClient(name, type, reply.target, this)
+      const handle = type === QueueType.Deque
+        ? new DequeClient(name, type, reply.target, this)
+        : new QueueClient(name, type, reply.target, this)
       this.kinds.set(name, type)
       this.handles.set(reply.target, handle)
       this.owner.handles.set(queueKey(this.namespace, name), handle)
@@ -259,7 +286,9 @@ export class Queues {
   async get<V> (name: string, type: QueueType, options: QueueOptions): Promise<NamedQueue<V>> {
     if (this.session.options.format !== 'json') throw new Error('Queues require a JSON session')
     if (typeof name !== 'string' || !name.trim()) throw new TypeError('A queue name is required')
-    if (type !== QueueType.FIFO && type !== QueueType.Paged) throw new TypeError('Unsupported queue type')
+    if (type !== QueueType.FIFO && type !== QueueType.Paged && type !== QueueType.Deque) {
+      throw new TypeError('Unsupported queue type')
+    }
     const { signal } = options
     signal?.throwIfAborted()
     const deadline = Number(options.deadline ?? this.session.callOptions().deadline ?? Infinity)
