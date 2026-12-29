@@ -1,12 +1,11 @@
 # JavaScript Client for Oracle Coherence
 
-The JavaScript Client for Oracle Coherence allows Node applications to act as
-cache clients to a Coherence Cluster using Google's `gRPC` framework for
-the network transport.
+The JavaScript Client for Oracle Coherence lets Node applications access
+caches, queues and topics in a Coherence cluster over gRPC.
 
 ### Features
 * Familiar `Map`-like interface for manipulating entries
-* [JSON FIFO and paged queues](#json-queues) and [deques](#double-ended-queues) over gRPC v1
+* [FIFO and paged queues](#queues), [deques](#double-ended-queues) and [topics](#topic-publishers) over gRPC v1 with JSON or [POF](#pof-messaging)
 * [Near caches](#near-caches) for repeated single-key and bulk reads
 * [Read-only Continuous Query Caches](#continuous-query-caches) for local reads of a filtered result
 * Cluster-side querying and aggregation of map entries
@@ -73,7 +72,7 @@ using `25.03` if intentionally using `java.math.BigInteger` or `java.math.BigDec
 
 #### Establishing a Session
 
-A `Session` manages maps and caches on a gRPC endpoint. It defaults to JSON.
+A `Session` manages caches and messaging on a gRPC endpoint. It defaults to JSON.
 Use `new Session({ format: 'pof' })` to opt into native Portable Object Format (POF).
 An explicit format on `getCache(name, 'json')` or `getMap(name, 'pof')` overrides the session
 default. The proxy must support that serializer. Matching the storage format can avoid server-side
@@ -83,8 +82,7 @@ POF supports single and bulk reads and writes, previous values, key listeners an
 Use JavaScript `number` for signed 32-bit integers, `bigint` for signed 64-bit integers,
 and fractional numbers for doubles. Use `new pof.Float64(1)` when a whole number must be a
 Double. The [POF value guide](POF.md#values-and-keys) covers explicit widths, lists, maps,
-`Buffer` (Binary), typed arrays and indexed records. Dates and decimals remain unsupported
-as typed application inputs.
+`Buffer` (Binary), typed arrays, calendar values, decimals and indexed records.
 
 Use `cache.encoded()` to exchange framed POF values. Keys still use the session's typed
 bindings. A `PofFrame` owns its bytes and checks a complete POF root without constructing
@@ -116,13 +114,48 @@ const count = await scores.aggregate(high, Aggregators.count())
 const values = await scores.values(high, new SafeComparator())
 ```
 
-### JSON queues
+### POF messaging
+
+Queues, deques and topics use the session format. JSON is the default.
+Choose `format: 'pof'` when creating the session. A cache-specific format
+override affects only that cache. Messaging never retries with another format.
+
+```js
+import { Session } from '@oracle/coherence'
+
+const session = new Session({ format: 'pof' })
+try {
+  const jobs = await session.getQueue('job-ids')
+  const offer = await jobs.offerTail(9007199254740993n) // Java Long
+  if (offer.succeeded) console.log(offer.index)
+} finally {
+  await session.close()
+}
+```
+
+Use the [typed POF values](POF.md#values-and-keys) supported by your proxy
+and storage service. For example, `1` and `1n` send Java Integer and Long,
+respectively. Strings, including `''`, and booleans retain their types.
+A `Buffer` represents Binary. The cache-only `encoded()` API does not apply
+to messages. For [registered records](POF.md#register-a-type-and-read-it-two-ways),
+supply matching `pofTypes` on each session and configure Java with compatible
+type IDs and field indexes. When an older evolvable reader edits a newer
+record, send the same decoded instance to retain unread fields.
+
+The client encodes an entire batch before dispatch. A local encoding error
+sends nothing. Check the acknowledgement for errors from the service, which
+can accept only part of a batch. A failed decode on a queue poll can occur
+after removal. Use a peek to check compatibility before consuming. A failed
+topic decode closes that subscriber without committing the batch. Rejoin
+the durable group with the correct registrations to recover uncommitted
+messages.
+
+### Queues
 
 Use `await session.getQueue(name)` for FIFO or pass `QueueType.Paged` for a
 paged queue. Use `await session.getDeque(name)` for a double-ended queue.
-All three require a JSON session and a proxy with gRPC v1 QueueService.
-Cache operations on the same session continue to use v0. POF messaging
-and per-offer expiry are outside this API.
+All three require a proxy with gRPC v1 QueueService. Cache operations on
+the same session continue to use v0. Per-offer expiry is unsupported.
 
 ```js
 import { Session, QueueType } from '@oracle/coherence'
@@ -210,13 +243,13 @@ applied on the server. Check the outcome before issuing another mutation.
 use `getDeque` again for a new handle. A peer destroy moves new acquisitions
 to a fresh stream and leaves other active queues on their original stream.
 
-### JSON topic publishers
+### Topic publishers
 
-Use `session.getTopic(name)` on a JSON session with gRPC v1 TopicService.
+Use `session.getTopic(name)` with a proxy that supports gRPC v1 TopicService.
 The Java interoperability tests cover CE 15.1.1-0-6, 26.1, 26.10 and
 27.01-SNAPSHOT. CE 14.1.2-0-10 rejects topic negotiation with
 `FAILED_PRECONDITION`. Caches and queues remain usable on that session.
-Use [a durable subscriber group](#json-topic-subscribers) before publishing
+Use [a durable subscriber group](#topic-subscribers) before publishing
 if subscribers must read these messages later.
 
 ```js
@@ -259,7 +292,7 @@ try {
   suffix. `acceptedCount` is the server's count, which can include error slots.
   `confirmedCount` counts positions. `topicFull` and `remainingCapacity`
   report backpressure. An unreported value has no confirmed outcome.
-- Send 1 to 65,536 non-null JSON values per batch. The publisher admits up
+- Send 1 to 65,536 non-null values per batch. The publisher admits up
   to 256 outstanding calls and 16 MiB of encoded payloads, subject to
   transport limits. `maxBatchSize` is the server's byte-size hint.
   The client never splits or retries a batch. Cancellation, a deadline,
@@ -275,9 +308,9 @@ try {
   `destroyed` with `on`, `once` or `off`. After stream loss, explicitly
   acquire a new handle or publisher.
 
-### JSON topic subscribers
+### Topic subscribers
 
-Subscribers use the same JSON TopicService as publishers. Create a durable
+Subscribers use the same TopicService as publishers. Create a durable
 group **before** publishing. Each group has independent progress. Members of
 a group share its channels. An anonymous subscriber (no `group` option)
 receives new messages while connected and has no durable group to rejoin.

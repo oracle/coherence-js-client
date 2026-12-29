@@ -22,7 +22,11 @@ function accepted (offset = 0, page = id64) {
 }
 
 function delivery (value = 'one', extra = {}) {
-  return { channel: 4, ...accepted(1), value: codec.serialize(value),
+  return encodedDelivery(codec.serialize(value), extra)
+}
+
+function encodedDelivery (value, extra = {}) {
+  return { channel: 4, ...accepted(1), value,
     timestamp: { seconds: '1700000000', nanos: 123000000 }, ...extra }
 }
 
@@ -41,11 +45,16 @@ class TopicStream extends EventEmitter {
     return this.writable
   }
 
+  constructor (format) {
+    super()
+    this.format = format
+  }
+
   cancel () { this.cancelled++ }
 
   start () {
     assert.equal(this.init.protocol, 'TopicService')
-    assert.equal(this.init.format, 'json')
+    assert.equal(this.init.format, this.format)
     assert.equal(this.init.scope, 'tenant')
     this.emit('data', { id: '1', response: 'init', init: { protocolVersion: 1 } })
   }
@@ -108,14 +117,14 @@ async function readOne ({ sub, stream }) {
   return row
 }
 
-describe('JSON topics', () => {
+describe('Topics', () => {
   let session, streams, openStream
 
   beforeEach(() => {
     session = new Session({ scope: 'tenant' })
     streams = []
     openStream = mock.method(protocol, 'openStream', () => {
-      const stream = new TopicStream()
+      const stream = new TopicStream(session.options.format)
       streams.push(stream)
       return stream
     })
@@ -161,13 +170,7 @@ describe('JSON topics', () => {
     assert.ok((await open()).active)
   })
 
-  it('rejects invalid options, non-JSON sessions and cancelled calls before connecting', async () => {
-    const pof = new Session({ format: 'pof' })
-    try {
-      await assert.rejects(pof.getTopic('orders'), /JSON session/)
-    } finally {
-      await pof.close()
-    }
+  it('rejects invalid options and cancelled calls before connecting', async () => {
     await assert.rejects(session.getTopic('  '), /name/)
     await assert.rejects(session.getTopic('orders', { signal: AbortSignal.abort() }), { name: 'AbortError' })
     for (const deadline of [new Date(0), new Date(Number.NaN)]) {
@@ -476,6 +479,50 @@ describe('JSON topics', () => {
     stream.answer('EnsureSimpleSubscriber', 0, pack(wire + 'EnsureSubscriberResponse', { proxyId: 11 }))
     return { sub: await pending, stream }
   }
+
+  it('uses POF on every child, validating the full batch before dispatch and preserving partial acknowledgements', async () => {
+    await session.close()
+    session = new Session({ format: 'pof', scope: 'tenant' })
+    const parent = await open()
+    const { publisher, stream } = await child(parent)
+    for (const value of [null, undefined, {}, 2147483648]) {
+      await assert.rejects(publisher.publishBatch(['unsent', value]))
+    }
+    assert.equal(stream.calls.length, 2)
+    const sent = publisher.publishBatch([1, 1n, false, ''])
+    const { values } = unpack(wire + 'PublishRequest', stream.calls.at(-1).message)
+    assert.deepEqual(values.map(v => v.toString('hex')), ['154101', '154201', '154a00', '154e00'])
+    stream.publish(ack([accepted(), { error: { message: 'conversion failed' } }], { status: 'TopicFull' }))
+    const result = await sent
+    assert.equal(result.successful, false)
+    assert.equal(result.acceptedCount, 2)
+    assert.equal(result.confirmedCount, 1)
+    assert.equal(result.statuses[1].message, 'conversion failed')
+    assert.equal(stream.calls.length, 3)
+  })
+
+  it('retires only the failing POF subscriber without partial delivery, JSON fallback or commit', async () => {
+    await session.close()
+    session = new Session({ format: 'pof', scope: 'tenant' })
+    const parent = await open()
+    const long = encodedDelivery(Buffer.from('154201', 'hex'))
+    for (const value of [codec.serialize('wrong format'), Buffer.from('1564', 'hex'), Buffer.from('15939c010040', 'hex')]) {
+      const { sub, stream } = await subscribe(parent)
+      const read = sub.receiveBatch(2)
+      stream.receive([long, encodedDelivery(value)])
+      await assert.rejects(read)
+      assert.ok(sub.closed && parent.active)
+      assert.equal(stream.calls.length, 3)
+    }
+    const { sub, stream } = await subscribe(parent)
+    const read = sub.receive()
+    stream.receive([long])
+    const row = await read
+    assert.equal(row.value, 1n)
+    const commit = sub.commit(row)
+    stream.commit()
+    assert.ok((await commit).successful)
+  })
 
   it('targets named group operations and keeps other subscribers when deleting a group', async () => {
     const parent = await open()

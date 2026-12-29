@@ -8,7 +8,7 @@
 import { addAbortListener, EventEmitter } from 'node:events'
 import { notify } from './events'
 import type { Session } from './session'
-import { util } from './util'
+import type { MessageCodec } from './v1/message-codec'
 import { pack, unpack, type Payload, type Reply } from './v1/protocol'
 import { alarm, MAX_PENDING, RequestError, Service, timeout } from './v1/transport'
 
@@ -34,7 +34,7 @@ export type QueueOfferResult = { succeeded: true, index: bigint } | { succeeded:
 
 export type QueueLifecycleEvent = 'released' | 'destroyed' | 'truncated'
 
-/** A shared, non-blocking JSON queue handle in one session scope. */
+/** A shared, non-blocking queue handle in one session scope. */
 export interface NamedQueue<V> {
   readonly name: string
   readonly type: QueueType
@@ -42,7 +42,7 @@ export interface NamedQueue<V> {
   readonly released: boolean
   readonly destroyed: boolean
 
-  /** Append a non-null JSON value. A transport failure leaves the outcome unknown. */
+  /** Append a non-null value. A transport failure leaves the outcome unknown. */
   offerTail (value: V, options?: QueueOptions): Promise<QueueOfferResult>
   /** Return the first value without removing it, or null for an empty queue. */
   peekHead (options?: QueueOptions): Promise<V | null>
@@ -61,10 +61,10 @@ export interface NamedQueue<V> {
   off (event: QueueLifecycleEvent, listener: (handle: this) => void): this
 }
 
-/** A JSON double-ended queue with the same lifecycle as a NamedQueue. */
+/** A double-ended queue with the same lifecycle as a NamedQueue. */
 export interface NamedDeque<V> extends NamedQueue<V> {
   readonly type: QueueType.Deque
-  /** Prepend a non-null JSON value. A transport failure leaves the outcome unknown. */
+  /** Prepend a non-null value. A transport failure leaves the outcome unknown. */
   offerHead (value: V, options?: QueueOptions): Promise<QueueOfferResult>
   /** Return the last value without removing it, or null when empty. */
   peekTail (options?: QueueOptions): Promise<V | null>
@@ -74,8 +74,6 @@ export interface NamedDeque<V> extends NamedQueue<V> {
 
 class QueueClient<V, T extends QueueType = QueueType> extends EventEmitter implements NamedQueue<V> {
   private state: 'active' | 'destroying' | 'destroyed' | 'released' = 'active'
-  private readonly codec = util.SerializerRegistry.instance().serializer('json')
-  private readonly nullValue = this.codec.serialize(null)
 
   constructor (readonly name: string, readonly type: T, readonly id: number,
                private readonly stream: QueueStream) {
@@ -102,10 +100,7 @@ class QueueClient<V, T extends QueueType = QueueType> extends EventEmitter imple
   protected async offer (operation: 'OfferHead' | 'OfferTail', value: V, options?: QueueOptions): Promise<QueueOfferResult> {
     this.check()
     options?.signal?.throwIfAborted()
-    if (value == null) throw new TypeError('Queues cannot contain null or undefined')
-    const bytes = this.codec.serialize(value)
-    // JSON.stringify also emits null for non-finite numbers and some toJSON implementations.
-    if (bytes.equals(this.nullValue)) throw new TypeError('Queues cannot contain JSON null')
+    const bytes = this.stream.codec.encode(value)
     const reply = await this.call(operation, options, pack(google + 'BytesValue', { value: bytes }))
     const result = unpack<{ succeeded: boolean, index: string }>(queue + 'QueueOfferResult', reply?.message)
     if (result.succeeded) return { succeeded: true, index: BigInt(result.index) }
@@ -117,9 +112,7 @@ class QueueClient<V, T extends QueueType = QueueType> extends EventEmitter imple
     const reply = await this.call(operation, options)
     const result = unpack<{ present: boolean, value: Buffer }>('coherence.common.v1.OptionalValue', reply?.message)
     if (!result.present) return null
-    const value = this.codec.deserialize(result.value)
-    if (value == null) throw new Error('Invalid null queue element')
-    return value
+    return this.stream.codec.decode<V>(result.value)
   }
 
   peekHead (options?: QueueOptions): Promise<V | null> { return this.read('PeekHead', options) }
@@ -194,8 +187,10 @@ class QueueStream extends Service {
   detached = false
 
   constructor (session: Session, readonly namespace: string, private readonly owner: Queues) {
-    super(session, 'QueueService', namespace, 'json')
+    super(session, 'QueueService', namespace, owner.codec.format)
   }
+
+  get codec (): MessageCodec { return this.owner.codec }
 
   async ensure (name: string, type: QueueType, signal: AbortSignal): Promise<QueueClient<unknown>> {
     const previous = this.kinds.get(name)
@@ -281,10 +276,9 @@ export class Queues {
   readonly streams = new Set<QueueStream>()
   private readonly opening = new Map<string, Opening>()
 
-  constructor (private readonly session: Session) {}
+  constructor (private readonly session: Session, readonly codec: MessageCodec) {}
 
   async get<V> (name: string, type: QueueType, options: QueueOptions): Promise<NamedQueue<V>> {
-    if (this.session.options.format !== 'json') throw new Error('Queues require a JSON session')
     if (typeof name !== 'string' || !name.trim()) throw new TypeError('A queue name is required')
     if (type !== QueueType.FIFO && type !== QueueType.Paged && type !== QueueType.Deque) {
       throw new TypeError('Unsupported queue type')

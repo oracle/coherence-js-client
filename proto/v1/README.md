@@ -34,19 +34,19 @@ existing generation script.
   without replay. A fresh lookup opens a new generation and resources must be
   ensured again. Session shutdown cancels streams before closing the channel.
 
-The [JSON queue and deque API](../../README.md#json-queues) keeps live handles by
+The [queue and deque API](../../README.md#queues) keeps live handles by
 scope and name. After a peer destroy, an existing QueueService may still
 return the retired ID. New acquisitions switch to a fresh subChannel.
 The old one drains its remaining handles and pending replies. A lifecycle
 event alone never completes an operation.
 
-The [JSON topic API](../../README.md#json-topic-publishers) opens independent
+The [topic API](../../README.md#topic-publishers) opens independent
 TopicService calls for the topic, each publisher and each subscriber on
 the session channel.
 It waits for a correlated terminal before interpreting the publication
 result. Server error slots and unreported suffixes retain their input indexes.
 
-[Subscribers](../../README.md#json-topic-subscribers) use EnsureSimpleSubscriber
+[Subscribers](../../README.md#topic-subscribers) use EnsureSimpleSubscriber
 and SimpleReceive. Only a completed empty receive can trigger another read.
 A lost stream retires its subscriber. CommitPosition requires the delivery's
 channel and exact PagedPosition. A lifecycle notification cannot acknowledge
@@ -55,4 +55,7 @@ DestroySubscriberGroup targets a group by name on the topic.
 
 The bindings are internal. Public cache APIs keep using v0. The
 [Java interoperability checks](../../test/conformance/README.md#v1-service-transport)
-also exercise internal POF messaging requests.
+exercise both public formats. Each stream negotiates the session format,
+including child streams and replacement streams after a peer destroy.
+Only application values use the session serializer. Requests, replies,
+positions and lifecycle events keep their protobuf encoding.

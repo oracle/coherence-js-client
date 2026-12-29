@@ -5,6 +5,7 @@
  */
 
 import { addAbortListener } from 'node:events'
+import type { MessageCodec } from './message-codec'
 import type { Session } from '../session'
 import type { TopicOptions } from '../named-topic'
 import { pack, unpack, type Payload, type Reply } from './protocol'
@@ -42,9 +43,9 @@ export class TopicStream extends Service {
   subscriberGroup?: string
   onSubscriberEvent?: (target: number, type: string) => void
 
-  constructor (session: Session, scope: string, private readonly destroyed: () => void,
+  constructor (session: Session, scope: string, readonly codec: MessageCodec, private readonly destroyed: () => void,
                private readonly retired: () => void) {
-    super(session, 'TopicService', scope, 'json')
+    super(session, 'TopicService', scope, codec.format)
   }
 
   async ensure (name: string, options: TopicOptions): Promise<void> {

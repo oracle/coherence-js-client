@@ -25,32 +25,38 @@ DIGEST = "dfff94c06b9dc453cb5e7ffbdc80435aeb95841a749d1aa83bb58c6ebdda3c19"
 
 
 def messaging(s2, cp, core):
-    """Use Python #412's native Java peer with the shipped cache and topic mappings."""
+    """Run the unmodified Java peers from Python #412 and #424 in independent clusters."""
+    absent = core.name.startswith("coherence-14.1.2")
     with s2.cluster(cp, "grpc.client.interop.MessagingPeer") as (member, _, port):
-        absent = member.request("schema topic", "OK") == "absent"
-        if absent != core.name.startswith("coherence-14.1.2"):
+        if (member.request("schema topic", "OK") == "absent") != absent:
             raise AssertionError(f"Unexpected TopicService availability on {core.name}")
-        env = dict(os.environ, COHERENCE_SERVER_ADDRESS=f"{s2.HOST}:{port}")
-        command = ["node", HERE / "messaging.js", "absent" if absent else "present"]
-        with subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as peer:
-            timer = threading.Timer(110, peer.kill)
-            timer.start()
-            try:
-                formats = []
-                for line in peer.stdout:
-                    row = json.loads(line)
-                    if "op" in row:
-                        result = member.request(f"{row['op']} {row['name']}", "OK")
-                        print(result, file=peer.stdin, flush=True)
-                    else:
-                        formats.append(row["format"])
-                        print(json.dumps(dict(row, ce=core.name)), flush=True)
-                if peer.wait(timeout=5) or formats != ["json", "pof"]:
-                    raise RuntimeError(f"Incomplete v1 messaging checks on {core.name}")
-            finally:
-                timer.cancel()
-                if peer.poll() is None:
-                    peer.kill()
+        run_messages(s2, member, port, core, absent, "public", ["json", "pof"])
+    with s2.cluster(cp, "grpc.client.interop.PortableMessagingPeer") as (member, _, port):
+        run_messages(s2, member, port, core, absent, "portable", ["pof"])
+
+
+def run_messages(s2, member, port, core, absent, mode, expected):
+    env = dict(os.environ, COHERENCE_SERVER_ADDRESS=f"{s2.HOST}:{port}")
+    command = ["node", HERE / "messaging.js", "absent" if absent else "present", mode]
+    with subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as peer:
+        timer = threading.Timer(165, peer.kill)
+        timer.start()
+        try:
+            formats = []
+            for line in peer.stdout:
+                row = json.loads(line)
+                if "op" in row:
+                    result = member.request(f"{row['op']} {row['name']}", "OK")
+                    print(result, file=peer.stdin, flush=True)
+                else:
+                    formats.append(row["format"])
+                    print(json.dumps(dict(row, ce=core.name)), flush=True)
+            if peer.wait(timeout=5) or formats != expected:
+                raise RuntimeError(f"Incomplete {mode} v1 messaging checks on {core.name}")
+        finally:
+            timer.cancel()
+            if peer.poll() is None:
+                peer.kill()
 
 
 def main():
@@ -59,7 +65,7 @@ def main():
     parser.add_argument("classpath", type=Path)
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--transfer-only", action="store_true", help="run only the two-storage index checks")
-    selection.add_argument("--messaging-only", action="store_true", help="run only the v1 transport checks")
+    selection.add_argument("--messaging-only", action="store_true", help="run only the v1 messaging checks")
     parser.add_argument("--strict-index", action="store_true", help="require direct lookup even on pre-#244 builds")
     args = parser.parse_args()
     fixtures = args.fixtures.resolve()
@@ -91,14 +97,14 @@ def main():
         if args.transfer_only:
             transfer.run(s2, s2.compile_fixture(deps, temp, [member]), core, args.strict_index)
             return
-        java_peer = HERE / "MessagingPeer.java"
+        java_peers = [HERE / "MessagingPeer.java", HERE / "PortableMessagingPeer.java"]
         if args.messaging_only:
-            messaging(s2, s2.compile_fixture(deps, temp, [java_peer]), core)
+            messaging(s2, s2.compile_fixture(deps, temp, java_peers), core)
             return
         recovery = s2.MAIN / "java/grpc/client/interop/recovery"
         cp = interop.compile_fixture(s2, deps, temp, [
             recovery / "InteropBarriers.java", recovery / "InteropReferenceCache.java", HERE / "Peer.java",
-            s2.MAIN / "java/grpc/client/interop/PortableFixtures.java", member, java_peer,
+            s2.MAIN / "java/grpc/client/interop/PortableFixtures.java", member, *java_peers,
         ])
         messaging(s2, cp, core)
         # Binary key extraction and the delegated tenant lookup share the S1 key.

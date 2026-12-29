@@ -6,6 +6,7 @@
 
 import { EventEmitter } from 'node:events'
 import { notify } from './events'
+import type { MessageCodec } from './v1/message-codec'
 import type { Session } from './session'
 import { pack, unpack, type Payload } from './v1/protocol'
 import { acknowledgement, publication, topic } from './v1/publication'
@@ -66,7 +67,7 @@ export interface Publisher<V> {
 
 export type TopicLifecycleEvent = 'released' | 'destroyed'
 
-/** A shared JSON topic handle in one session scope. */
+/** A shared topic handle in one session scope. */
 export interface NamedTopic<V> {
   readonly name: string
   readonly active: boolean
@@ -153,7 +154,7 @@ class TopicPublisher<V> implements Publisher<V> {
     const { channel = this.channel } = options
     checkChannel(channel, this.channelCount)
     const count = values?.length
-    const payload = publication(channel, values)
+    const payload = publication(channel, values, this.stream.codec)
     this.check() // Serialization may run application code.
     limits.signal?.throwIfAborted()
     if (this.bytes + payload.value.length > MAX_BUFFERED_BYTES) throw new RangeError('Publisher buffer limit exceeded')
@@ -240,9 +241,9 @@ class TopicClient<V> extends EventEmitter implements NamedTopic<V> {
   private readonly waiters = new Set<PromiseWithResolvers<NamedTopic<V>>>()
 
   constructor (readonly name: string, readonly session: Session, private readonly scope: string,
-               private readonly remove: () => void, closed: () => void) {
+               codec: MessageCodec, private readonly remove: () => void, closed: () => void) {
     super()
-    this.stream = new TopicStream(session, scope, () => this.deactivated(), () => {
+    this.stream = new TopicStream(session, scope, codec, () => this.deactivated(), () => {
       this.retire('released')
       closed()
     })
@@ -360,7 +361,7 @@ class TopicClient<V> extends EventEmitter implements NamedTopic<V> {
     if (this.openingChildren >= MAX_PENDING) throw new Error('Too many pending topic children')
     const limits = budget(this.session, operation, options)
     let child: C | undefined
-    const stream = new TopicStream(this.session, this.scope, () => this.deactivated(), () => {
+    const stream = new TopicStream(this.session, this.scope, this.stream.codec, () => this.deactivated(), () => {
       this.children.delete(stream)
       child?.retire()
     })
@@ -433,10 +434,9 @@ export class Topics {
   private readonly generations = new Set<TopicClient<unknown>>()
   private opening = 0
 
-  constructor (private readonly session: Session) {}
+  constructor (private readonly session: Session, private readonly codec: MessageCodec) {}
 
   async get<V> (name: string, options: TopicOptions): Promise<NamedTopic<V>> {
-    if (this.session.options.format !== 'json') throw new Error('Topics require a JSON session')
     if (typeof name !== 'string' || !name.trim()) throw new TypeError('A topic name is required')
     const limits = budget(this.session, 'EnsureTopic', options)
     const scope = this.session.scope
@@ -445,7 +445,7 @@ export class Topics {
     if (handle?.active) return handle as NamedTopic<V>
     if (this.opening >= MAX_PENDING) throw new Error('Too many pending topic acquisitions')
     if (!handle) {
-      const current = new TopicClient(name, this.session, scope, () => {
+      const current = new TopicClient(name, this.session, scope, this.codec, () => {
         if (this.handles.get(key) === current) this.handles.delete(key)
       }, () => this.generations.delete(current))
       this.handles.set(key, current)

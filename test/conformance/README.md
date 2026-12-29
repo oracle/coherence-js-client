@@ -75,7 +75,7 @@ closes the queue stream and ensures by name on a new stream. The value must
 be present exactly once. The topic checks compare positions in both directions
 and verify zero remaining messages after committing to a durable group.
 
-The JSON `publisher` field records exact positions for one batch and two
+For both formats, `publisher` records exact positions for one batch and two
 concurrent single calls on fresh topics. Java creates a group before each
 publication and checks the values, order and positions on channel 0.
 Separate checks exercise channel 1, publisher close with a live sibling,
@@ -83,11 +83,12 @@ local release, a second session destroying an active topic and same-name
 reacquisition. The test also cancels the real topic stream after the first
 acknowledgement and verifies both positions after explicit reacquisition.
 A queue marker and cache reads verify isolation even when
-TopicService negotiation fails. The POF probes use internal bindings. Scripted transport tests in `test/topic-tests.js`
+TopicService negotiation fails. Scripted transport tests in
+`test/topic-tests.js`
 cover partial acknowledgements, backpressure, terminal errors, cancellation
 and delayed lifecycle events independently of live capacity.
 
-The JSON `subscriber` field records the Java publisher's two positions,
+For both formats, `subscriber` records the Java publisher's two positions,
 the redelivered position, channel count, group count and final remaining
 count. JS creates two durable groups before publication. Java verifies one
 remaining after the first commit and zero after JS loses the subscriber
@@ -98,7 +99,7 @@ delivery, explicit heartbeat, blocking and empty reads, cancellation,
 release and group deletion. CE 14.1.2-0-10 stops at the shared TopicService
 negotiation check. Scripted tests cover ambiguous and rejected commits.
 
-The JSON record lists FIFO, paged queue and deque in `recovered`. Java
+Each record lists FIFO, paged queue and deque in `recovered`. Java
 drains two JS offers in order, then JS drains two Java offers. For deques,
 both clients insert and remove at opposite ends. Local release preserves
 pending items. Pre-cancelled mutations leave the queue unchanged.
@@ -112,10 +113,22 @@ one remaining element. Exactly one reader must receive it. After a confirmed
 head offer, the test cancels the real gRPC call. Explicit reacquisition must
 open a new stream and return the retained item exactly once.
 
-These checks use plaintext and the default scope. Automatic replay,
-multichannel ordering and general POF messaging are outside their scope.
+The `portableMessaging` record comes from a fresh cluster running the
+[unchanged Python #424 Java peer](https://github.com/oracle/coherence-py-client/blob/30aa7e4d14e3e55d32c2989a5959e77a11de7790/tests/fixtures/messaging/PortableMessagingPeer.java).
+For each supported service, Java sends Integer 1, Long 1, false, an empty string
+and a v2 Account. The JS v1 reader changes the balance from 9007199254740993
+to 9007199254740994. Java verifies the types, order and retained EUR currency.
+A session without the registration must fail to peek at the Account without
+removing it. On topics the same decode error retires the subscriber. A registered
+reader rejoins the group and commits the redelivery at its original position.
+Java checks the return batch on a fresh topic. Both peers compare all five
+positions in each direction and check that no messages remain for the group.
+
+These checks use plaintext and the default scope. Automatic replay and
+multichannel ordering are outside their scope.
 The standard plaintext and TLS cycles also cover public FIFO and deque
-operations and read a v0 write over a v1 cache stream.
+operations, including distinct Integer and Long values on a POF deque,
+and read a v0 write over a v1 cache stream.
 
 ### Ordered indexes during partition transfer
 
