@@ -4,12 +4,14 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
-import { addAbortListener, EventEmitter } from 'node:events'
+import { EventEmitter } from 'node:events'
 import { notify } from './events'
 import type { Session } from './session'
-import { pack, unpack, type Payload, type Reply } from './v1/protocol'
+import { pack, unpack, type Payload } from './v1/protocol'
 import { acknowledgement, publication, topic } from './v1/publication'
-import { alarm, MAX_BUFFERED_BYTES, MAX_PENDING, RequestError, Service, timeout } from './v1/transport'
+import { MAX_BUFFERED_BYTES, MAX_PENDING, RequestError } from './v1/transport'
+import { budget, type Budget, watch, TopicStream } from './v1/topic-stream'
+import { type Subscriber, type SubscriberOptions, TopicSubscriber, subscriberEvent } from './topic-subscriber'
 
 /** The deadline is absolute Unix time in milliseconds or a Date. */
 export interface TopicOptions {
@@ -71,6 +73,14 @@ export interface NamedTopic<V> {
   readonly released: boolean
   readonly destroyed: boolean
   createPublisher (options?: PublishOptions): Promise<Publisher<V>>
+  /** Create a durable group before publishing messages that it should retain. */
+  ensureSubscriberGroup (group: string, options?: TopicOptions): Promise<void>
+  getSubscriberGroups (options?: TopicOptions): Promise<ReadonlySet<string>>
+  getRemainingMessages (group: string, options?: TopicOptions): Promise<number>
+  /** Delete the durable group and its retention state for all members. */
+  destroySubscriberGroup (group: string, options?: TopicOptions): Promise<void>
+  /** Omit the group for an anonymous subscription. Receiving never commits. */
+  createSubscriber (options?: SubscriberOptions): Promise<Subscriber<V>>
   /** Close this handle and its children locally. */
   release (): Promise<void>
   /** Destroy the remote topic and await the matching acknowledgement. */
@@ -82,24 +92,8 @@ export interface NamedTopic<V> {
 
 const google = 'google.protobuf.'
 
-function budget (session: Session, operation: string, options: TopicOptions) {
-  const { signal } = options
-  signal?.throwIfAborted()
-  const deadline = Number(options.deadline ?? session.callOptions().deadline ?? Infinity)
-  if (Number.isNaN(deadline) || deadline <= Date.now()) throw timeout(operation)
-  return { deadline, signal }
-}
-
-type Budget = ReturnType<typeof budget>
-
-function watch (operation: string, options: Budget, cancel: (error: unknown) => void) {
-  const stop = alarm(options.deadline, () => cancel(timeout(operation)))
-  const signal = options.signal
-  const abort = signal && addAbortListener(signal, () => cancel(signal.reason))
-  return () => {
-    stop()
-    abort?.[Symbol.dispose]()
-  }
+function checkGroup (group: string): void {
+  if (typeof group !== 'string' || !group.trim()) throw new TypeError('A subscriber group name is required')
 }
 
 function checkChannel (channel: number, count = 0x7fffffff): void {
@@ -111,56 +105,6 @@ interface PublisherInfo {
   publisherId: string
   channelCount: number
   maxBatchSize: string
-}
-
-// A topic and each of its children own independent duplex calls on the session
-// channel. Cancelling a child never cancels a sibling or reuses its proxy IDs.
-class TopicStream extends Service {
-  private topicId?: number
-  publisherProxyId?: number
-  onRetire?: () => void
-
-  constructor (session: Session, scope: string, private readonly destroyed: () => void,
-               private readonly retired: () => void) {
-    super(session, 'TopicService', scope, 'json')
-  }
-
-  async ensure (name: string, options: TopicOptions): Promise<void> {
-    const reply = await this.request('EnsureTopic', undefined, pack(topic + 'EnsureTopicRequest', { topic: name }), options)
-    if (!reply?.target || this.closed) throw new Error('Invalid or retired topic proxy')
-    this.topicId = reply.target
-  }
-
-  async destroy (kind: 'Topic' | 'Publisher', value: string | number, options: TopicOptions): Promise<void> {
-    const payload = pack(google + (kind === 'Topic' ? 'StringValue' : 'Int32Value'), { value })
-    const reply = await this.request('Destroy' + kind, undefined, payload, options)
-    unpack(google + 'Empty', reply?.message)
-  }
-
-  protected dispatch (event: Reply): void {
-    const type = event.message?.type_url
-    if (type === 'type.googleapis.com/' + topic + 'NamedTopicEvent') {
-      if (this.topicId !== undefined && event.target !== this.topicId) return
-      if (unpack<{ type: string }>(topic + 'NamedTopicEvent', event.message).type === 'TopicDestroyed') this.destroyed()
-    } else if (type === 'type.googleapis.com/' + topic + 'PublisherEvent') {
-      this.publisherEvent(event)
-    }
-  }
-
-  private publisherEvent (event: Reply): void {
-    if (this.publisherProxyId !== undefined && event.target !== this.publisherProxyId) return
-    const { type } = unpack<{ type: string }>(topic + 'PublisherEvent', event.message)
-    if (type !== 'PublisherDestroyed' && type !== 'PublisherReleased') return
-    this.withdraw(event.target)
-    if (this.onRetire) this.onRetire()
-    else this.close(new Error('Publisher retired while opening'))
-  }
-
-  close (error?: Error): void {
-    if (this.closed) return
-    super.close(error)
-    this.retired()
-  }
 }
 
 interface Submission {
@@ -291,6 +235,7 @@ class TopicClient<V> extends EventEmitter implements NamedTopic<V> {
   private readonly stream: TopicStream
   private readonly children = new Set<TopicStream>()
   private openingChildren = 0
+  private readonly deleting = new Set<string>()
   private state: 'opening' | 'active' | 'destroying' | 'destroyed' | 'released' = 'opening'
   private readonly waiters = new Set<PromiseWithResolvers<NamedTopic<V>>>()
 
@@ -343,30 +288,97 @@ class TopicClient<V> extends EventEmitter implements NamedTopic<V> {
     if (!this.active) throw new Error('Topic is no longer active: ' + this.name)
   }
 
-  async createPublisher (options: PublishOptions = {}): Promise<Publisher<V>> {
+  private checkGroup (group: string): void {
     this.check()
+    checkGroup(group)
+    if (this.deleting.has(group)) throw new Error('Subscriber group deletion in progress')
+  }
+
+  async ensureSubscriberGroup (group: string, options: TopicOptions = {}): Promise<void> {
+    this.checkGroup(group)
+    const payload = pack(topic + 'EnsureSubscriberGroupRequest', { subscriberGroup: group })
+    unpack(google + 'Empty', await this.stream.topicRequest('EnsureSubscriberGroup', payload, options))
+  }
+
+  async getSubscriberGroups (options: TopicOptions = {}): Promise<ReadonlySet<string>> {
+    this.check()
+    const name = pack(google + 'StringValue', { value: this.name })
+    const reply = await this.stream.request('GetSubscriberGroups', undefined, name, options)
+    return new Set(unpack<{ values: string[] }>('coherence.common.v1.CollectionOfStringValues', reply?.message).values)
+  }
+
+  async getRemainingMessages (group: string, options: TopicOptions = {}): Promise<number> {
+    this.checkGroup(group)
+    const payload = pack(topic + 'GetRemainingMessagesRequest', { subscriberGroup: group })
+    const reply = await this.stream.topicRequest('GetRemainingMessages', payload, options)
+    return unpack<{ value: number }>(google + 'Int32Value', reply).value
+  }
+
+  async destroySubscriberGroup (group: string, options: TopicOptions = {}): Promise<void> {
+    this.checkGroup(group)
+    this.deleting.add(group)
+    try {
+      const name = pack(google + 'StringValue', { value: group })
+      unpack(google + 'Empty', await this.stream.topicRequest('DestroySubscriberGroup', name, options))
+      for (const child of this.children) {
+        if (child.subscriberGroup === group) child.close(new Error('Subscriber group destroyed'))
+      }
+    } finally {
+      this.deleting.delete(group)
+    }
+  }
+
+  async createSubscriber (options: SubscriberOptions = {}): Promise<Subscriber<V>> {
+    const { group, completeOnEmpty = false } = options
+    if (group !== undefined) this.checkGroup(group)
+    if (typeof completeOnEmpty !== 'boolean') throw new TypeError('Expected boolean completeOnEmpty')
+    const payload = pack(topic + 'EnsureSimpleSubscriberRequest', { topic: this.name, subscriberGroup: group, completeOnEmpty })
+    return this.openChild('EnsureSimpleSubscriber', payload, options, (stream, message) => {
+      const info = unpack<{ proxyId: number }>(topic + 'EnsureSubscriberResponse', message)
+      if (!info.proxyId) throw new Error('Invalid subscriber proxy')
+      return new TopicSubscriber(this, stream, info.proxyId, group, completeOnEmpty)
+    }, group)
+  }
+
+  async createPublisher (options: PublishOptions = {}): Promise<Publisher<V>> {
     const { channel = 0 } = options
     checkChannel(channel)
-    if (this.openingChildren >= MAX_PENDING) throw new Error('Too many pending publishers')
-    const limits = budget(this.session, 'EnsurePublisher', options)
-    let publisher: TopicPublisher<V> | undefined
+    const payload = pack(topic + 'EnsurePublisherRequest', { topic: this.name })
+    return this.openChild('EnsurePublisher', payload, options, (stream, message) => {
+      const info = unpack<PublisherInfo>(topic + 'EnsurePublisherResponse', message)
+      if (!info.proxyId || info.channelCount <= 0) throw new Error('Invalid publisher proxy')
+      checkChannel(channel, info.channelCount)
+      return new TopicPublisher(this, stream, info, channel)
+    })
+  }
+
+  private async openChild<C extends { retire (): void }> (
+    operation: 'EnsurePublisher' | 'EnsureSimpleSubscriber', payload: Payload, options: TopicOptions,
+    bind: (stream: TopicStream, reply?: Payload) => C, group?: string
+  ): Promise<C> {
+    this.check()
+    if (this.openingChildren >= MAX_PENDING) throw new Error('Too many pending topic children')
+    const limits = budget(this.session, operation, options)
+    let child: C | undefined
     const stream = new TopicStream(this.session, this.scope, () => this.deactivated(), () => {
       this.children.delete(stream)
-      publisher?.retire()
+      child?.retire()
     })
+    if (operation === 'EnsureSimpleSubscriber') {
+      stream.subscriberGroup = group
+      stream.onSubscriberEvent = (_, type) => subscriberEvent(stream, type)
+    }
     this.children.add(stream)
     this.openingChildren++
     try {
       await stream.ensure(this.name, limits)
       this.check()
-      const payload = pack(topic + 'EnsurePublisherRequest', { topic: this.name })
-      const reply = await stream.request('EnsurePublisher', undefined, payload, limits)
-      const info = unpack<PublisherInfo>(topic + 'EnsurePublisherResponse', reply?.message)
+      if (group !== undefined) this.checkGroup(group)
+      const reply = await stream.request(operation, undefined, payload, limits)
       this.check()
-      if (stream.closed || !info.proxyId || info.channelCount <= 0) throw new Error('Invalid or retired publisher proxy')
-      checkChannel(channel, info.channelCount)
-      publisher = new TopicPublisher(this, stream, info, channel)
-      return publisher
+      if (stream.closed) throw new Error('Topic child retired while opening')
+      child = bind(stream, reply?.message)
+      return child
     } catch (error) {
       stream.close()
       throw error

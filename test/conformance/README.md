@@ -83,10 +83,20 @@ local release, a second session destroying an active topic and same-name
 reacquisition. The test also cancels the real topic stream after the first
 acknowledgement and verifies both positions after explicit reacquisition.
 A queue marker and cache reads verify isolation even when
-TopicService negotiation fails. The subscriber and POF messaging probes
-use internal bindings. Scripted transport tests in `test/topic-tests.js`
+TopicService negotiation fails. The POF probes use internal bindings. Scripted transport tests in `test/topic-tests.js`
 cover partial acknowledgements, backpressure, terminal errors, cancellation
 and delayed lifecycle events independently of live capacity.
+
+The JSON `subscriber` field records the Java publisher's two positions,
+the redelivered position, channel count, group count and final remaining
+count. JS creates two durable groups before publication. Java verifies one
+remaining after the first commit and zero after JS loses the subscriber
+stream, rejoins and commits the second delivery. The other group must
+still see both original positions. Two workers check disjoint channel
+ownership followed by reassignment. Additional cases cover anonymous
+delivery, explicit heartbeat, blocking and empty reads, cancellation,
+release and group deletion. CE 14.1.2-0-10 stops at the shared TopicService
+negotiation check. Scripted tests cover ambiguous and rejected commits.
 
 The JSON record lists FIFO, paged queue and deque in `recovered`. Java
 drains two JS offers in order, then JS drains two Java offers. For deques,
