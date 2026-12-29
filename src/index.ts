@@ -19,6 +19,7 @@ export type { ViewChange, ViewChangeOptions, ViewKeyChange, ViewSubscription } f
 export { ViewCapacityError } from './view-generation'
 export type { ContinuousAggregation, ContinuousAggregationOptions } from './continuous-aggregation'
 export { ContinuousAggregationUnsupportedError } from './v1/transport'
+export type { BundleGetOptions, ReadBundleOptions, ReadBundler } from './read-bundler'
 export type { NearCache, NearCacheOptions, NearCacheStats } from './near-cache'
 export { FloatVector, ByteVector, BitVector, DocumentChunk, BinaryQuantIndex, QueryResult } from './vectors'
 export type { Vector } from './vectors'

@@ -143,6 +143,7 @@ def conformance_tests(core, env, deps):
     files.extend(["test/pof/key-view-live-tests.js", "test/pof/projected-view-live-tests.js"])
     files.extend(["test/pof/view-changes-live-tests.js", "test/pof/view-index-live-tests.js"])
     files.append("test/pof/continuous-aggregation-live-tests.js")
+    files.append("test/pof/readers-live-tests.js")
     files.extend(["test/pof/hierarchy-live-tests.js", "test/pof/projection-live-tests.js"])
     # The 14.1.2 line has no CE vector classes or registrations.
     if core.startswith("coherence-14.1.2-"):

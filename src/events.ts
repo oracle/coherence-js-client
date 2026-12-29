@@ -505,6 +505,24 @@ export namespace event {
       this.forget(listener)
     }
 
+    /** @internal Remove one near-reader membership without disturbing a shared
+     * full key listener. During restore the retiring reader can leave immediately. */
+    async detachKey (listener: InvalidationListener<K, V>, bytes: Buffer): Promise<void> {
+      const stream = this.current
+      try {
+        if (stream && this.restored) await this.change(listener, { kind: 'key', bytes }, undefined)
+      } catch {
+        stream?.fail(new Error('Near key unsubscribe failed'))
+      } finally {
+        this.forget(listener)
+      }
+    }
+
+    /** @internal The key was captured before the asynchronous fill started. */
+    watchKey (listener: InvalidationListener<K, V>, bytes: Buffer): Promise<void> {
+      return this.change(listener, { kind: 'key', bytes }, true)
+    }
+
     private forget (listener: MapListener<K, V>): void {
       for (const [id, group] of this.groups) {
         if (!group.listeners.delete(listener)) continue

@@ -14,6 +14,8 @@ export interface NearValue<T> {
   read (): T
 }
 
+type Watch = (id: KeyIdentity, invalidate: () => void) => Promise<() => Promise<void>>
+type Lease = { ready: Promise<() => Promise<void>>, timer?: NodeJS.Timeout, acknowledged: boolean }
 type Rows<T> = Map<KeyIdentity, NearValue<T>>
 export type NearLoader<T> = (keys: Set<KeyIdentity>, bulk: boolean) => Promise<Rows<T>>
 type Resident<T> = { value: NearValue<T>, expires: number }
@@ -28,6 +30,8 @@ function limit (value: number): number {
  * cannot displace newer reads merely because its response arrived last. */
 export class NearStore<T> {
   private readonly slots = new Map<KeyIdentity, Resident<T> | Fill<T>>()
+  private readonly leases = new Map<KeyIdentity, Lease>()
+  private readonly retiring = new Map<Promise<void>, Lease>()
   private readonly reads = new Set<Pick<Fill<T>, 'reject'>>()
   private readonly maxEntries: number
   private readonly maxBytes: number
@@ -43,7 +47,7 @@ export class NearStore<T> {
   enabled = false
 
   constructor (options: NearCacheOptions, private readonly load: NearLoader<T>,
-               private readonly blocked: (id: KeyIdentity) => boolean) {
+               private readonly blocked: (id: KeyIdentity) => boolean, private readonly watch?: Watch) {
     this.maxEntries = limit(options.maxEntries ?? 1000)
     this.maxBytes = limit(options.maxBytes ?? 16 * 1024 * 1024)
     this.maxInFlight = limit(options.maxInFlight ?? 256)
@@ -72,6 +76,7 @@ export class NearStore<T> {
   reset (): void {
     if (!this.closed) this.counts.invalidations += this.residents
     this.generation++
+    for (const id of this.leases.keys()) this.release(id)
     this.slots.clear()
     this.residents = 0
     this.bytes = 0
@@ -93,6 +98,45 @@ export class NearStore<T> {
       this.bytes -= slot.value.size
     }
     this.slots.delete(id)
+    this.release(id)
+  }
+
+  private release (id: KeyIdentity): void {
+    const lease = this.leases.get(id)
+    if (!lease) return
+    this.leases.delete(id)
+    clearTimeout(lease.timer)
+    // An event can arrive before the subscribe ACK. Retire that specific
+    // membership off the receiver, even if the same key is already refilling.
+    const task = lease.ready.then(remove => remove(), () => {})
+    this.retiring.set(task, lease)
+    void task.finally(() => this.retiring.delete(task))
+  }
+
+  async retired (): Promise<void> {
+    // A pending registration may be waiting on reconnect. Its continuation
+    // removes the listener after the ACK without delaying reader shutdown.
+    await Promise.all([...this.retiring].filter(([, lease]) => lease.acknowledged).map(([task]) => task))
+  }
+
+  private async subscribe (ids: Set<KeyIdentity>, fill: Fill<T>, watch: Watch): Promise<void> {
+    const acks = []
+    for (const id of ids) {
+      if (this.slots.get(id) !== fill) continue
+      // Stop retaining new keys if the server cannot retire old watches
+      // as fast as callers cycle through the front.
+      if (this.retiring.size >= this.maxInFlight) {
+        this.slots.delete(id)
+        continue
+      }
+      const invalidate = () => {
+        if (this.leases.get(id) === lease) this.invalidate(id)
+      }
+      const lease = { ready: watch(id, invalidate), acknowledged: false }
+      this.leases.set(id, lease)
+      acks.push(lease.ready.then(() => { lease.acknowledged = true }))
+    }
+    await Promise.all(acks)
   }
 
   private lookup (id: KeyIdentity): Resident<T> | Fill<T> | undefined {
@@ -169,6 +213,8 @@ export class NearStore<T> {
   private async fetch (ids: Set<KeyIdentity>, bulk: boolean, fill: Fill<T>): Promise<void> {
     const generation = this.generation
     try {
+      if (this.watch) await this.subscribe(ids, fill, this.watch)
+      if (this.closed) return
       const result = await this.load(ids, bulk)
       if (this.enabled && generation === this.generation) {
         for (const [id, value] of result) {
@@ -181,7 +227,7 @@ export class NearStore<T> {
     } finally {
       // A newer read may already own this key. Retire only our own tokens.
       for (const id of ids) {
-        if (this.slots.get(id) === fill) this.slots.delete(id)
+        if (this.slots.get(id) === fill) this.invalidate(id)
       }
       this.active -= ids.size
       this.reads.delete(fill)
@@ -194,6 +240,8 @@ export class NearStore<T> {
     const { size } = value
     if (size > this.maxBytes) return
     this.slots.set(id, { value, expires: performance.now() + this.ttl })
+    const lease = this.leases.get(id)
+    if (lease) lease.timer = setTimeout(() => this.invalidate(id, 'expirations'), this.ttl).unref()
     this.residents++
     this.bytes += size
     while (this.residents > this.maxEntries || this.bytes > this.maxBytes) {

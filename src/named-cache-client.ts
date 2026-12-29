@@ -12,7 +12,7 @@ import { aggregator, SimilaritySearch } from './aggregators'
 import { defineAggregation, type ContinuousAggregation } from './continuous-aggregation'
 import { type BinaryQuantIndex, QueryResult } from './vectors'
 
-import { event } from './events'
+import { event, InvalidationListener } from './events'
 import { extractor } from './extractors'
 import { filter, Filters } from './filters'
 
@@ -30,6 +30,7 @@ import { EncodedPofMap, PofFrame } from './pof-frame'
 import { PofContext } from './pof-context'
 import { PofKeyMap } from './pof-key-map'
 import { processor } from './processors'
+import { Bundler, ReadBundleOptions, ReadBundler } from './read-bundler'
 import { queryIterator, QueryIterator, readQuery } from './query-stream'
 import { Session } from './session'
 import { util } from './util'
@@ -102,7 +103,10 @@ type ListenerSelector<K> = K | Filter | null
  */
 export interface NamedMap<K, V> {
 
-  /** Open an independent near cache after the server acknowledges its invalidation listener. */
+  /** Combine concurrent single-key reads. No value is retained after delivery. */
+  readBundler (options: ReadBundleOptions): ReadBundler<K, V>
+
+  /** Open an independent near reader. Present-key subscriptions are acquired on demand. */
   near (options?: NearCacheOptions): Promise<NearCache<K, V>>
 
   /**
@@ -1193,6 +1197,18 @@ export class NamedCacheClient<K = any, V = any>
     return LiveView.start<K, V, R>(this, this.serializer, this.internalEmitter, predicate, options, mode)
   }
 
+  /** @internal Wait for an exact key subscription before admitting a near fill. */
+  watchNearKey (id: KeyIdentity, invalidate: () => void): Promise<() => Promise<void>> {
+    const bytes = this.keySpace.bytes(id)
+    const listener = new InvalidationListener<K, V>()
+    for (const type of Object.values(event.MapEventType)) listener.on(type, invalidate)
+    listener.on(event.ListenerLifecycleEvent.RESET, invalidate)
+    return this.mapEventsHandler.watchKey(listener, bytes).then(() => async () => {
+      listener.removeAllListeners()
+      await this.mapEventsHandler.detachKey(listener, bytes)
+    })
+  }
+
   /** @internal Remove a retired view even if the listener stream was lost. */
   async detachView (listener: event.MapListener<K, V>, selectors: filter.Filter[], timeout: number): Promise<void> {
     await this.mapEventsHandler.detachView(listener, selectors, timeout)
@@ -1495,6 +1511,27 @@ export class NamedCacheClient<K = any, V = any>
    */
   getOrDefault (key: K, defaultValue: V | null): Promise<V | null> {
     return this.read(key).then(resp => resp.getPresent() ? this.toValue<V>(resp.getValue_asU8()) : defaultValue)
+  }
+
+  readBundler (options: ReadBundleOptions): ReadBundler<K, V> {
+    if (!this.active) throw new Error('Cache is inactive')
+    const stop = () => reader.close()
+    const reader: ReadBundler<K, V> = new Bundler(options, this.keySpace,
+      () => Number(this.session.callOptions().deadline ?? Infinity),
+      (ids, signal, headers) => this.query<Entry, [KeyIdentity, Buffer]>(call => {
+        const request = this.requestFactory.getAll([])
+        for (const id of ids) request.addKey(this.keySpace.bytes(id))
+        return this.client.getAll(request, headers ?? new Metadata(), call)
+      }, row => [this.keySpace.fromBytes(row.getKey_asU8()), Buffer.from(row.getValue_asU8())],
+      signal, undefined, true),
+      bytes => this.toValue<V>(bytes),
+      () => {
+        this.internalEmitter.off(MapLifecycleEvent.DESTROYED, stop)
+        this.internalEmitter.off(MapLifecycleEvent.RELEASED, stop)
+      })
+    this.internalEmitter.on(MapLifecycleEvent.DESTROYED, stop)
+    this.internalEmitter.on(MapLifecycleEvent.RELEASED, stop)
+    return reader
   }
 
   near (options?: NearCacheOptions): Promise<NearCache<K, V>> {
