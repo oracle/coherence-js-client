@@ -600,49 +600,46 @@ export namespace filter {
   }
 
   /**
-   * Filter which limits the scope of another filter according to the key
-   * association information.
-   *
-   * @remarks
-   * *Note 1:* This filter must be the outermost filter and cannot be used
-   * as a part of any composite filter (AndFilter, OrFilter, etc.)
-   * *Note 2:* This filter is intended to be processed only on the client
-   * side of the partitioned cache service.
-   *
-   * Example:
-   * ```ts
-   * var filter = Filter.less('age', 40).associatedWith(10);
-   * map.values(filter).then(values => {
-   *   for (const entry of values) {
-   *     console.log(JSON.stringify(entry, null, 4));
-   *   }
-   * });
-   * ```
+   * Restrict a keys, entries or values query to the anchor's partition.
+   * The server resolves the partition even if the anchor is absent.
+   * Apply this restriction last, after composing the predicate.
    */
-  export class KeyAssociatedFilter
-    extends Filter {
-
-    /**
-     * The association host key.
-     */
-    hostKey: any
-    /**
-     * The underlying filter.
-     */
-    protected filter: Filter
-
-    /**
-     * Filter which limits the scope of another filter according to the key
-     * association information.
-     *
-     * @param filter   the other filter whose scope to limit
-     * @param hostKey  the `filter` argument will only be applied to
-     *                 cache service nodes that contain this key.
-     */
-    constructor (filter: Filter, hostKey: any) {
+  export class KeyAssociatedFilter extends Filter {
+    constructor (protected filter: Filter, public hostKey: any) {
       super(filterName('KeyAssociatedFilter'))
-      this.filter = filter
-      this.hostKey = hostKey
+      this.validate()
+    }
+
+    /** @internal Recheck mutable filters at serialization time. */
+    validate (): void {
+      if (this.hostKey == null || Array.isArray(this.hostKey) || this.hostKey instanceof Map ||
+          this.hostKey instanceof Set) throw new TypeError('Expected an association anchor key')
+      const pending = [this.filter]
+      const visited = new Set<Filter>()
+      while (pending.length) {
+        const item = pending.pop()!
+        if (!(item instanceof Filter) || item instanceof KeyAssociatedFilter ||
+            item instanceof MapEventFilter || item instanceof InKeySetFilter) {
+          throw new TypeError('Expected a predicate without nested event or query-only filters')
+        }
+        if (visited.has(item)) continue // The serializer handles cycles.
+        visited.add(item)
+        if (item instanceof ArrayFilter) {
+          for (const child of item['filters']) pending.push(child)
+        } else if (item instanceof NotFilter) pending.push(item['filter'])
+      }
+    }
+
+    toJSON (name = '') {
+      if (name) throw new TypeError('KeyAssociatedFilter is query-only and must be outermost')
+      this.validate()
+      const key = this.hostKey
+      if (typeof key !== 'string' && typeof key !== 'boolean' && typeof key !== 'bigint' &&
+          !(typeof key === 'number' && Number.isFinite(key) && !Object.is(key, -0) &&
+            (!Number.isInteger(key) || Number.isSafeInteger(key)))) {
+        throw new TypeError('Expected a JSON scalar anchor key')
+      }
+      return { '@class': this['@class'], filter: this.filter, hostKey: key }
     }
   }
 
@@ -958,6 +955,10 @@ export namespace filter {
  * it makes the code more readable.
  */
 export class Filters {
+  /** Restrict an outermost query to the server partition of the given key. */
+  static associatedWith<K> (predicate: filter.Filter, key: K): filter.KeyAssociatedFilter {
+    return new filter.KeyAssociatedFilter(predicate, key)
+  }
 
   /**
    * Return a composite filter representing logical `AND` of all specified

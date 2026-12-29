@@ -14,6 +14,8 @@ export function check (map: NamedMap<number, string | null>, signal: AbortSignal
   const values: AsyncIterable<string | null> = map.streamValues(Filters.always(), options)
   const entries: AsyncIterable<MapEntry<number, string | null>> = map.streamEntries()
   const keys: AsyncIterable<number> = map.streamKeys(undefined, { signal })
+  map.streamEntries(Filters.associatedWith(Filters.always(), 1), options)
+  map.streamKeys(Filters.always().associatedWith(0))
   // @ts-expect-error The keySet RPC has no comparator.
   map.streamKeys(Filters.always(), { comparator: options.comparator })
   return { entries, keys, values }

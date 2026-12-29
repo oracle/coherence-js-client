@@ -119,7 +119,12 @@ export class PofControls {
 
   encode (kind: ControlKind, value: unknown): PofValue {
     switch (kind) {
-      case 'filter': return this.predicate(value)
+      case 'filter':
+        if (exact(value, filter.KeyAssociatedFilter)) {
+          value.validate()
+          return this.visit(value, () => control(200, this.predicate(value['filter'], false), this.key(value.hostKey)))
+        }
+        return this.predicate(value)
       case 'event': return this.eventFilter(value)
       case 'extractor': return exact(value, BinaryQuantIndex) ? this.vectorIndex(value) : this.extract(value)
       case 'processor': return this.process(value)

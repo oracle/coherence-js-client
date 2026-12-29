@@ -43,6 +43,7 @@ import MapLifecycleEvent = event.MapLifecycleEvent
 import RequestStateEvent = event.RequestStateEvent
 import ValueExtractor = extractor.ValueExtractor
 import Filter = filter.Filter
+import KeyAssociatedFilter = filter.KeyAssociatedFilter
 import EntryProcessor = processor.EntryProcessor
 import Comparator = util.Comparator
 import EntrySet = util.EntrySet
@@ -65,6 +66,11 @@ export interface QueryStreamOptions {
 }
 
 type ViewEntry<K, V> = MapEntry<K, V> & { identity: KeyIdentity, valueBytes: Uint8Array }
+
+async function collectAssociated<T> (rows: AsyncIterable<T>, set: LocalSet<T>): Promise<LocalSet<T>> {
+  for await (const row of rows) set.add(row)
+  return set
+}
 
 class FrameRequests<K> extends RequestFactory<K, PofFrame> {
   protected override encodePutValue (value: PofFrame): Buffer {
@@ -1100,6 +1106,7 @@ export class NamedCacheClient<K = any, V = any>
     }
 
     const set = new LocalSet<MapEntry<K, V>>(comp ? new Map() : undefined)
+    if (filter instanceof KeyAssociatedFilter) return collectAssociated(this.streamEntries(filter, { comparator: comp }), set)
     const request = this.requestFactory.entrySet(filter, comp)
     return this.promisify((resolve, reject) => {
       const call = this.client.entrySet(request, this.session.callOptions())
@@ -1135,7 +1142,7 @@ export class NamedCacheClient<K = any, V = any>
       row => {
         const { key, value } = this.decodeEntry(row)
         return { key, value }
-      }, options.signal)
+      }, options.signal, filter instanceof KeyAssociatedFilter ? row => row.getKey_asU8() : undefined)
   }
 
   streamKeys (filter: Filter = Filters.always(), options: Pick<QueryStreamOptions, 'signal'> = {}): AsyncGenerator<K> {
@@ -1144,13 +1151,19 @@ export class NamedCacheClient<K = any, V = any>
     }
     return this.query<BytesValue, K>(
       call => this.client.keySet(this.requestFactory.keySet(filter), call),
-      row => this.decodeKey(row), options.signal)
+      row => this.decodeKey(row), options.signal, filter instanceof KeyAssociatedFilter ? row => row.getValue_asU8() : undefined)
   }
 
   streamValues (filter: Filter = Filters.always(), options: QueryStreamOptions = {}): AsyncGenerator<V> {
+    if (filter instanceof KeyAssociatedFilter) return this.associatedValues(filter, options)
     return this.query<BytesValue, V>(
       call => this.client.values(this.requestFactory.values(filter, options.comparator), call),
       row => this.serializer.deserialize(row.getValue_asU8()), options.signal)
+  }
+
+  private async * associatedValues (predicate: Filter, options: QueryStreamOptions): AsyncGenerator<V> {
+    // Only entries distinguish a repeated v0 callback from equal values under different keys.
+    for await (const entry of this.streamEntries(predicate, options)) yield entry.value
   }
 
   /** @internal A view also needs the original wire identity and value bytes. */
@@ -1161,18 +1174,27 @@ export class NamedCacheClient<K = any, V = any>
         const { key, value } = this.decodeEntry(row)
         const identity = this.keySpace.fromBytes(row.getKey_asU8(), key)
         return { key, value, identity, valueBytes: row.getValue_asU8() }
-      }, signal, true)
+      }, signal, undefined, true)
   }
 
   private async * query<R, T> (open: (options: CallOptions) => ClientReadableStream<R>,
-                               decode: (row: R) => T, signal?: AbortSignal, discardOnError = false): AsyncGenerator<T> {
+                               decode: (row: R) => T, signal?: AbortSignal,
+                               distinctBy?: (row: R) => Uint8Array, discardOnError = false): AsyncGenerator<T> {
     signal?.throwIfAborted()
     const options = this.session.callOptions()
     await this.waitForStream(signal, options.deadline)
     signal?.throwIfAborted()
     if (!this.active) throw new Error('Cache closed while waiting for connection')
+    // v0 can repeat rows for a partition restriction. Retain only those key frames,
+    // leaving ordinary streams and their bounded read-ahead unchanged.
+    const seen = distinctBy && new Set<string>()
     for await (const row of readQuery<R>(open(options), signal, discardOnError)) {
       signal?.throwIfAborted()
+      if (seen && distinctBy) {
+        const id = Buffer.from(distinctBy(row)).toString('base64')
+        if (seen.has(id)) continue
+        seen.add(id)
+      }
       yield decode(row)
     }
   }
@@ -1212,6 +1234,7 @@ export class NamedCacheClient<K = any, V = any>
 
     const keys = self.serializer.format === 'pof' ? new PofKeyMap<K, boolean>(this.keySpace) : undefined
     const set = new LocalSet<K>(keys)
+    if (filter instanceof KeyAssociatedFilter) return collectAssociated(this.streamKeys(filter), set)
     const request = this.requestFactory.keySet(filter)
     return this.promisify((resolve, reject) => {
       const call = self.client.keySet(request, this.session.callOptions())
@@ -1246,6 +1269,7 @@ export class NamedCacheClient<K = any, V = any>
     }
 
     const set = new LocalSet<V>(comparator ? new Map() : undefined)
+    if (filter instanceof KeyAssociatedFilter) return collectAssociated(this.streamValues(filter, { comparator }), set)
     const request = this.requestFactory.values(filter, comparator)
     return this.promisify((resolve, reject) => {
       const call = self.client.values(request, this.session.callOptions())

@@ -79,6 +79,39 @@ describe('Streaming queries', () => {
     })
   }
 
+  for (const method of ['streamKeys', 'streamEntries', 'streamValues']) {
+    it(method + ' drops repeated association callbacks by wire key and preserves the terminal error', async () => {
+      const { cache, call, requests, bytes, entry } = stub(new PofContext())
+      const result = cache[method](Filters.always().associatedWith('anchor'))
+      assert.equal(requests.length, 0)
+      const expected = k => {
+        if (method === 'streamKeys') return k
+        return method === 'streamValues' ? false : { key: k, value: false }
+      }
+      const row = key => method === 'streamKeys' ? bytes(key) : entry(key, false)
+      enqueue(call, row(1), row(1), row(1n), row(1))
+      assert.deepEqual(await result.next(), { value: expected(1), done: false })
+      assert.equal(requests[0].name, method === 'streamKeys' ? 'keySet' : 'entrySet')
+      const failure = new Error('terminal error after a partial partition')
+      call.push(null)
+      call.emit('error', failure)
+      assert.deepEqual(await result.next(), { value: expected(1n), done: false })
+      await assert.rejects(result.next(), e => e === failure)
+    })
+  }
+
+  it('forwards association ordering and cancels the entry RPC when a values consumer stops', async () => {
+    const { cache, call, requests, entry, cancellations } = stub()
+    const query = Filters.always().associatedWith(0)
+    const comparator = new InverseComparator()
+    const result = cache.streamValues(query, { comparator })
+    enqueue(call, entry('a', 0), entry('a', 0), entry('b', 0))
+    assert.deepEqual(await result.next(), { value: 0, done: false })
+    assert.deepEqual(requests[0].request.serializeBinary(), cache.requestFactory.entrySet(query, comparator).serializeBinary())
+    await result.return()
+    assert.equal(cancellations(), 1)
+  })
+
   it('rejects ordering a key set or using unsupported POF controls before dispatch', async () => {
     const { cache, requests } = stub(new PofContext())
     assert.throws(() => cache.streamKeys(undefined, { comparator: new InverseComparator() }), /comparator/)

@@ -21,9 +21,13 @@ HERE = Path(__file__).resolve().parent
 
 def compile_fixture(s2, deps, temp, extras):
     """Regenerate the Java fixtures and independently verify edited Accounts on this classpath."""
-    suites = ["BetweenFixtures", "KeyIdentityFixtures", "TypeFixtures", "FutureFixtures", "UniformFixtures"]
+    suites = ["BetweenFixtures", "KeyIdentityFixtures", "TypeFixtures", "FutureFixtures", "UniformFixtures", "AssociationFixtures"]
     sources = [HERE / (name + ".java") for name in suites]
-    cp = s2.compile_fixture(deps, temp, [*extras, HERE / "EvolutionFixtures.java", *sources])
+    cp = s2.compile_fixture(deps, temp, [*extras, HERE / "AssociationPeer.java", HERE / "EvolutionFixtures.java", *sources])
+    # Keep the exact resource path expected by Python's Java generator.
+    config = Path(temp) / "tests/fixtures/pof/association-pof-config.xml"
+    config.parent.mkdir(parents=True)
+    config.write_bytes((HERE / config.name).read_bytes())
     for script, verifier in [
         ("evolution.js", "EvolutionFixtures"),
         ("future.js", "FutureFixtures"),
@@ -51,6 +55,8 @@ def add_key(s2, temp, *, versionable=False):
         raise ValueError("Missing S1 CompositeKey")
     types = mapping.find("{*}user-type-list")
     types.append(key)
+    routes = ET.parse(HERE / "association-pof-config.xml")
+    types.extend(routes.findall(".//{*}user-type"))
     if versionable:
         # The shared processor fixture is POF-only. Leave Java serialization policy alone.
         namespace = "{http://xmlns.oracle.com/coherence/coherence-pof-config}"
@@ -89,6 +95,23 @@ def measure(s2, members, core, *, include_json_java=False):
         services = ["pof"] if mode == "json" and not include_json_java else ["pof", "java"]
         for service in services:
             s2.measure(members, "js-" + mode, "v0", wire, service, invoke, core)
+
+
+def associations(s2, storage, env):
+    """Let JS inspect actual placement and issue peer writes from the storage JVM."""
+    with subprocess.Popen(["node", HERE / "association-live.js"], text=True, env=env,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
+        try:
+            js = s2.Member(process, "js")
+            command = js.request(None, "ROUTE")
+            while command != "done":
+                reply = storage.request("route " + command, "ROUTE")
+                command = js.request(reply, "ROUTE")
+            if process.wait(timeout=10):
+                raise RuntimeError("JS association checks failed")
+        finally:
+            if process.poll() is None:
+                process.kill()
 
 
 def conformance_tests(core, env, deps):
@@ -144,6 +167,7 @@ def main():
             if args.live:
                 env = dict(os.environ, COHERENCE_SERVER_ADDRESS=f"{s2.HOST}:{port}",
                            S1_MANIFEST=str(args.fixtures.resolve() / "pof/manifest.json"))
+                associations(s2, members[0], env)
                 conformance_tests(core, env, deps)
                 subprocess.run([
                     "node", "node_modules/mocha/bin/mocha.js", "--exit",

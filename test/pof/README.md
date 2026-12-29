@@ -134,6 +134,18 @@ same five CE release lines below, with snapshot build 68 for the new controls.
 | Like 77, Regex 201 | Extractor at 0, pattern at 1. Like writes ignore-case at 2 when true and the escape at 3 when nonzero. |
 | MultiExtractor 54 | Object array of extractors at 0. The projection is an ordered collection. |
 
+The seven [AssociationFixtures](AssociationFixtures.java) controls and their
+[configuration](association-pof-config.xml) come from
+[Python #406](https://github.com/oracle/coherence-py-client/tree/804d12d7c35f865241c0ef72d15075650c1c7a7d/tests/fixtures/pof).
+The fixture runner supplies the generator's original classpath resource and
+registers types 10007 and 10008 only in the temporary S2 configuration.
+[AssociationPeer](AssociationPeer.java) selects collocated and outside keys
+using the service partitioner, then checks actual placement in the target and
+natural partitions with independent partition filters. The [JS driver](association-live.js)
+checks missing and present anchors, equal values under distinct keys, callbacks,
+ordinary and bulk requests, removal and Java reads. Scalar anchors run on both
+stores. The two portable Java key classes use POF storage only.
+
 The same [fixture pin](https://github.com/oracle/coherence-py-client/tree/22cb3099ddfb419274f14eaa0e8188048c7885dd/tests/fixtures/pof)
 supplies `AggregationFixtures.java` and the 22 cases in `AggregationFixtures.hex`.
 They cover 15 supported requests, six result frames and the unsupported QueryRecorder
@@ -236,6 +248,7 @@ The indexed fields follow the corresponding Java class's `writeExternal(PofWrite
 | AlwaysFilter 61, NeverFilter 80, PresentFilter 84 | No fields. Count over filtered entries. |
 | Equals 68, GreaterEquals 69, Greater 70, In 71, IsNotNull 73, IsNull 74, LessEquals 75, Less 76, NotEquals 81 | Extractor at 0 and boxed operand at 1, including explicit null or an In collection. Tested on keys, entries, values and filtered Count. |
 | All 60, And 62, Any 63, Between 64, Or 83, Xor 86, Not 82 | Field 0 is an object array of filters, or a single predicate for Not. Tested with filtered queries and Count. |
+| KeyAssociatedFilter 200 | Outermost query predicate at 0, boxed or portable anchor at 1. |
 | InKeySetFilter 72 | Predicate at 0 and key collection at 1. Tested with string and portable keys. |
 | ExtractorProcessor 95, Count 28 | Extractor at 0 for `invoke` and `invokeAll`. Count has no fields and supports cache, key and filter scopes. |
 | SafeComparator 43, InverseComparator 42 | Optional delegate at 0. Safe writes the null-first flag at 1 when true. |
