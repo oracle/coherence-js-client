@@ -6,7 +6,7 @@
  */
 
 import { Filters } from '../../lib'
-import type { NamedCache, ViewMetrics, ViewOptions, ViewState } from '../../lib'
+import type { NamedCache, ViewListener, ViewMetrics, ViewOptions, ViewState } from '../../lib'
 
 // Compile against the generated public declarations. Do not execute this file.
 export async function check (cache: NamedCache<number, string>, options: ViewOptions): Promise<void> {
@@ -16,7 +16,12 @@ export async function check (cache: NamedCache<number, string>, options: ViewOpt
   const metrics: ViewMetrics = view.metrics
   const value: string | null | undefined = view.get(1)
   const present: boolean = view.has(1)
+  const listener: ViewListener = snapshot => console.log(snapshot.lastCause)
+  view.on('state', listener).once('reset', listener)
   view.on('reset', snapshot => console.log(snapshot.lastCause))
+  view.off('state', listener).removeListener('reset', listener)
+  // @ts-expect-error View listeners receive metrics, not individual entries.
+  view.on('state', (value: string) => console.log(value))
   console.log(state, count, metrics, value, present)
   for await (const row of view) {
     const entry: readonly [number, string | null] = row

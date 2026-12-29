@@ -7,6 +7,7 @@ Each script creates a unique cache, closes its view and cleans up.
 ```sh
 npm run compile
 node_modules/.bin/tsc -p test
+bash bin/test-declarations.sh
 node test/view/example.js
 node --experimental-strip-types test/view/example.mts
 node test/view/churn.js
@@ -14,6 +15,11 @@ node test/view/churn.js
 
 The TypeScript check compiles the example and [consumer assertions](types.ts)
 against the generated declarations. It fails if a prohibited write type-checks.
+The shell script repeats the checks with the Node-only ES2022 library and
+the active Node major's typings. Run it after `npm run compile` on Node 22,
+24 or 26. The build uses Node 22 typings. Locked development aliases for
+24 and 26 let CI check the same declarations against newer event types.
+Neither declaration check needs a server.
 The [live tests](../pof/README.md) exercise disconnects and concurrent writers.
 
 ## Comparing write churn

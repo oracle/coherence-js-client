@@ -31,7 +31,8 @@ export class LiveView<K, V> {
   private readonly signal = this.controller.signal
   private readonly abort?: Disposable
   private worker?: Promise<void>
-  readonly events = new EventEmitter()
+  // Let consumers use their own Node typings' default event map.
+  readonly events: EventEmitter = new EventEmitter()
   private active?: ViewGeneration<K, V>
   private published?: ViewGeneration<K, V>
   private terminal?: 'failed' | 'closed'
