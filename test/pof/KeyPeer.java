@@ -21,6 +21,9 @@ public final class KeyPeer {
     public static void main(String[] args) throws Exception {
         LiveMemberFixture.run((factory, line) -> {
             String[] fields = line.split(" ");
+            if (fields[0].equals("route")) {
+                return AssociationPeer.execute(factory, fields);
+            }
             if (fields.length != 5 || !fields[0].equals("exchange") || !fields[1].startsWith("pof-")) {
                 throw new IllegalArgumentException(line);
             }

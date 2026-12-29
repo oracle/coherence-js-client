@@ -60,6 +60,7 @@ const extractor = value => requests.addIndex(value).getExtractor_asU8()
 
 describe('POF builder compatibility', () => {
   checkBuilders(Filters, predicate, {
+    associatedWith: [[always, 'west'], 200],
     all: [[always, always], 60],
     always: [[], 61],
     any: [[always, always], 63],
@@ -177,7 +178,7 @@ describe('POF builder compatibility', () => {
     const chain = Extractors.chained([Extractors.extract('owner'), bad])
     assert.throws(() => processor(Processors.extract(chain)), /Unsupported POF extractor/)
     assert.throws(() => predicate(Filters.event(Filters.equal(chain, 'x'))), /Unsupported POF extractor/)
-    assert.throws(() => predicate(always.associatedWith('west')), /Unsupported POF filter/)
+    assert.throws(() => predicate(Filters.not(always.associatedWith('west'))), /Unsupported POF filter/)
     assert.throws(() => predicate(new filter.PredicateFilter({ '@class': 'example' })), /Unsupported POF filter/)
     for (const updater of [new updaters.UniversalUpdater('setBalance()'), new updaters.CompositeUpdater('account.setBalance()')]) {
       assert.throws(() => processor(Processors.update(updater, 1n)), /POF property/)

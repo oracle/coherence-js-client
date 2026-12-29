@@ -25,6 +25,9 @@ public final class Peer {
 
     private static String execute(ConfigurableCacheFactory factory, String command) {
         String[] parts = command.split(" ");
+        if (parts[0].equals("route")) {
+            return AssociationPeer.execute(factory, parts);
+        }
         if (parts.length < 3 || !parts[1].matches("(pof|java)-s4-[a-f0-9]+")) {
             throw new IllegalArgumentException(command);
         }

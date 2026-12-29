@@ -168,7 +168,7 @@ for await (const score of scores.streamValues(high, options)) {
 ```
 
 The first read starts one RPC. The iterator uses the gRPC readable's bounded
-buffer and preserves the order and multiplicity of the rows the proxy sends.
+buffer. Ordinary queries preserve the order and multiplicity of the rows the proxy sends.
 A terminal RPC error rejects iteration after earlier rows. Only normal
 exhaustion confirms success. Use `break` to stop early or abort the signal
 to cancel a pending read. The session request deadline includes connection
@@ -176,6 +176,28 @@ readiness. There is no automatic replay.
 
 The existing `keys()`, `entries()` and `values()` methods keep their set
 semantics. Streaming cannot recover rows or errors omitted by an older proxy.
+
+### Associated-key queries
+
+Apply `associatedWith` last to search the partition that holds a key, even when
+the key itself is absent. The server selects the partition. A matching row can
+have any key in that partition.
+
+```js
+const selected = Filters.greater(Extractors.identity(), 10).associatedWith('anchor')
+for await (const { key, value } of scores.streamEntries(selected)) {
+  console.log(key, value)
+}
+```
+
+`Filters.associatedWith(predicate, key)` is equivalent. Use a JSON scalar or a
+[typed POF key](POF.md) with keys, entries or values queries. This restriction
+cannot be nested or used in listeners, views, processors or aggregations.
+
+A v0 proxy can deliver the same key repeatedly for these queries. The client
+keeps one identity per distinct returned key for the duration of the query and
+emits its first row. Associated value queries read entries so `streamValues`
+can preserve equal values under different keys. `values()` keeps its set semantics.
 
 ### Additional POF controls
 

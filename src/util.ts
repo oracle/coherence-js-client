@@ -1101,7 +1101,10 @@ export namespace util {
       return this._serializer
     }
 
-    private control (kind: ControlKind, value: unknown): Buffer {
+    private control (kind: ControlKind, value: unknown, query = false): Buffer {
+      if (!query && value instanceof filter.KeyAssociatedFilter) {
+        throw new TypeError('KeyAssociatedFilter is query-only')
+      }
       return this._serializer.serializeControl
         ? this._serializer.serializeControl(kind, value)
         : this._serializer.serialize(value)
@@ -1259,7 +1262,7 @@ export namespace util {
       const request = new EntrySetRequest()
       this.initRequest(request)
       if (filter) {
-        request.setFilter(this.control('filter', filter))
+        request.setFilter(this.control('filter', filter, true))
       }
       if (comparator) {
         request.setComparator(this.control('comparator', comparator))
@@ -1303,7 +1306,7 @@ export namespace util {
       const request = new KeySetRequest()
       this.initRequest(request)
       if (filter) {
-        request.setFilter(this.control('filter', filter))
+        request.setFilter(this.control('filter', filter, true))
       }
       return request
     }
@@ -1558,7 +1561,7 @@ export namespace util {
       const request = new ValuesRequest()
       this.initRequest(request)
       if (filter) {
-        request.setFilter(this.control('filter', filter))
+        request.setFilter(this.control('filter', filter, true))
       }
       if (comparator) {
         request.setComparator(this.control('comparator', comparator))

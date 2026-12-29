@@ -138,7 +138,7 @@ describe('Native POF request controls', () => {
     const cache = Object.assign(Object.create(NamedCacheClient.prototype), {
       serializer, requestFactory: factory, client: {}, session: {}
     })
-    const bad = gt.associatedWith('west')
+    const bad = Filters.not(gt.associatedWith('west'))
     const multi = Extractors.multi([Extractors.extract('substring()', [2])])
     await assert.rejects(cache.keys(bad), /Unsupported POF/)
     await assert.rejects(cache.entries(bad), /Unsupported POF/)

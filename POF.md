@@ -299,8 +299,13 @@ reproduce its exact bytes, including keys in events and similarity results.
 Ordinary application values remain readable across compatible bindings.
 A mismatch raises `TypeError`. Bulk requests and key restrictions reject
 duplicate POF wire keys. Near-cache reads coalesce repeated identities.
-Java's internal integer decoration stays on the server. Custom association and
-partition routing are unsupported. A `PofFrame` cannot substitute for a typed key.
+For [associated queries](README.md#associated-key-queries), the anchor uses
+the same boxed or registered POF type as a cache key. When a registered Java key
+implements `KeyAssociation` or `PartitionAwareKey`, use its ordinary fields in
+the JS binding. Java determines placement and supplies any internal decoration.
+The [portable routing tests](test/pof/association-live.js) use POF storage.
+Client-side routing methods and pre-decorated keys are unsupported.
+A `PofFrame` cannot substitute for a typed key.
 
 ## Verified operations
 
@@ -384,7 +389,7 @@ An unsupported nested control also fails the enclosing request.
 | Factory | Supported | Missing POF codecs |
 | --- | --- | --- |
 | `Filters` | `all`, `always`, `any`, `between`, `equal`, `event`, `greater`, `greaterEqual`, `in`, `isNotNull`, `isNull`, `less`, `lessEqual`, `never`, `not`, `notEqual`, `present`, `arrayContains`, `arrayContainsAll`, `arrayContainsAny`, `contains`, `containsAll`, `containsAny`, `like`, `regex` | — |
-| Filter composition | `and`, `or`, `xor`, `forKeys` | `associatedWith`, `PredicateFilter` |
+| Filter composition | `and`, `or`, `xor`, `forKeys`, outermost `associatedWith` queries | `PredicateFilter` |
 | `Extractors` | `identity`, `identityCast`, `extract` for properties or no-argument methods, `chained`, `compose`, `andThen`, `multi`, `key`, `pof` | Parameterized extraction |
 | `Processors` | `extract`, `conditionalPut`, `conditionalPutAll`, `conditionalRemove`, `increment`, `multiply`, `nop`, `preload`, `touch`, `update`, `versionedPut`, `versionedPutAll`, `when`, `andThen` | `invokeAccessor`, `invokeMutator`, `script` |
 | `Aggregators` | `average`, `count`, `distinct`, `groupBy`, `max`, `min`, `priority`, `reduce`, `sum`, `top`, `andThen` | `record`, `script` |
