@@ -24,7 +24,7 @@ for (const cacheProtocol of ['v0', 'v1']) for (const format of ['json', 'pof']) 
       assert.equal(await near.get('a'), 7)
       assert.equal(await near.get('b'), 31)
       const misses = near.stats.misses
-      for (const create of [() => [], () => new Set(), function * () {}]) {
+      for (const create of [() => [], () => new Set(), function * () { yield * [] }]) {
         assert.equal((await cache.invokeAll(create(), P.conditionalPut(Filters.always(), 42))).size, 0)
         assert.equal((await cache.invokeAll(create(), P.extract())).size, 0)
         assert.equal(await cache.aggregate(create(), A.count()), 0)

@@ -10,7 +10,7 @@ const { Aggregators: A, Extractors: E, Filters, Processors: P, util } = require(
 const { PofContext } = require('../lib/pof-context')
 const { fixture } = require('./near/fixture')
 
-const empty = [() => [], () => new Set(), function * () {}]
+const empty = [() => [], () => new Set(), function * () { yield * [] }]
 
 for (const serializer of [new util.JSONSerializer(), new PofContext()]) {
   describe(serializer.format + ' explicit empty selectors', () => {
@@ -52,7 +52,7 @@ for (const serializer of [new util.JSONSerializer(), new PofContext()]) {
       const { cache } = fixture(serializer)
       cache.client.invokeAll = assert.fail
       let iterations = 0
-      const once = { * [Symbol.iterator] () { assert.equal(++iterations, 1) } }
+      const once = { * [Symbol.iterator] () { assert.equal(++iterations, 1); yield * [] } }
       assert.equal((await cache.invokeAll(once, P.nop())).size, 0)
       if (serializer.format === 'json') {
         await assert.rejects(cache.aggregate([], A.longSum(E.identity())), /require POF/)

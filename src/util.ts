@@ -879,25 +879,21 @@ export namespace util {
     aggregate<R = any> (kfa: Iterable<K> | filter.Filter | aggregator.EntryAggregator<K, V, R>, agent?: aggregator.EntryAggregator<K, V, R>, preserveEmptyKeys = false): AggregateRequest {
       const request = new AggregateRequest()
       this.initRequest(request)
-      if (agent) {
-        // Two args invocation
-        request.setAggregator(this.control('aggregator', agent))
-        const recording = this._serializer.format === 'pof' && agent instanceof aggregator.QueryRecorder
-        if (kfa instanceof filter.Filter) {
-          request.setFilter(this.control(recording ? 'recordFilter' : 'filter', kfa))
-        } else {
-          if (recording) throw new TypeError('POF QueryRecorder does not support explicit keys')
-          const encode = batchKeyEncoder(this._serializer)
-          for (const key of (kfa as Iterable<K>)) request.addKeys(encode(key))
-          // v0 cannot distinguish no keys from an explicitly empty selection.
-          // Let the server evaluate the aggregate's real empty-input result.
-          if (!preserveEmptyKeys && request.getKeysList().length === 0) {
-            request.setFilter(this.control('filter', filter.NeverFilter.INSTANCE))
-          }
-        }
-      } else {
-        // One arg invocation
-        request.setAggregator(this.control('aggregator', kfa))
+      request.setAggregator(this.control('aggregator', agent ?? kfa))
+      if (!agent) return request
+
+      const recording = this._serializer.format === 'pof' && agent instanceof aggregator.QueryRecorder
+      if (kfa instanceof filter.Filter) {
+        request.setFilter(this.control(recording ? 'recordFilter' : 'filter', kfa))
+        return request
+      }
+      if (recording) throw new TypeError('POF QueryRecorder does not support explicit keys')
+      const encode = batchKeyEncoder(this._serializer)
+      for (const key of (kfa as Iterable<K>)) request.addKeys(encode(key))
+      // v0 cannot distinguish no keys from an explicitly empty selection.
+      // Let the server evaluate the aggregate's real empty-input result.
+      if (!preserveEmptyKeys && request.getKeysList().length === 0) {
+        request.setFilter(this.control('filter', filter.NeverFilter.INSTANCE))
       }
 
       return request
