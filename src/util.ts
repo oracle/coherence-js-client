@@ -876,7 +876,7 @@ export namespace util {
      * This can either be called with a single argument like `aggregate(EntryAggregator)` or like
      * `aggregate(Iterable<K> | Filter<V>, Aggregator)`
      */
-    aggregate<R = any> (kfa: Iterable<K> | filter.Filter | aggregator.EntryAggregator<K, V, R>, agent?: aggregator.EntryAggregator<K, V, R>): AggregateRequest {
+    aggregate<R = any> (kfa: Iterable<K> | filter.Filter | aggregator.EntryAggregator<K, V, R>, agent?: aggregator.EntryAggregator<K, V, R>, preserveEmptyKeys = false): AggregateRequest {
       const request = new AggregateRequest()
       this.initRequest(request)
       if (agent) {
@@ -889,6 +889,11 @@ export namespace util {
           if (recording) throw new TypeError('POF QueryRecorder does not support explicit keys')
           const encode = batchKeyEncoder(this._serializer)
           for (const key of (kfa as Iterable<K>)) request.addKeys(encode(key))
+          // v0 cannot distinguish no keys from an explicitly empty selection.
+          // Let the server evaluate the aggregate's real empty-input result.
+          if (!preserveEmptyKeys && request.getKeysList().length === 0) {
+            request.setFilter(this.control('filter', filter.NeverFilter.INSTANCE))
+          }
         }
       } else {
         // One arg invocation

@@ -8,7 +8,7 @@ const assert = require('node:assert/strict')
 const { once } = require('node:events')
 const { afterEach, describe, it } = require('mocha')
 const grpc = require('@grpc/grpc-js')
-const { Session, event, Processors, Extractors } = require('../lib')
+const { Session, event, Processors, Extractors, Aggregators, Filters } = require('../lib')
 const { bindings, pack, unpack } = require('../lib/v1/protocol')
 
 const ns = 'coherence.cache.v1.'
@@ -71,6 +71,29 @@ describe('CacheService protocol 1', function () {
     server?.forceShutdown()
     server = session = listener = undefined
   })
+
+  for (const format of ['json', 'pof']) {
+    it('preserves empty aggregate keys and completes empty processors locally on ' + format, async () => {
+      const selections = []
+      await start(rpc => {
+        assert.equal(rpc.type, 'Aggregate')
+        const request = unpack(ns + 'ExecuteRequest', rpc.message)
+        selections.push(request.keys)
+        success(rpc, bytes(cache.getSerializer().serialize(0)))
+      }, { format })
+      assert.equal((await cache.invokeAll([], Processors.nop())).size, 0)
+      assert.deepEqual(received, [])
+      assert.equal(await cache.aggregate([], Aggregators.count()), 0)
+      assert.equal(await cache.aggregate(Aggregators.count()), 0)
+      assert.equal(await cache.aggregate(['one'], Aggregators.count()), 0)
+      assert.deepEqual(selections[0].keys.values, [])
+      assert.equal(selections[0].filter, undefined)
+      const codec = cache.getSerializer()
+      const always = format === 'pof' ? codec.serializeControl('filter', Filters.always()) : codec.serialize(Filters.always())
+      assert.deepEqual(selections[1].filter, always)
+      assert.deepEqual(selections[2].keys.values, [cache.getSerializer().serialize('one')])
+    })
+  }
 
   it('retains v0 as the default and rejects unknown choices', async () => {
     assert.throws(() => new Session({ cacheProtocol: 'automatic' }), /cacheProtocol/)

@@ -183,7 +183,10 @@ describe('Local near-cache mutations without listener assistance', () => {
     stream.emit('end')
     await keys
     assert.equal(front.stats.residentEntries, 1)
-    for (const args of [[Filters.always(), proc], [proc], [[], proc]]) {
+    assert.equal((await cache.invokeAll([], proc)).size, 0)
+    assert.equal(front.stats.residentEntries, 1)
+    assert.equal(await front.get('b'), 2)
+    for (const args of [[Filters.always(), proc], [proc]]) {
       const done = cache.invokeAll(...args)
       assert.equal(front.stats.residentEntries, 0)
       await fill(front, single, 'b', 4)

@@ -194,6 +194,7 @@ def conformance_tests(core, env, deps):
     files.append("test/pof/view-options-live-tests.js")
     files.extend(["test/pof/continuous-aggregation-live-tests.js", "test/pof/cache-v1-live-tests.js"])
     files.append("test/pof/bulk-key-live-tests.js")
+    files.append("test/pof/empty-selector-live-tests.js")
     files.extend(["test/pof/opaque-live-tests.js", "test/pof/numeric-live-tests.js"])
     files.extend(["test/pof/readers-live-tests.js", "test/pof/extend-live-tests.js"])
     if fixed and limit_pages(deps):

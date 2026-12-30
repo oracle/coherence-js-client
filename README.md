@@ -1149,6 +1149,10 @@ await map.aggregate(Filters.greater('age', 40), Aggregators.count())
 // 2
 ```
 
+An explicitly empty key iterable selects no entries: `map.aggregate([], Aggregators.count())`
+returns zero, while other aggregators retain their server-defined empty result. To aggregate
+the whole cache, omit the key selector or use `Filters.always()`.
+
 ##### Continuous aggregation
 
 When you read the same aggregate repeatedly, you can ask Coherence to
@@ -1226,6 +1230,10 @@ await map.invoke('0001', Processors.update('age', 100))
 await map.get('0001')
 // the value will reflect the new age value
 ```
+
+`map.invokeAll([], processor)` returns an empty map locally after validating the request.
+It does not invoke the processor or invalidate near readers. Use `map.invokeAll(processor)`
+or `Filters.always()` to process all entries; an empty key iterable is not an all-entry selector.
 
 ### Events
 
