@@ -10,7 +10,8 @@ import { aggregator } from './aggregators'
 import { extractor } from './extractors'
 import { filter } from './filters'
 import { checkNumber, JsonIntegerKey, reviveKeyNumber } from './json-key'
-import { deserializeKey, serializeKey } from './key-identity'
+import { deserializeKey, serializeKey, validateJsonKey } from './key-identity'
+import { isDeepStrictEqual } from 'node:util'
 import { BinaryQuantIndex } from './vectors'
 import {
   AddIndexRequest,
@@ -250,7 +251,7 @@ export namespace util {
     /**
      * Constructs a new `LocalSet`.
      *
-     * @param sizeOrIndex  initial bucket count or an index preserving server order or POF key identity
+     * @param sizeOrIndex  initial bucket count or an index preserving server order or wire key identity
      * @param iterable
      */
     constructor (sizeOrIndex: number | Map<T, boolean> = 32, iterable?: Iterable<T>) {
@@ -886,7 +887,7 @@ export namespace util {
           request.setFilter(this.control(recording ? 'recordFilter' : 'filter', kfa))
         } else {
           if (recording) throw new TypeError('POF QueryRecorder does not support explicit keys')
-          const encode = this.batchKeyEncoder()
+          const encode = batchKeyEncoder(this._serializer)
           for (const key of (kfa as Iterable<K>)) request.addKeys(encode(key))
         }
       } else {
@@ -1001,8 +1002,11 @@ export namespace util {
     getAll (keys: Iterable<K>): GetAllRequest {
       const request = new GetAllRequest()
       this.initRequest(request)
-      const encode = this.batchKeyEncoder()
-      for (const key of keys) request.addKey(encode(key))
+      const encode = batchKeyEncoder(this._serializer, true)
+      for (const key of keys) {
+        const bytes = encode(key)
+        if (bytes) request.addKey(bytes)
+      }
 
       return request
     }
@@ -1052,7 +1056,7 @@ export namespace util {
       const request = new InvokeAllRequest()
       this.initRequest(request)
       if (isIterableType(keysOrFilter)) {
-        const encode = this.batchKeyEncoder()
+        const encode = batchKeyEncoder(this._serializer)
         for (const key of keysOrFilter) request.addKeys(encode(key))
       } else {
         request.setFilter(this.control('filter', keysOrFilter))
@@ -1097,7 +1101,7 @@ export namespace util {
     putAll(map: Map<K, V>): PutAllRequest {
       const request = new PutAllRequest()
       this.initRequest(request)
-      const encode = this.batchKeyEncoder()
+      const encode = batchKeyEncoder(this._serializer)
       map.forEach((value, key) => {
         const e = new Entry()
         e.setKey(encode(key))
@@ -1111,19 +1115,6 @@ export namespace util {
 
     private encodeKey (key: K): Buffer {
       return serializeKey(this._serializer, key)
-    }
-
-    private batchKeyEncoder (): (key: K) => Buffer {
-      const seen = this._serializer.format === 'pof' ? new Set<string>() : undefined
-      return key => {
-        const bytes = this.encodeKey(key)
-        if (seen) {
-          const id = bytes.toString('base64')
-          if (seen.has(id)) throw new TypeError('Duplicate POF wire key')
-          seen.add(id)
-        }
-        return bytes
-      }
     }
 
     /** @internal Encoded views override only the put and putAll value field. */
@@ -1453,6 +1444,23 @@ export namespace util {
     abstract replace(object: any): any
   }
 
+  /** Only JSON getAll can coalesce repeated keys. Mutations must have a unique target. */
+  function batchKeyEncoder (serializer: Serializer): (key: unknown) => Buffer
+  function batchKeyEncoder (serializer: Serializer, read: true): (key: unknown) => Buffer | undefined
+  function batchKeyEncoder (serializer: Serializer, read = false) {
+    const seen = new Set<string>()
+    return (key: unknown) => {
+      const bytes = serializeKey(serializer, key)
+      const id = bytes.toString('base64')
+      if (seen.has(id)) {
+        if (read && serializer.format === 'json') return undefined
+        throw new TypeError('Duplicate ' + serializer.format.toUpperCase() + ' wire key')
+      }
+      seen.add(id)
+      return bytes
+    }
+  }
+
   /**
    * A Serializer implementation supporting `JSON` as payload format.
    */
@@ -1481,12 +1489,44 @@ export namespace util {
       return this.encode(obj, this._replace)
     }
 
-    /** @internal Validate numeric keys before JSON.stringify can round or coerce them. */
+    /** @internal Validate embedded keys too, even in a nested filter or processor. */
+    serializeControl (_kind: ControlKind, control: unknown): Buffer {
+      return this.encode(control, (name, value) => {
+        // InKeySetFilter.toJSON has already converted the Set to an array.
+        const type = value?.['@class']
+        if (type === 'filter.InKeySetFilter') {
+          const encode = batchKeyEncoder(this)
+          for (const key of value.keys) encode(key)
+        } else if (type === 'processor.ConditionalPutAll' || type === 'processor.VersionedPutAll') {
+          const encode = batchKeyEncoder(this)
+          for (const { key } of value.entries.entries) encode(key)
+        }
+        return this._replace(name, value)
+      })
+    }
+
+    /** @internal Check descriptors before stringify can omit fields or invoke getters. */
     serializeKey (key: unknown): Buffer {
-      return this.encode(key, (name, value) => {
+      if (key == null) throw new TypeError('Missing key')
+      let handled = false
+      validateJsonKey(key, object => {
+        if (object instanceof Decimal && !object.isFinite()) throw new TypeError('Non-finite JSON decimal key')
+        for (const handler of JSONSerializer.typeHandlers.values()) {
+          if (handler.handles(object)) {
+            handled = true
+            return true
+          }
+        }
+        return false
+      })
+      const bytes = this.encode(key, (name, value) => {
         checkNumber(value)
         return this._replace(name, value)
       })
+      if (handled && !isDeepStrictEqual(this.deserializeKey(bytes), key)) {
+        throw new TypeError('JSON key handler does not round-trip the original key')
+      }
+      return bytes
     }
 
     private encode (obj: any, replace: (key: string, value: any) => any): Buffer {

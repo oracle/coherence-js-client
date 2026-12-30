@@ -99,28 +99,22 @@ describe('Invalidating near cache', () => {
     await near.close()
   })
 
-  it('bypasses unstable JSON keys and invalidates equivalent Unicode spellings', async () => {
+  it('rejects lossy JSON keys before any fill and invalidates equivalent Unicode spellings', async () => {
     const { cache, single, bulk, change } = fixture()
     const near = await cache.near()
-    const key = new Date(0)
-    for (const i of [1, 2]) {
-      const read = near.get(key)
-      single.at(-1).found(i)
-      assert.equal(await read, i)
+    for (const key of [new Date(0), { id: 1, tenant: undefined }]) {
+      await assert.rejects(near.get(key), /JSON key/)
+      await assert.rejects(near.getAll(['stable', key]), /JSON key/)
     }
+    assert.equal(single.length + bulk.length, 0)
     const initial = near.get('🥁')
-    single[2].found(3)
+    single[0].found(3)
     assert.equal(await initial, 3)
-    const mixed = near.getAll(['🥁', key])
-    assert.deepEqual(bulk[0].keys, [key.toISOString()])
-    bulk[0].data(key.toISOString(), 4)
-    bulk[0].end()
-    assert.equal((await mixed).get('🥁'), 3)
     change('🥁', 'update', Buffer.from('\x15"\\ud83e\\udd41"'))
     const fresh = near.get('🥁')
-    single[3].found(5)
+    single[1].found(5)
     assert.equal(await fresh, 5)
-    assert.equal(near.stats.bypasses, 3)
+    assert.equal(near.stats.bypasses, 0)
     assert.equal(near.stats.misses, 2)
     await near.close()
   })
@@ -323,12 +317,16 @@ describe('Invalidating near cache', () => {
     await near.close()
   })
 
-  it('aborts one reader including shared fills and direct JSON bypasses', async () => {
+  it('aborts one reader including shared fills and reads bypassing during gaps', async () => {
     const { cache, single, bulk, listeners } = fixture()
     const controller = new AbortController()
     const first = await cache.near({ signal: controller.signal })
     const other = await cache.near()
-    const pending = [first.get('a'), first.get('a'), first.get(new Date(0)), first.getAll([new Date(0)])]
+    const pending = [first.get('a'), first.get('a')]
+    // Suspend only the first reader while its original fill is outstanding.
+    const [listener] = listeners
+    listener.emit(RESET)
+    pending.push(first.get('b'), first.getAll(['c']))
     const checks = pending.map(read => assert.rejects(read, /closed/))
     const sibling = other.get('a')
     assert.equal(single.length, 3)

@@ -11,7 +11,7 @@ import { Filters } from './filters'
 import type { KeyIdentity, KeySpace } from './key-identity'
 import type { NamedCacheClient } from './named-cache-client'
 import { NearLoader, NearStore } from './near-store'
-import { PofKeyMap } from './pof-key-map'
+import { WireKeyMap } from './wire-key-map'
 
 /** All limits are independent, positive integers. */
 export interface NearCacheOptions {
@@ -121,7 +121,7 @@ export class NearCacheGroup {
 /** @internal The cache owns the event stream. This handle owns one listener. */
 export async function openNear<K, V, T> (
   cache: NamedCacheClient<K, V>, lifecycle: EventEmitter, group: NearCacheGroup,
-  load: NearLoader<T>, options: NearCacheOptions = {}, bypass?: Pick<NamedCacheClient<K, T>, 'getAll' | 'getOrDefault'>
+  load: NearLoader<T>, options: NearCacheOptions = {}
 ): Promise<NearCache<K, T>> {
   const signal = options.signal
   signal?.throwIfAborted()
@@ -191,21 +191,9 @@ export async function openNear<K, V, T> (
     throw error
   }
 
-  function identity (key: K): KeyIdentity | undefined {
-    try {
-      return cache.keySpace.fromKey(key)
-    } catch (error) {
-      if (!bypass) throw error
-      return undefined
-    }
-  }
-
   async function getOrDefault (key: K, fallback: T | null): Promise<T | null> {
     check()
-    const id = identity(key)
-    if (!id) {
-      return store.bypass(1, () => bypass!.getOrDefault(key, fallback))
-    }
+    const id = cache.keySpace.fromKey(key)
     const value = (await store.read(new Set([id]), false)).get(id)
     return value ? value.read() : fallback
   }
@@ -213,16 +201,9 @@ export async function openNear<K, V, T> (
   async function getAll (keys: Iterable<K>): Promise<Map<K, T>> {
     check()
     const ids = new Set<KeyIdentity>()
-    const skipped: K[] = []
-    for (const key of keys) {
-      const id = identity(key)
-      if (id) ids.add(id)
-      else skipped.push(key)
-    }
-    const [rows, result] = await Promise.all([
-      store.read(ids, true),
-      skipped.length ? store.bypass(skipped.length, () => bypass!.getAll(skipped)) : new PofKeyMap<K, T>(cache.keySpace)
-    ])
+    for (const key of keys) ids.add(cache.keySpace.fromKey(key))
+    const rows = await store.read(ids, true)
+    const result = new WireKeyMap<K, T>(cache.keySpace)
     for (const [id, value] of rows) result.set(cache.keySpace.decode<K>(id), value.read())
     return result
   }

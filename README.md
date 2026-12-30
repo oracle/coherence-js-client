@@ -65,7 +65,7 @@ using `25.03` if intentionally using `java.math.BigInteger` or `java.math.BigDec
 | java.math.BigInteger | BigInt (ECMA standard)                                           |
 | java.math.BigDecimal | Decimal ([decimal.js](https://www.npmjs.com/package/decimal.js)) |
 
-### Large JSON integer keys
+### JSON key identity
 
 Use `new JsonIntegerKey(9007199254740993n)` for a bare JSON integer outside
 the safe JavaScript `number` range. The key decoder returns this immutable
@@ -79,6 +79,25 @@ are rejected. For example, `9007199254740993` has already been rounded by
 JavaScript before the client sees it. Supply the integer literal with the
 `n` suffix to the constructor. Large integer keys use the existing full
 filtered repair scan in continuous views.
+
+`getAll` and `invokeAll` return maps that look up JSON keys by their serialized
+content. A fresh `{ id: 1, tenant: 'east' }` finds the same entry as the original
+object. Field order matters. String escapes and whitespace between tokens
+can differ. The keys `true`, `1`, `'1'` and `1n` remain distinct.
+
+`getAll` coalesces repeated JSON keys, including on a near reader.
+`setAll`, explicit key lists for processors and aggregators, and key sets
+in filters reject duplicate serialized keys before dispatch. The client can
+only check entries still present in the supplied JavaScript collection.
+Duplicate, unrequested or lossy rows reject a bulk result. A failed reply
+does not populate the near cache. Rejecting a response cannot undo a
+processor that ran on the server.
+
+Use plain JSON data or a registered handler that round-trips every key
+field. A key with an undefined property, a getter, an array hole or an
+unpaired surrogate is rejected. Near readers apply the same checks as
+direct reads. If the intended key is an ISO date string, pass
+`date.toISOString()` explicitly. Ordinary JSON values are unaffected.
 
 Keep the key serializer consistent across readers and writers. When
 a proxy converts POF Integer 1 and Long 1 to JSON, both can arrive as the
@@ -731,8 +750,8 @@ The example shows the defaults. Limits are positive integers.
 - The least recently used entries leave when either resident limit is reached.
   For typed reads, `maxBytes` counts the ASCII key identity (cache prefix plus base64) and
   encoded value bytes. Encoded POF handles count the two wire frames instead. Oversized rows are served without retention. Returned
-  values are decoded separately for each caller. JSON keys without a stable
-  wire identity bypass the near cache.
+  values are decoded separately for each caller. See [JSON key identity](#json-key-identity)
+  for key validation rules.
 - `maxInFlight` limits the number of keys in active fills per handle. Larger
   bulk reads run in batches. The resident budget excludes outstanding requests,
   caller results and JavaScript object overhead.
@@ -763,8 +782,8 @@ The example shows the defaults. Limits are positive integers.
 Each read of `near.stats` returns an immutable snapshot for this handle.
 `hits` and `misses` count eligible lookups per key, deduplicating stable
 keys within a bulk request. Joining an outstanding load counts as a miss.
-`bypasses` counts reads during gaps and overlapping writes, plus JSON keys
-without stable identities. These reads do not count as misses.
+`bypasses` counts reads during gaps and overlapping writes.
+These reads do not count as misses.
 `evictions`, `expirations` and `invalidations` count resident entries
 removed by capacity, local TTL and invalidation respectively. Discarding
 a pending fill does not count as a removal. `residentEntries` and
