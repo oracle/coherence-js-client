@@ -306,6 +306,21 @@ limits. Other bytes, including the enclosing type IDs, versions and unread
 properties, remain unchanged. These are local edits. A subsequent cache set
 replaces the entire value and can race another writer.
 
+### Opaque future fields
+
+`PofFrame` also validates and preserves uniform application-record and decimal
+containers and the 16 raw bytes of Java `RawQuad`. These forms can remain in
+unread future fields while an older registered reader changes a known property.
+Their declared types, decimal widths and scales, sparse holes and raw bits stay
+unchanged. Encoding the edited record rechecks the combined byte, element and
+depth limits, including its known fields.
+
+This is wire preservation, not a new typed value API. Reading these forms as
+application values still fails, including an empty container with an unsupported
+declaration. Cache-key eligibility and graph support are unchanged. References
+inside ordinary records remain invalid. Flat evolvable bindings still require a
+newer data version before retaining unknown suffix properties.
+
 ### Explicit record graphs
 
 Use `pof.encodeGraph` and `pof.decodeGraph` only when the other endpoint

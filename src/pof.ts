@@ -36,6 +36,9 @@ export type PofValue =
   | { type: 'Binary', value: Uint8Array }
   | { type: 'byte[]', value: Uint8Array }
   | { type: 'RawArray', width: 4 | 8, value: Uint8Array }
+  // Validated wire forms without an application representation. They may be
+  // retained in unread properties, but never materialized as typed values.
+  | { type: 'Opaque', tag: number, payload: Uint8Array }
   | { type: 'boolean[]', value: readonly boolean[] }
   | { type: 'char[]', value: string }
   | { type: 'short[]' | 'int[]', value: readonly number[] }
@@ -78,6 +81,7 @@ const seven = BigInt(7)
 /** One budget per root, shared by all nested containers. */
 class Budget {
   private remaining: number
+  private deepest = 0
 
   constructor (protected readonly limits: PofLimits) {
     this.remaining = limits.maxElements
@@ -94,7 +98,11 @@ class Budget {
     if (depth > this.limits.maxDepth) {
       throw new RangeError('POF nesting limit exceeded')
     }
+    this.deepest = Math.max(this.deepest, depth)
   }
+
+  get usedElements (): number { return this.limits.maxElements - this.remaining }
+  get usedDepth (): number { return this.deepest }
 }
 
 function checkIndex (n: number, previous?: number): void {
@@ -370,6 +378,19 @@ class Writer extends Budget {
     }
   }
 
+  private opaque (v: Extract<PofValue, { type: 'Opaque' }>, depth: number): void {
+    if (this.identities) throw new TypeError('Opaque POF values are unsupported in graphs')
+    // Never trust a caller-provided node or cached limits. Charge the entire
+    // payload together with the known fields and surrounding containers.
+    const reader = new Reader(v.payload, this.limits)
+    reader.readOpaque(v.tag)
+    this.count(reader.usedElements)
+    this.checkDepth(depth + reader.usedDepth)
+    this.packed(v.tag)
+    const at = this.reserve(v.payload.length)
+    this.buffer.set(v.payload, at)
+  }
+
   private value (v: PofValue, depth: number, declared?: UniformType): void {
     this.checkDepth(depth)
     if (declared !== undefined && v.type !== declared) {
@@ -388,6 +409,7 @@ class Writer extends Budget {
         this.packed(v.unscaled, 128)
         return this.packed(v.scale)
       case 'RawArray': return this.octets(v.type, v.value, v.width)
+      case 'Opaque': return this.opaque(v, depth)
       case 'byte[]': return this.octets(v.type, v.value)
       case 'Date':
         this.packed(Tag.Date)
@@ -450,6 +472,7 @@ class Reader extends Budget {
   private offset = 0
   private readonly buffer: Buffer
   private identities?: WireRecord[]
+  private opaqueNesting = 0
 
   constructor (input: Uint8Array, limits: PofLimits, private readonly resultKeys?: Map<PofValue, Uint8Array>) {
     super(limits)
@@ -469,6 +492,28 @@ class Reader extends Budget {
     if (expected && root.type !== expected) throw new Error('Unexpected POF root type')
     if (this.offset !== this.buffer.length) throw new Error('Trailing bytes after POF root')
     return root
+  }
+
+  readOpaque (tag: number): void {
+    const value = this.value(tag, 0)
+    if (value.type !== 'Opaque' || this.offset !== this.buffer.length) {
+      throw new TypeError('Invalid opaque POF payload')
+    }
+  }
+
+  private opaqueDeclaration (tag: number): boolean {
+    return !this.identities && (tag >= 1000 || tag === Tag.Quad ||
+      tag === Tag.Decimal32 || tag === Tag.Decimal64 || tag === Tag.Decimal128)
+  }
+
+  private opaque (tag: number, start: number, scan: () => unknown): PofValue {
+    if (this.identities) throw new TypeError('Opaque POF values are unsupported in graphs')
+    this.opaqueNesting++
+    try { scan() } finally { this.opaqueNesting-- }
+    const payload = this.buffer.subarray(start, this.offset)
+    // Nested nodes are discarded by the outer scan. Own the returned bytes
+    // once, without copying a large nested payload at every nesting level.
+    return { type: 'Opaque', tag, payload: this.opaqueNesting ? payload : Buffer.from(payload) }
   }
 
   graph (): WireRecord {
@@ -615,24 +660,48 @@ class Reader extends Budget {
     return Array.from({ length }, () => this.value(tag, depth + 1))
   }
 
-  private uniformMap (tag: number, depth: number): UniformMapNode {
+  private uniformMap (tag: number, depth: number): PofValue {
+    const start = this.offset
     const keyTag = this.int()
-    const keyType = uniformType(keyTag)
+    const opaqueKey = this.opaqueDeclaration(keyTag)
+    const keyType = opaqueKey ? undefined : uniformType(keyTag)
     const valueTag = tag === Tag.UniformMap ? this.int() : undefined
-    const valueType = valueTag === undefined ? undefined : uniformType(valueTag)
+    const opaqueValue = valueTag !== undefined && this.opaqueDeclaration(valueTag)
+    const valueType = valueTag === undefined || opaqueValue ? undefined : uniformType(valueTag)
+    if (opaqueKey || opaqueValue) {
+      return this.opaque(tag, start, () => {
+        const length = this.length(2)
+        const seen = new Set()
+        for (let i = 0; i < length; i++) {
+          const begin = this.offset
+          const key = this.value(keyTag, depth + 1)
+          if (keyType !== undefined) checkUniformKey(seen, key, keyType)
+          else {
+            const identity = this.buffer.subarray(begin, this.offset).toString('base64')
+            if (seen.has(identity)) throw new TypeError('Duplicate uniform POF map key')
+            seen.add(identity)
+          }
+          this.value(valueTag ?? this.int(), depth + 1)
+        }
+      })
+    }
     const length = this.length(2)
     const seen = new Set()
     const value: [PofValue, PofValue][] = []
     for (let i = 0; i < length; i++) {
       const key = this.value(keyTag, depth + 1)
-      checkUniformKey(seen, key, keyType)
+      checkUniformKey(seen, key, keyType!)
       value.push([key, this.value(valueTag ?? this.int(), depth + 1)])
     }
-    return { type: 'UniformMap', keyType, valueType, value }
+    return { type: 'UniformMap', keyType: keyType!, valueType, value }
   }
 
   private uniformArray (depth: number): PofValue {
+    const start = this.offset
     const kind = this.int()
+    if (this.opaqueDeclaration(kind)) {
+      return this.opaque(Tag.UniformArray, start, () => this.elements(kind, this.length(), depth))
+    }
     if (kind === Tag.Octet) return { type: 'byte[]', value: Buffer.from(this.bytes()) }
     const length = this.length()
     switch (kind) {
@@ -668,6 +737,10 @@ class Reader extends Budget {
 
   private sparse (depth: number, tag?: number): PofValue {
     const elementType = tag === undefined ? undefined : uniformType(tag)
+    return { type: 'SparseArray', ...this.sparseFields(depth, tag), elementType }
+  }
+
+  private sparseFields (depth: number, tag?: number): { size: number, fields: [number, PofValue][] } {
     const size = this.int()
     this.count(size)
     const fields: [number, PofValue][] = []
@@ -677,7 +750,7 @@ class Reader extends Budget {
       fields.push([i, this.value(tag ?? this.int(), depth + 1)])
       last = i
     }
-    return { type: 'SparseArray', size, fields, elementType }
+    return { size, fields }
   }
 
   // Java writes raw float[] and long[] with an octet tag but a word count.
@@ -730,6 +803,7 @@ class Reader extends Budget {
       case Tag.NaN: return { type: 'Compact', value: Number.NaN }
       case Tag.Boolean: return { type: 'Boolean', value: this.boolean() }
       case Tag.BigInteger: return { type: 'BigInteger', value: this.packed(128) }
+      case Tag.Quad: return this.opaque(tag, this.offset, () => this.take(16))
       case Tag.Date: return this.date()
       case Tag.Time: return this.time()
       case Tag.Timestamp: return new Timestamp(this.date(), this.time())
@@ -750,9 +824,18 @@ class Reader extends Budget {
       case Tag.Char: return { type: 'Char', value: this.character() }
       case Tag.Binary: return { type: 'Binary', value: Buffer.from(this.bytes()) }
       case Tag.UniformArray: return this.uniformArray(depth)
-      case Tag.UniformSparseArray: return this.sparse(depth, this.int())
-      case Tag.UniformCollection: {
+      case Tag.UniformSparseArray: {
+        const start = this.offset
         const kind = this.int()
+        return this.opaqueDeclaration(kind)
+          ? this.opaque(tag, start, () => this.sparseFields(depth, kind)) : this.sparse(depth, kind)
+      }
+      case Tag.UniformCollection: {
+        const start = this.offset
+        const kind = this.int()
+        if (this.opaqueDeclaration(kind)) {
+          return this.opaque(tag, start, () => this.elements(kind, this.length(), depth))
+        }
         return { type: 'UniformCollection', elementType: uniformType(kind), value: this.elements(kind, this.length(), depth) }
       }
       case Tag.UniformKeysMap: case Tag.UniformMap: return this.uniformMap(tag, depth)

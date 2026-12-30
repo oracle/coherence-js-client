@@ -542,3 +542,23 @@ for keys `a` and `b`. Each JSON line records the actual gRPC request and respons
 hex. The hex includes one external framing byte. A zero-length previous value means no mapping.
 Compare the final entries with a Java reader after sampling the counters. Only server-side
 measurements establish which operations avoided conversion.
+
+## Opaque future-field controls
+
+`OpaqueFixtures.java` and `OpaqueFixtures.hex` are unchanged from
+[Go #267 at 904d545](https://github.com/oracle/coherence-go-client/tree/904d545bea1d9a7651e51eef6c576fa0fa1913b9/test/pof).
+The Java source SHA-256 is `1bb51d5baa42bd9dcd5fba00b77437f7e388229e806e562dc98224558b6a9045`;
+the ten-frame file is `06dec579758fb9216fdc7f444a4a34e6b6c2b8850a042716cbd16b85affe52f9`.
+
+The conformance runner regenerates these frames and independently checks ten
+local field edits with Java. `OpaqueEvolution.java` uses the same Holder and Item
+classes at data version 1 to check ten additional typed edits. This keeps JS's
+existing rule that a flat binding retains unknown properties only from a newer
+version. No shared fixture bytes or schema acceptance rules change.
+
+The unit tests cover truncated and malformed payloads, duplicate uniform map
+keys, owned raw bits, graph and typed API boundaries, sparse holes and combined
+read/write limits. The live suite forwards all ten records and their typed edits
+through v0 and v1 on POF storage, with an independent v0 encoded observer. The
+application classes are intentionally absent from the shared server registry;
+these are POF-storage checks, not a Java-storage registration or allowlist change.
