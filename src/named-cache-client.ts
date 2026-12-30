@@ -414,6 +414,7 @@ export interface NamedMap<K, V> {
 
   /**
    * Perform an aggregating operation against the entries specified by the passed keys.
+   * An empty iterable aggregates no entries and retains the aggregator's empty-input result.
    *
    * @typeParam R  the type of value returned by the {@link processor.EntryProcessor}
    *
@@ -485,6 +486,7 @@ export interface NamedMap<K, V> {
   /**
    * Invoke the passed EntryProcessor against the entries specified by the passed keys,
    * returning the result of the invocation for each.
+   * An empty iterable returns an empty Map without invoking the processor or invalidating near readers.
    *
    * @typeParam R  the type of value returned by the {@link processor.EntryProcessor}
    *
@@ -1006,7 +1008,7 @@ export class NamedCacheClient<K = any, V = any>
     // v1 distinguishes "all entries" from an explicitly empty key collection.
     const request = self.client instanceof CacheClient && !agg
       ? self.requestFactory.aggregate(Filters.always(), kfa as EntryAggregator<K, V, R>)
-      : self.requestFactory.aggregate(kfa, agg)
+      : self.requestFactory.aggregate(kfa, agg, self.client instanceof CacheClient)
     const operation = agg ?? kfa
     const numericPlan = self.serializer instanceof PofContext ? numericResultPlan(operation) : undefined
     const recordMode = self.serializer instanceof PofContext && operation instanceof aggregator.QueryRecorder
@@ -1088,6 +1090,10 @@ export class NamedCacheClient<K = any, V = any>
     }
 
     const request = self.requestFactory.invokeAll(keysOrFilter, processor)
+    if (!(keysOrFilter instanceof Filter) && request.getKeysList().length === 0) {
+      if (!this.active) throw new Error('Cache is inactive')
+      return new WireKeyMap<K, R>(this.keySpace)
+    }
     return this.mutate(() => request.getKeysList_asU8(), () =>
       this.doInvokeAll<R>(self.client.invokeAll(request, this.session.callOptions()),
         this.serializer instanceof PofContext ? bytes => this.controlResult<R>(bytes) : undefined,
