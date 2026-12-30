@@ -17,7 +17,7 @@ reads decode independent values. Encoded reads return immutable POF frames.
 A reader can close while another reader or a view keeps working on the same
 cache. Both APIs are read-only. Send writes through the backing cache.
 
-Readers on the same handle share an acknowledged all-entry subscription.
+By default readers on the same handle share an acknowledged all-entry subscription.
 Even a key with no resident value needs event coverage while a read is in
 flight. Lite events suffice to discard an entry or a pending load. Full
 events requested by another subscriber still cause invalidation. Changing
@@ -26,12 +26,14 @@ entries and stop admitting results before the unsubscribe leaves the client.
 A failed replacement requires a confirmed rollback or fresh registration.
 Closing a reader during reconnect removes it from the set to restore.
 
-Java's `CachingMap` also supports listening only for resident keys, adaptive
-selection, logical events and no listeners. Listening per key would require
-an ACK before each first read and coordination between eviction and renewed
-interest. Adaptive selection would need equivalent coverage during a switch.
-Ignoring synthetic events can hide expiry. Without listeners, stale values
-can survive until local expiration. JS offers all-entry invalidation only.
+With `mode: 'present'` or `'auto'`, reserve the key first, wait for its
+lite listener ACK and then load it. Each reservation belongs to a single
+fill and the row it admits. Failed loads, misses, evictions, local expiration
+and invalidations retire that membership. A slow unsubscribe can cause new
+reads to bypass admission until capacity returns. An event during a fill
+prevents retention of the result. After a gap, cold reads acquire fresh
+coverage. Synthetic events invalidate rows too, since they can indicate
+expiry. Automatic mode currently selects present-key invalidation.
 
 ## Membership tracking
 

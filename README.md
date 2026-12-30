@@ -80,6 +80,11 @@ JavaScript before the client sees it. Supply the integer literal with the
 `n` suffix to the constructor. Large integer keys use the existing full
 filtered repair scan in continuous views.
 
+Keep the key serializer consistent across readers and writers. When
+a proxy converts POF Integer 1 and Long 1 to JSON, both can arrive as the
+same token `1`. The original width is then unavailable for listener routing
+and local queries. Use POF throughout if keys depend on numeric width.
+
 ### Examples
 
 > NOTE: The following examples assume the Coherence container is running locally.
@@ -667,7 +672,7 @@ await map.forEach((value, key) => console.log(key + ': ' + value))
 Use `await cache.near()` to keep frequently read entries in memory. It opens
 an independent read handle on a `NamedCache` or `NamedMap`. The ordinary handle
 continues to send reads, writes and queries to the server. JSON and POF are
-supported. The only mode is `invalidate`. See [Local readers and views](VIEWS.md)
+supported. The default mode is `invalidate`. See [Local readers and views](VIEWS.md)
 for how the two APIs differ and which Extend options are still under consideration.
 
 ```js
@@ -688,7 +693,11 @@ try {
 
 The example shows the defaults. Limits are positive integers.
 
-- Creation waits for the server to acknowledge an all-entry lite listener.
+- With the default mode, creation waits for an all-entry lite listener ACK.
+  For sparse access use `await cache.near({ mode: 'present' })`. This waits
+  for each key's subscription before its first fill. Concurrent readers
+  share the wire registration. A cold bulk read can require many ACKs.
+  `auto` currently selects `present`. Both also work on encoded POF readers.
   Insert, update, delete and expiry events invalidate affected keys. A shared
   listener can request full values. The near cache ignores event values.
   Changing between lite and full delivery clears the affected readers before
@@ -739,6 +748,30 @@ removed by capacity, local TTL and invalidation respectively. Discarding
 a pending fill does not count as a removal. `residentEntries` and
 `residentBytes` use the same accounting as the limits above and drop to
 zero on close.
+
+#### Bundling concurrent reads
+
+Share one reader when many callers need distinct keys at about the same
+time. It collects up to `maxSize` callers for at most `delayMillis` before
+sending GetAll. No values are retained after delivery. Duplicate callers
+receive independent copies. A missing key returns `undefined`, and a stored
+null returns `null`.
+
+```js
+const reads = cache.readBundler({ maxSize: 32, delayMillis: 5 })
+try {
+  const [a, b] = await Promise.all([reads.get('a'), reads.get('b')])
+} finally {
+  reads.close()
+}
+```
+
+Pass `{ signal, deadline, metadata }` as optional arguments to `get`.
+An absolute deadline includes collection time. Custom metadata always uses
+a separate request. Cancellation removes one caller and the final departure
+cancels the RPC. A failed stream discards the whole batch. A decoding error
+affects only the corresponding value. Closing the reader cancels outstanding
+calls and leaves the source open.
 
 #### Querying the Map
 

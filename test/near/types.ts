@@ -40,3 +40,15 @@ export async function check (map: NamedMap<string, number>): Promise<void> {
   await raw.getOrDefault('one', 1)
   await raw.close()
 }
+
+export async function readers (map: NamedMap<number, string>) {
+  const near = await map.near({ mode: 'present' })
+  const raw = await map.encoded().near({ mode: 'auto' })
+  const reader = map.readBundler({ maxSize: 10, delayMillis: 5 })
+  const value: string | undefined | null = await reader.get(1, { deadline: new Date(), signal: AbortSignal.timeout(40) })
+  // @ts-expect-error Wrong key type.
+  await reader.get('one')
+  reader.close()
+  await Promise.all([near.close(), raw.close()])
+  return value
+}

@@ -18,7 +18,7 @@ export interface NearCacheOptions {
   /** Cancel opening or close this reader without releasing the cache. */
   signal?: AbortSignal
   /** Invalidate on insert, update, delete and expiry. */
-  mode?: 'invalidate'
+  mode?: 'invalidate' | 'present' | 'auto'
   /** Maximum resident entries. Defaults to 1,000. */
   maxEntries?: number
   /** Maximum key and value bytes. Encoded handles count both wire frames. Defaults to 16 MiB. */
@@ -126,8 +126,10 @@ export async function openNear<K, V, T> (
   const signal = options.signal
   signal?.throwIfAborted()
   if (!cache.active) throw new Error('Cache is inactive')
-  if (options.mode !== undefined && options.mode !== 'invalidate') throw new TypeError('Unsupported near cache mode')
-  const store = new NearStore(options, load, id => group.blocked(cache.keySpace, id))
+  const present = options.mode === 'present' || options.mode === 'auto'
+  if (!present && options.mode !== undefined && options.mode !== 'invalidate') throw new TypeError('Unsupported near cache mode')
+  const store = new NearStore(options, load, id => group.blocked(cache.keySpace, id),
+    present ? (id, invalidate) => cache.watchNearKey(id, invalidate) : undefined)
   const detach = group.attach(store, cache.keySpace)
   const listener = new InvalidationListener<K, V>()
   const selector = Filters.always()
@@ -147,7 +149,7 @@ export async function openNear<K, V, T> (
       lifecycle.off(TRUNCATED, truncate)
       lifecycle.off(RELEASED, retire)
       lifecycle.off(DESTROYED, retire)
-      cleanup = cache.detachView(listener, [selector], 5000)
+      cleanup = present ? store.retired() : cache.detachView(listener, [selector], 5000)
     }
     return cleanup
   }
@@ -178,7 +180,7 @@ export async function openNear<K, V, T> (
     store.enabled = true
   })
   try {
-    await cache.addMapListener(listener, selector, true, signal)
+    if (!present) await cache.addMapListener(listener, selector, true, signal)
     signal?.throwIfAborted()
     check()
     if (signal) abort = addAbortListener(signal, retire)
