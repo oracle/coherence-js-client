@@ -35,3 +35,23 @@ export function listen (map: NamedMap<string, number>) {
   })
   return map.addMapListener(listener, 'key')
 }
+
+import { CacheEventFilter, ConditionalExtractor, EventOrigin, Filters, PriorityFilter,
+  PriorityProcessor, Processors, SafeComparator, SemiLiteEventFilter, ValueChangeEventFilter } from '../lib'
+
+export async function controls (map: NamedMap<string, number>) {
+  const listener = new event.MapListener<string, number>()
+  const id = Extractors.identity()
+  const predicate = Filters.greater(id, 0)
+  const index = new ConditionalExtractor(predicate, id, false)
+  await map.addIndex(index, true)
+  await map.removeIndex(index)
+  await map.addMapListener(listener, new CacheEventFilter(4, predicate, EventOrigin.Natural))
+  await map.addMapListener(listener, new ValueChangeEventFilter(id))
+  await map.addMapListener(listener, new SemiLiteEventFilter(2))
+  await map.invoke('k', new PriorityProcessor(Processors.extract(id), { schedulingPriority: 2 }))
+  await map.keys(new PriorityFilter(predicate))
+  const keys: string[] = await map.keyPager(predicate, 3).next()
+  const rows = await map.entryPager(predicate, 2, new SafeComparator()).page(1)
+  return { keys, rows }
+}

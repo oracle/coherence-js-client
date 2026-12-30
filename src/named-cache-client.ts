@@ -31,6 +31,7 @@ import { PofContext } from './pof-context'
 import { PofKeyMap } from './pof-key-map'
 import { processor } from './processors'
 import { Bundler, ReadBundleOptions, ReadBundler } from './read-bundler'
+import { pager, QueryPager } from './query-pager'
 import { queryIterator, QueryIterator, readQuery } from './query-stream'
 import { Session } from './session'
 import { util } from './util'
@@ -675,6 +676,11 @@ export interface NamedMap<K, V> {
    */
   values (filter: Filter, comparator?: Comparator): Promise<RemoteSet<V>>
 
+  /** Navigate fresh server pages. Requires the #228 and #248 proxy fixes. */
+  entryPager (filter: Filter, pageSize: number, comparator?: Comparator): QueryPager<MapEntry<K, V>>
+  keyPager (filter: Filter, pageSize: number): QueryPager<K>
+  valuePager (filter: Filter, pageSize: number, comparator?: Comparator): QueryPager<V>
+
   /**
    * Stream one entry per response, without materializing a set. Iteration
    * starts the RPC. A terminal failure rejects iteration after earlier rows.
@@ -1212,6 +1218,20 @@ export class NamedCacheClient<K = any, V = any>
   /** @internal Remove a retired view even if the listener stream was lost. */
   async detachView (listener: event.MapListener<K, V>, selectors: filter.Filter[], timeout: number): Promise<void> {
     await this.mapEventsHandler.detachView(listener, selectors, timeout)
+  }
+
+  entryPager (filter: Filter, pageSize: number, comparator?: Comparator): QueryPager<MapEntry<K, V>> {
+    return pager(this.serializer, filter, pageSize, comparator, (page, signal) =>
+      this.streamEntries(page, { comparator: page.comparator, signal }))
+  }
+
+  keyPager (filter: Filter, pageSize: number): QueryPager<K> {
+    return pager(this.serializer, filter, pageSize, undefined, (page, signal) => this.streamKeys(page, { signal }))
+  }
+
+  valuePager (filter: Filter, pageSize: number, comparator?: Comparator): QueryPager<V> {
+    return pager(this.serializer, filter, pageSize, comparator, (page, signal) =>
+      this.streamValues(page, { comparator: page.comparator, signal }))
   }
 
   streamEntries (filter: Filter = Filters.always(), options: QueryStreamOptions = {}): QueryIterator<MapEntry<K, V>> {

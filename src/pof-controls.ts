@@ -13,6 +13,8 @@ import { filter } from './filters'
 import { defaultPofLimits, extractionTypes, PofSerializer, PofValue } from './pof'
 import { processor } from './processors'
 import { EventProjection } from './event-projection'
+import { CacheEventFilter, ConditionalExtractor, PriorityFilter, PriorityProcessor, SemiLiteEventFilter, ValueChangeEventFilter } from './extend-controls'
+import { FrozenOrder, PageFilter } from './query-pager'
 import { ViewPredicate } from './view-predicate'
 
 export type ControlKind = 'filter' | 'recordFilter' | 'event' | 'extractor' | 'processor' | 'aggregator' | 'comparator'
@@ -128,7 +130,12 @@ export class PofControls {
         return this.predicate(value)
       case 'recordFilter': return this.predicate(value, false)
       case 'event': return this.eventFilter(value)
-      case 'extractor': return exact(value, BinaryQuantIndex) ? this.vectorIndex(value) : this.extract(value)
+      case 'extractor':
+        if (exact(value, ConditionalExtractor)) {
+          return control(190, this.predicate(value.filter, false), this.extract(value.extractor, false),
+            { type: 'Boolean', value: value.forwardIndex }, { type: 'Compact', value: true })
+        }
+        return exact(value, BinaryQuantIndex) ? this.vectorIndex(value) : this.extract(value)
       case 'processor': return this.process(value)
       case 'aggregator':
         // Only the outer aggregation can return a mode-checked query plan.
@@ -140,6 +147,7 @@ export class PofControls {
   }
 
   private compare (value: unknown): PofValue {
+    if (exact(value, FrozenOrder)) return value.pof()
     if (exact(value, ExtractorComparator)) return control(44, this.extract(value.extractor, false))
     if (exact(value, ChainedComparator)) {
       return this.visit(value, () => control(40, this.sequence('Object[]', value.comparators, c => this.compare(c))))
@@ -156,6 +164,7 @@ export class PofControls {
   }
 
   private process (value: unknown): PofValue {
+    if (exact(value, PriorityProcessor)) return this.visit(value, () => this.priority(value))
     if (exact(value, processor.NullProcessor)) return control(16)
     if (exact(value, processor.PreloadRequest)) return control(98)
     if (exact(value, processor.TouchProcessor)) return control(105)
@@ -324,20 +333,44 @@ export class PofControls {
       { type: n <= 22 ? 'Compact' : 'Integer', value: n })
   }
 
-  private priority (value: aggregator.PriorityAggregator): PofValue {
-    const schedule = value.schedulingPriority
+  private priority (value: aggregator.PriorityAggregator | PriorityProcessor | PriorityFilter): PofValue {
+    const aggregate = value instanceof aggregator.PriorityAggregator
+    const schedule = aggregate ? value.schedulingPriority : value.options.schedulingPriority
     if (!Number.isInteger(schedule) || schedule < 0 || schedule > 2) throw new RangeError('Invalid POF scheduling priority')
-    const result = control(39, { type: 'Integer', value: schedule })
-    const timeouts = [value.executionTimeoutInMillis, value.requestTimeoutInMillis]
+    let id = 39
+    let delegate: PofValue
+    if (aggregate) {
+      delegate = this.aggregate(value['aggregator'])
+    } else if (value instanceof PriorityProcessor) {
+      id = 103
+      delegate = this.process(value.delegate)
+    } else {
+      id = 87
+      delegate = this.predicate(value.filter, false)
+    }
+    const result = control(id, { type: 'Integer', value: schedule })
+    const timeouts = aggregate ? [value.executionTimeoutInMillis, value.requestTimeoutInMillis]
+      : [value.options.executionTimeout, value.options.requestTimeout]
     for (const [i, ms] of timeouts.entries()) {
       if (!Number.isSafeInteger(ms) || ms < -1) throw new RangeError('Invalid POF priority timeout')
       if (ms !== 0) result.fields.push([i + 1, ms <= 22 ? { type: 'Compact', value: ms } : { type: 'Long', value: BigInt(ms) }])
     }
-    result.fields.push([10, this.aggregate(value['aggregator'])])
+    result.fields.push([10, delegate])
     return result
   }
 
   private eventFilter (value: unknown): PofValue {
+    if (exact(value, ValueChangeEventFilter)) return control(85, this.extract(value.extractor, false))
+    if (exact(value, SemiLiteEventFilter)) {
+      return control(88, this.eventFilter(new filter.MapEventFilter(value.mask, value.filter!)), control(120))
+    }
+    if (exact(value, CacheEventFilter)) {
+      const child = this.predicate(value.filter, false)
+      const result = control(203, { type: 'Integer', value: value.mask }, child)
+      const explicit = child.type === 'UserType' && !child.fields.length
+      result.fields.push([10, { type: explicit ? 'Integer' : 'Compact', value: value.syntheticMask }])
+      return result
+    }
     if (exact(value, EventProjection)) {
       // Java writes a boxed Boolean when old and new use the same extractor.
       const transformer = control(121, { type: 'Boolean', value: true }, this.extract(value.transformer.extractorNew, false))
@@ -393,7 +426,17 @@ export class PofControls {
       (x, index) => this.extract(x, entry && (multi || index === 0)))))
   }
 
+  private pageFilter (value: PageFilter): PofValue {
+    const integer = (n: number): PofValue => ({ type: n <= 22 ? 'Compact' : 'Integer', value: n })
+    const result = control(78, value.filter.pof(), integer(value.pageSize))
+    if (value.page) result.fields.push([2, integer(value.page)])
+    result.fields.push([3, value.comparator?.pof() ?? { type: 'null' }], [4, { type: 'null' }], [5, { type: 'null' }])
+    return result
+  }
+
   private predicate (value: unknown, allowKeySet = true): PofValue {
+    if (exact(value, PriorityFilter)) return this.visit(value, () => this.priority(value))
+    if (exact(value, PageFilter)) return this.pageFilter(value)
     if (exact(value, ViewPredicate)) return value.pof()
     if (exact(value, filter.AlwaysFilter)) return control(61)
     if (exact(value, filter.NeverFilter)) return control(80)
