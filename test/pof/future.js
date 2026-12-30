@@ -46,6 +46,9 @@ function editAccount (context, name, bytes, root) {
   const typed = new pof.UserType(10002, 3, [[0, 'Ada'], [1, 43n], [2, 'EUR'], [3, value]])
   const rebuilt = pof.encode(typed).toBuffer()
   assert.deepEqual(rebuilt, edited, name)
+  const local = new PofFrame(bytes)
+  assert.deepEqual(local.property(3).toBuffer(), root)
+  assert.deepEqual(local.withProperty(pof.encode(43n), 1).toBuffer(), rebuilt)
   return rebuilt.toString('hex')
 }
 

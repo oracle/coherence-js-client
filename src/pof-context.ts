@@ -16,7 +16,7 @@ import { prepareQueryResult, prepareVector, vectorRecord } from './pof-vectors'
 import { DayTimeInterval, PofDate, Time, TimeInterval, Timestamp, YearMonthInterval } from './pof-temporal'
 import {
   BigInteger, BooleanArray, Character, CharArray, Compact, ExplicitValue, Float32, Float64,
-  Int16, ObjectArray, Octet, SparseArray, UniformCollection, UniformMap, UserType as RecordValue
+  Int16, ObjectArray, Octet, SparseArray, UniformCollection, UniformMap, GraphRecord, UserType as RecordValue
 } from './pof-values'
 import { QueryRecord } from './query-record'
 import type { aggregator } from './aggregators'
@@ -61,9 +61,9 @@ export interface PofType {
 }
 
 type UserType = Extract<PofValue, { type: 'UserType' }>
-type ReadPlan = { hasFuture: boolean, resultKeys?: Map<PofValue, Uint8Array> }
+type ReadPlan = { graph?: Map<UserType, GraphRecord>, hasFuture: boolean, resultKeys?: Map<PofValue, Uint8Array> }
 type Container = VectorValue | unknown[] | Map<unknown, unknown> | RecordValue | ObjectArray | SparseArray | UniformCollection | UniformMap
-type GraphBudget = { ancestors: Set<object>, remaining: number }
+type GraphBudget = { graph?: Map<GraphRecord, UserType>, ancestors: Set<object>, remaining: number }
 type FutureData = { binding: PofType, version: number, fields: UserType['fields'] }
 
 // Keep the original data version and unknown wire nodes private, including on frozen
@@ -254,6 +254,35 @@ export class PofContext implements util.Serializer {
     return this.codec.serialize(this.data(value, { ancestors: new Set(), remaining: defaultPofLimits.maxElements }))
   }
 
+  serializeGraph (value: GraphRecord): Buffer {
+    if (!this.unbound || !(value instanceof GraphRecord)) throw new TypeError('Expected a GraphRecord')
+    return this.codec.serializeGraph(this.graphNode(value, {
+      ancestors: new Set(), remaining: defaultPofLimits.maxElements, graph: new Map()
+    }))
+  }
+
+  deserializeGraph (bytes: Uint8Array): GraphRecord {
+    if (!this.unbound) throw new TypeError('Reference graphs require an unbound reader')
+    const plan: ReadPlan = { hasFuture: false, graph: new Map() }
+    return this.prepareValue(this.codec.deserializeGraph(bytes), plan, false)() as GraphRecord
+  }
+
+  private graphNode (value: GraphRecord, budget: GraphBudget): UserType {
+    const graph = budget.graph!
+    const known = graph.get(value)
+    if (known) return known
+    if (budget.ancestors.size > defaultPofLimits.maxDepth) throw new RangeError('POF nesting limit exceeded')
+    consume(budget, value.fields.length)
+    const node: UserType = { type: 'UserType', typeId: value.typeId, version: value.version, fields: [] }
+    graph.set(value, node)
+    budget.ancestors.add(value)
+    // Validate a snapshot of mutable fields before descending into children.
+    const snapshot = new RecordValue(value.typeId, value.version, value.fields)
+    node.fields = snapshot.fields.map(([i, child]) => [i, this.data(child, budget)])
+    budget.ancestors.delete(value)
+    return node
+  }
+
   serializeControl (kind: ControlKind, value: unknown): Buffer {
     const budget: GraphBudget = { ancestors: new Set(), remaining: defaultPofLimits.maxElements }
     const controls = new PofControls(item => this.data(item, budget), item => {
@@ -273,6 +302,7 @@ export class PofContext implements util.Serializer {
 
   private data (value: unknown, budget: GraphBudget): PofValue {
     if (value === null || typeof value !== 'object') return scalar(value)
+    if (budget.graph && value instanceof GraphRecord) return this.graphNode(value, budget)
     if (value instanceof Uint8Array) return { type: Buffer.isBuffer(value) ? 'Binary' : 'byte[]', value }
     if (value instanceof Int16 || value instanceof Float32 || value instanceof Float64 ||
         value instanceof Octet || value instanceof Compact) return value
@@ -314,6 +344,7 @@ export class PofContext implements util.Serializer {
           fields: value.entries.map(([i, item]) => [i, encode(item)]) }
       }
       if (value instanceof RecordValue) {
+        if (budget.graph) throw new TypeError('Use GraphRecord for every application record in a graph')
         consume(budget, value.fields.length)
         return { type: 'UserType', typeId: value.typeId, version: value.version,
           fields: value.fields.map(([index, field]) => [index, encode(field)]) }
@@ -472,6 +503,14 @@ export class PofContext implements util.Serializer {
       case 'byte[]': return () => Uint8Array.from(node.value)
       case 'UserType': {
         const prepare = (item: PofValue) => this.prepareValue(item, plan, false)
+        if (plan.graph) {
+          const known = plan.graph.get(node)
+          if (known) return () => known
+          const record = new GraphRecord(node.typeId, node.version)
+          plan.graph.set(node, record)
+          for (const [index, item] of node.fields) record.fields.push([index, prepare(item)()])
+          return () => record
+        }
         if (this.unbound && node.typeId >= 1000) {
           const fields = node.fields.map(([index, item]) => [index, prepare(item)] as const)
           return () => new RecordValue(node.typeId, node.version, fields.map(([index, create]) => [index, create()]))

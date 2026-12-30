@@ -232,6 +232,18 @@ on both stores for the four supported lines. CE 14.1.2 has no vector registratio
 The two-document index test checks installation, lookup and removal. It does
 not measure approximate search recall. See the [version limits](../../POF.md#vector-search).
 
+## Supplemental Extend controls and record references
+
+The [Go 57ad1002 generators](https://github.com/oracle/coherence-go-client/tree/57ad1002de489110d78becf5f44d5a40aa32a410/test/pof)
+supply ExtendFixtures and ReferenceFixtures. The split harness regenerates
+the 11 control frames and four reference cases and compares the outputs
+byte for byte. The reference generator uses its own reference-enabled
+SimplePofContext. It checks aliasing, cycles and distinct equal records.
+The server fixture settings remain unchanged. The FutureFixtures and
+UniformFixtures Java readbacks verify the same 55 edits produced by the
+local property, typed and opaque paths. Run the offline tests with
+`npm exec mocha test/extend-tests.js test/pof-edit-tests.js`.
+
 ## Ordered indexes
 
 The [live index tests](index-live-tests.js) exercise JSON and POF maps and

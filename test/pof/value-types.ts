@@ -87,3 +87,14 @@ export function editEmployee (value: Employee): Employee {
   pof.withChanges(value, { balance: 3 })
   return pof.withChanges(value, { name: version ? 'Grace' : null, balance: 43n })
 }
+
+export function records (frame: PofFrame) {
+  const field: PofFrame | undefined = frame.property(1, 2)
+  const updated = frame.withProperty(field, 1, 3)
+  const root = new pof.GraphRecord(10020, 0, [[0, 'name']])
+  root.fields.push([1, root])
+  const copy: pof.GraphRecord = pof.decodeGraph(pof.encodeGraph(root))
+  // @ts-expect-error A value-only record cannot track references.
+  pof.encodeGraph(new pof.UserType(10020, 0, []))
+  return { updated, copy }
+}

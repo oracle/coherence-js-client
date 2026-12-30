@@ -282,8 +282,50 @@ as the rest of the object, without calling their application factories.
 A nested type used only in an unread suffix needs no registration. Copying
 known properties into a new instance loses the suffix. See the
 [immutable key and versioned bindings](test/pof/portable.js).
-Unknown fields and version mismatches otherwise fail. Cycles and object identity
-references are unsupported.
+Unknown fields and version mismatches otherwise fail. Ordinary typed and
+data-only codecs reject reference markers.
+
+### Local property edits
+
+A `PofFrame` exposes indexed application properties without looking up a
+registration. Each path component traverses an application record. A missing
+leaf returns `undefined`. An explicit null returns a frame. Missing parents,
+array indexing and traversal through scalars fail.
+
+```ts
+const balance = accountFrame.property(1)
+const edited = accountFrame.withProperty(pof.encode(43n), 1)
+const cleared = edited.withProperty(pof.encode(null), 1)
+const omitted = cleared.withProperty(undefined, 1)
+```
+
+Choose the encoding the Java schema expects, including width and compact
+forms. Each edit returns an immutable frame and rechecks the complete wire
+limits. Other bytes, including the enclosing type IDs, versions and unread
+properties, remain unchanged. These are local edits. A subsequent cache set
+replaces the entire value and can race another writer.
+
+### Explicit record graphs
+
+Use `pof.encodeGraph` and `pof.decodeGraph` only when the other endpoint
+supports Java POF references. Construct each application record as a
+`pof.GraphRecord`. Use ascending field indexes. Fields can point back to
+the same record or share a child, including through a tagged container.
+
+```ts
+const root = new pof.GraphRecord(10020, 0, [[0, 'root']])
+root.fields.push([1, root], [2, null])
+const frame = pof.encodeGraph(root)
+const copy = pof.decodeGraph(frame)
+console.log(copy.fields[1][1] === copy) // true
+```
+
+Identities are scoped to one frame. Only application records have identities.
+The codec does not consult a session registry or create application objects.
+`PofFrame` can forward a validated graph through encoded value access. Local
+property edits cannot transplant or invalidate identity tables. Decode,
+change and re-encode the complete graph instead. This API does not enable
+references on a server or change the set of supported keys.
 
 ### Inherited portable schemas
 
