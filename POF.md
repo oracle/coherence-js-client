@@ -618,7 +618,8 @@ failure. Check the stored values before retrying a non-idempotent mutation.
 ### Vector search
 
 Use a POF session with a vector-capable server.
-We verified POF and Java storage over gRPC v0 on CE 15.1.1-0-6, 26.1.0-0-0, 26.10 and
+The [interop tests](test/pof/vector-live-tests.js) cover both protocols.
+The original v0 checks covered POF and Java storage on CE 15.1.1-0-6, 26.1.0-0-0, 26.10 and
 27.01-SNAPSHOT build 68. CE 14.1.2 lacks the vector classes. The client
 cannot discover server registrations on v0 and propagates server errors.
 

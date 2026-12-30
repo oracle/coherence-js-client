@@ -6,6 +6,7 @@
  */
 
 const assert = require('node:assert/strict')
+const { RequestError } = require('../../lib/v1/transport')
 const { randomUUID } = require('node:crypto')
 const { describe, it, beforeEach, afterEach } = require('mocha')
 const {
@@ -19,12 +20,13 @@ const y = new FloatVector([0, 1, 0])
 const first = new DocumentChunk('one', { page: 1 }, x)
 const second = new DocumentChunk('two', {}, y)
 
-for (const storage of ['pof', 'java']) {
-  describe('POF similarity search on ' + storage + ' storage', function () {
+for (const [storage, cacheProtocol] of [['pof', 'v0'], ['java', 'v0'], ['pof', 'v1'], ['java', 'v1']]) {
+  const serverError = cacheProtocol === 'v1' ? RequestError : { code: 13 }
+  describe(cacheProtocol + ' POF similarity search on ' + storage + ' storage', function () {
     this.timeout(15000)
     let session, cache
     beforeEach(() => {
-      session = new Session({ format: 'pof' })
+      session = new Session({ cacheProtocol, format: 'pof' })
       cache = session.getCache(storage + '-js-vector-' + randomUUID())
     })
     afterEach(async () => { await session.close() })
@@ -65,7 +67,7 @@ for (const storage of ['pof', 'java']) {
         await cache.removeIndex(index)
       }
       const wrongSize = new SimilaritySearch('vector', new FloatVector([1]), 1, { bruteForce: true })
-      await assert.rejects(cache.aggregate(wrongSize), { code: 13 })
+      await assert.rejects(cache.aggregate(wrongSize), serverError)
       assert.deepEqual(await cache.aggregate(search), expected)
     })
   })

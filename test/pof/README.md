@@ -227,7 +227,7 @@ on 15.1.1-0-6, 26.1.0-0-0, 26.10 and 27.01-SNAPSHOT build 68.
 | SimilaritySearch 925 | Extractor, vector, distance (927 cosine, 928 inner product, 929 squared L2), maximum results, filter and brute-force flag at fields 0–5. |
 | SimpleQueryResult 936 | Key at 0, distance at 1, value at 2. Zero distance may be omitted and small whole scores can be compact. |
 
-Both the CI matrix and `interop.py --live` run the [v0 search tests](vector-live-tests.js)
+Both the CI matrix and `interop.py --live` run the [v0 and v1 search tests](vector-live-tests.js)
 on both stores for the four supported lines. CE 14.1.2 has no vector registrations.
 The two-document index test checks installation, lookup and removal. It does
 not measure approximate search recall. See the [version limits](../../POF.md#vector-search).
@@ -341,6 +341,21 @@ run with each protocol. The v1 expiry flag is checked separately from synthetic
 and priming flags. [Scripted tests](../cache-v1-tests.js) use a local grpc-js
 service to inject invalid replies, cancellations, expiry and stream loss.
 
+[Bulk key regressions](bulk-key-live-tests.js) check Binary, byte array and string
+pairs in both insertion orders through typed and encoded writes. An independent
+v0 reader checks exact key frames and values; the writer also checks direct,
+filtered and bulk reads. [Java #255](https://github.com/oracle/coherence/issues/255)
+affects converting multi-entry writes to Java storage. The ordinary matrix
+excludes the v1 Java-storage bulk case and mixed-key repair seed only for the
+three reproduced `ConverterMap.class` hashes in `interop.py`. Unknown classes
+run all cases. To qualify a fixed server with no exclusions:
+
+```bash
+python3 test/pof/interop.py "$TCK/fixtures" "$work/cp.txt" --binary-put-all-only
+```
+
+These exclusions affect tests only. Client dispatch and shared fixtures are unchanged.
+
 ## Live gRPC v0 checks
 
 Use a disposable CE conversion fixture with a plaintext proxy on its own port, default scope,
@@ -411,7 +426,7 @@ existing QueryFixtures and PathFixtures, including after caller mutation.
 The [typed repair tests](view-repairs-live-tests.js) extend
 [Python #391](https://github.com/oracle/coherence-py-client/blob/9a1030da180c4d846e76b9d83a62134a05e780e9/tests/repair_queries.py)
 with JS Integer zero, both signed Float zeros, Double NaN and byte array keys.
-They inspect each v0 entry query and all rows before local filtering, including two
+They inspect each v0 and v1 entry query and all rows before local filtering, including two
 mixed batches and individual updates, exits, reentries and deletes. The
 registered S2 Account works with both stores. The S1 CompositeKey requires
 POF storage. [Offline tests](../view-repairs-tests.js) cover failures, key

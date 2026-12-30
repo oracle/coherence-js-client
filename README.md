@@ -140,6 +140,12 @@ Negotiation errors reach the caller. The client never switches protocols
 automatically or replays a write after losing a response. Check the stored
 state before retrying an operation with an uncertain outcome.
 
+For v1 POF bulk writes containing Binary or byte-array keys to Java storage,
+use a server containing the [Java #255 fix](https://github.com/oracle/coherence/issues/255).
+Affected servers can acknowledge writes that change keys or store null values.
+The [strict bulk regressions](test/pof/README.md#cacheservice-protocol-1) qualify
+the deployed server without changing the client write path.
+
 On v1, use `set(key, value, ttl)` for single-entry expiry. Supply zero or
 omit the TTL for `setIfAbsent`. The client rejects nonzero conditional and
 bulk expiry, including `-1`, because negotiating version 1 cannot establish
