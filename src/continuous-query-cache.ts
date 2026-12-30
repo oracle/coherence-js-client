@@ -5,7 +5,10 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
-import type { filter } from './filters'
+import type { extractor } from './extractors'
+import { Processors } from './processors'
+import { requireKeyPredicate, ServerExtraction } from './view-predicate'
+import { filter, Filters } from './filters'
 import type { LiveView } from './live-view'
 import type { NamedCacheClient } from './named-cache-client'
 import type { ViewChange, ViewChangeOptions, ViewKeyChange, ViewSubscription } from './view-changes'
@@ -73,6 +76,8 @@ export interface ContinuousKeySet<K> extends ViewMembership<K>, AsyncIterable<K>
   changes (options?: ViewChangeOptions): ViewSubscription<ViewKeyChange<K>>
   /** Iterate one local image. A reset or close invalidates outstanding iterators. */
   keys (): AsyncIterableIterator<K>
+  /** Select detached keys from a single local image. */
+  select (match?: (key: K) => boolean): readonly K[]
 }
 
 /**
@@ -83,11 +88,20 @@ export interface ContinuousQueryCache<K, V> extends ViewMembership<K>, AsyncIter
   /** Replay the current image and observe committed local results. Changes can coalesce. */
   changes (options?: ViewChangeOptions): ViewSubscription<ViewChange<K, V>>
   get (key: K): V | null | undefined
+  /** Filter a committed local image synchronously, without a server request. */
+  select (match?: (key: K, value: V | null) => boolean): ReadonlyArray<readonly [K, V | null]>
   /** Iterate one local image. A reset or close invalidates outstanding iterators. */
   entries (): AsyncIterableIterator<readonly [K, V | null]>
 }
 
-/** A continuous view retaining only locally projected results. */
+export interface WritableView<K, V> extends ContinuousQueryCache<K, V> {
+  /** True if the server accepted this key. Local reads change asynchronously. */
+  set (key: K, value: V): Promise<boolean>
+  /** True if the key matched and a mapping was removed. */
+  delete (key: K): Promise<boolean>
+}
+
+/** A continuous view retaining only projected results. */
 export interface ProjectedView<K, R> extends ContinuousQueryCache<K, R> {
   /** Index the current generation locally. Rebuild explicitly after a reset. */
   index (options?: ViewIndexOptions): ViewIndex<K, R>
@@ -148,6 +162,16 @@ export async function openProjectedView<K, V, R> (
 ): Promise<ProjectedView<K, R>> {
   if (typeof project !== 'function') throw new TypeError('Expected a view projection function')
   const live = cache.createView<R>(predicate, options, project)
+  return indexed(live)
+}
+
+export async function openExtractedView<K, V, R> (
+  cache: NamedCacheClient<K, V>, predicate: filter.Filter, property: extractor.ValueExtractor, options?: ViewOptions
+): Promise<ProjectedView<K, R>> {
+  return indexed(cache.createView<R>(predicate, options, new ServerExtraction(property)))
+}
+
+function indexed<K, V, R> (live: LiveView<K, V, R>): Promise<ProjectedView<K, R>> {
   return ready(live, Object.assign(valueView(live), {
     index: ({ maxBytes }: ViewIndexOptions = {}) => live.observers.index<K, R>(live.current.residentBytes, maxBytes)
   }))
@@ -157,6 +181,8 @@ function valueView<K, V, R> (live: LiveView<K, V, R>): ContinuousQueryCache<K, R
   const entries = () => iterate<readonly [K, R | null]>(live.entries())
   return Object.assign(membership(live), {
     changes: (options?: ViewChangeOptions) => live.observers.changes<K, R>(options),
+    select: (match?: (key: K, value: R | null) => boolean) =>
+      select(live.entries(), ([key, value]) => !match || match(key, value)),
     get: (key: K) => live.current.get(key), entries, [Symbol.asyncIterator]: entries
   })
 }
@@ -168,6 +194,52 @@ export async function openKeyView<K, V> (cache: NamedCacheClient<K, V>, predicat
   const keys = () => iterate(live.current.keys())
   return ready(live, Object.assign(membership(live), {
     changes: (options?: ViewChangeOptions) => live.observers.keyChanges<K>(options),
+    select: (match?: (key: K) => boolean) => select(live.current.keys(), match),
     keys, [Symbol.asyncIterator]: keys
+  }))
+}
+
+// Iterate to completion even when the last predicate returns false. The
+// generation iterator checks for a reentrant reset after the last yield.
+function select<T> (rows: Iterable<T>, match?: (item: T) => boolean): readonly T[] {
+  const result = []
+  for (const row of rows) {
+    const keep = match ? match(row) : true
+    if (typeof keep !== 'boolean') {
+      void Promise.resolve(keep).catch(() => undefined)
+      throw new TypeError('Expected a synchronous boolean selection')
+    }
+    if (keep) result.push(row)
+  }
+  return Object.freeze(result)
+}
+
+export async function openWritableView<K, V> (cache: NamedCacheClient<K, V>, predicate: filter.Filter,
+                                              options?: ViewOptions): Promise<WritableView<K, V>> {
+  requireKeyPredicate(predicate)
+  const live = cache.createView(predicate, options)
+
+  async function write (key: K, remove: boolean, value?: V): Promise<boolean> {
+    const generation = live.current
+    const guard = remove ? Filters.present().and(live.predicate) : live.predicate
+    const update = remove ? Processors.conditionalRemove<K, V>(guard, false)
+      : Processors.conditionalPut<K, V>(guard, value!, false)
+    // Capture the decision and mutate under the same entry lock. A successful
+    // conditional processor alone returns null, indistinguishable from a miss.
+    const processor = Processors.nop<K, V>().when(guard).andThen(update)
+    try {
+      const result = await cache.invoke(key, processor)
+      if (!Array.isArray(result) || result.length !== 2 || result[1] !== null ||
+          (result[0] !== null && result[0] !== true)) throw new Error('Invalid guarded write decision')
+      return result[0] === true
+    } catch (error) {
+      // The write may have committed. Reconcile without replaying it.
+      generation.retire(error)
+      throw error
+    }
+  }
+  return ready(live, Object.assign(valueView(live), {
+    set: (key: K, value: V) => write(key, false, value),
+    delete: (key: K) => write(key, true)
   }))
 }

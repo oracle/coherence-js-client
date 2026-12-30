@@ -15,7 +15,8 @@ import type { KeyIdentity } from './key-identity'
 import type { NamedCacheClient, ViewEntry } from './named-cache-client'
 import { Float64 } from './pof-values'
 import type { util } from './util'
-import { ViewPredicate } from './view-predicate'
+import { EventProjection } from './event-projection'
+import { ServerExtraction, ViewPredicate } from './view-predicate'
 import type { ViewObservers } from './view-changes'
 
 const { DESTROYED, RELEASED, TRUNCATED } = event.MapLifecycleEvent
@@ -23,7 +24,7 @@ const { RESET } = event.ListenerLifecycleEvent
 const masks = filter.MapEventFilter
 export const defaultViewEntries = 100000
 export const defaultViewBytes = 64 * 1024 * 1024
-export type ViewMode<V, R> = 'keys' | 'entries' | ViewProjection<V, R>
+export type ViewMode<V, R> = 'keys' | 'entries' | ServerExtraction | ViewProjection<V, R>
 // Keys-only membership and null projections occupy no resident value bytes.
 const membership = Buffer.alloc(0)
 
@@ -200,7 +201,9 @@ export class ViewGeneration<K, V, R = V> {
 
   private async subscribe (mask: number, lite: boolean): Promise<void> {
     this.check()
-    const selector = Filters.event(this.predicate, mask)
+    const selector = this.mode instanceof ServerExtraction && !lite
+      ? new EventProjection(this.predicate, this.mode.property, mask)
+      : Filters.event(this.predicate, mask)
     this.registered.push(selector)
     await this.cache.addMapListener(this.listener, selector, lite, this.signal)
   }
@@ -330,6 +333,10 @@ export class ViewGeneration<K, V, R = V> {
 
   private async scan (query: filter.Filter, target: Map<KeyIdentity, Buffer>, requested?: Set<KeyIdentity>): Promise<void> {
     this.check()
+    if (this.mode instanceof ServerExtraction) {
+      await this.extract(query, this.mode, target, requested)
+      return
+    }
     const rows = this.mode === 'keys'
       ? this.cache.streamViewKeys(query, this.signal)
       : this.cache.streamViewEntries(query, this.signal)
@@ -343,8 +350,33 @@ export class ViewGeneration<K, V, R = V> {
     }
   }
 
+  // v0 can finish a failed InvokeAll with clean EOF. Verify the exact
+  // matching key set independently before treating omissions as deletes.
+  private async extract (query: filter.Filter, mode: ServerExtraction, target: Map<KeyIdentity, Buffer>,
+                         requested?: Set<KeyIdentity>): Promise<void> {
+    const expected = new Set<KeyIdentity>()
+    let bytes = 0
+    for await (const id of this.cache.streamViewKeys(query, this.signal)) {
+      this.check()
+      if (requested && !requested.has(id)) throw new Error('Unexpected key in view response')
+      if (expected.has(id)) throw new Error('Duplicate extracted view key')
+      bytes += id.length
+      if (expected.size >= this.maxEntries || bytes > this.maxBytes) {
+        throw new ViewCapacityError('Extracted view key limit exceeded')
+      }
+      expected.add(id)
+    }
+    for await (const row of this.cache.streamViewExtraction(query, mode.property, this.signal)) {
+      this.check()
+      if (!expected.delete(row.identity)) throw new Error('Unexpected extracted view key')
+      if (!this.batch.size || this.batch.has(row.identity)) this.stage(target, row.identity, row)
+    }
+    if (expected.size) throw new Error('Incomplete extracted view response')
+  }
+
   private valueBytes (row: ViewEntry<K, V>): Uint8Array {
     const project = this.mode
+    if (project instanceof ServerExtraction) return encodeProjection(this.serializer, row.value)
     if (typeof project !== 'function') return row.valueBytes
     try {
       return encodeProjection(this.serializer, project(row.value))

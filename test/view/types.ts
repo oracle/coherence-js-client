@@ -5,7 +5,7 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
-import { Filters } from '../../lib'
+import { Extractors, Filters } from '../../lib'
 import type { ContinuousKeySet, NamedCache, ProjectedView, ViewIndex, ViewListener, ViewMetrics, ViewOptions, ViewState } from '../../lib'
 
 // Compile against the generated public declarations. Do not execute this file.
@@ -99,4 +99,19 @@ export async function check (cache: NamedCache<number, string>, options: ViewOpt
   // @ts-expect-error A missing return value is not a projection.
   await cache.projectedView(Filters.always(), () => {})
   await projected.close()
+}
+
+export async function query (cache: NamedCache<number, string>): Promise<void> {
+  const keys = await cache.keyView(Filters.always())
+  const ids: readonly number[] = keys.select(k => k > 5)
+  const labels = await cache.extractedView<string>(Filters.always(), Extractors.identity())
+  const selected = labels.select((key, label) => ids.includes(key) && label !== null)
+  const more: readonly number[] = labels.index().rangeKeys('abc', 'z', false)
+  // @ts-expect-error range bounds must match the result
+  labels.index().rangeKeys(1, 2)
+  const write = await cache.writableView(Filters.equal(Extractors.key(), 1))
+  const applied: boolean = await write.set(1, 'one')
+  if (applied) await write.delete(1)
+  console.log(selected, more)
+  await Promise.all([write.close(), labels.close(), keys.close()])
 }

@@ -464,13 +464,19 @@ export namespace event {
         : new filter.MapEventFilter(filter.MapEventFilter.ALL, predicate ?? filter.AlwaysFilter.INSTANCE)
     }
 
+    private filterTarget (predicate: Filter | null) {
+      return predicate instanceof EventProjection
+        ? this.reqFactory.eventTarget(predicate)
+        : this.reqFactory.listenerTarget(this.eventFilter(predicate))
+    }
+
     async registerFilterListener (listener: MapListener<K, V>, predicate: Filter | null, lite = false, signal?: AbortSignal): Promise<void> {
       if (listener.priming) throw new TypeError('Priming requires a single key')
-      return this.change(listener, this.reqFactory.listenerTarget(this.eventFilter(predicate)), lite, signal)
+      return this.change(listener, this.filterTarget(predicate), lite, signal)
     }
 
     async removeFilterListener (listener: MapListener<K, V>, predicate: Filter | null, signal?: AbortSignal): Promise<void> {
-      return this.change(listener, this.reqFactory.listenerTarget(this.eventFilter(predicate)), undefined, signal)
+      return this.change(listener, this.filterTarget(predicate), undefined, signal)
     }
 
     /** @internal Retired generations must not be restored on reconnect.
