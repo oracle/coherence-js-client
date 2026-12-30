@@ -7,8 +7,8 @@
 
 import { KeyIdentity, KeySpace } from './key-identity'
 
-/** @internal Keep decoded keys for iteration and index POF lookups by the complete wire key. */
-export class PofKeyMap<K, V> implements Map<K, V> {
+/** @internal Keep decoded keys for iteration and index lookups by the complete wire key. */
+export class WireKeyMap<K, V> implements Map<K, V> {
   readonly [Symbol.toStringTag] = 'Map'
   private readonly index = new Map<KeyIdentity, [K, V]>()
 
@@ -33,8 +33,14 @@ export class PofKeyMap<K, V> implements Map<K, V> {
     return this.store(this.space.fromKey(key), key, value)
   }
 
-  setFromBytes (bytes: Uint8Array, key: K, value: V): this {
-    return this.store(this.space.fromBytes(bytes, key), key, value)
+  /** A bulk response may omit keys, but must not overwrite an earlier JSON row. */
+  setFromBytes (bytes: Uint8Array, value: () => V, check?: { expected?: ReadonlySet<KeyIdentity> }): this {
+    const [id, key] = this.space.read<K>(bytes)
+    if (check) {
+      if (this.index.has(id)) throw new Error('Duplicate key in bulk response')
+      if (check.expected && !check.expected.has(id)) throw new Error('Unexpected key in bulk response')
+    }
+    return this.store(id, key, value())
   }
 
   private store (id: KeyIdentity, key: K, value: V): this {

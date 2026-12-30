@@ -58,21 +58,6 @@ export class NearStore<T> {
     return Object.freeze({ ...this.counts, residentEntries: this.residents, residentBytes: this.bytes })
   }
 
-  /** Unstable JSON keys cannot share a fill. Their waiters still belong
-   * to the reader and must retire with it, even if the RPC finishes later. */
-  async bypass<U> (count: number, read: () => Promise<U>): Promise<U> {
-    if (this.closed) throw new Error('Near cache closed')
-    this.counts.bypasses += count
-    const pending = Promise.withResolvers<U>()
-    this.reads.add(pending)
-    try {
-      void read().then(pending.resolve, pending.reject)
-      return await pending.promise
-    } finally {
-      this.reads.delete(pending)
-    }
-  }
-
   reset (): void {
     if (!this.closed) this.counts.invalidations += this.residents
     this.generation++

@@ -11,6 +11,7 @@ const { describe, it } = require('mocha')
 const { BytesValue } = require('google-protobuf/google/protobuf/wrappers_pb')
 const { Filters, util } = require('../lib')
 const { NamedCacheClient } = require('../lib/named-cache-client')
+const { KeySpace } = require('../lib/key-identity')
 const { Entry, OptionalValue } = require('../lib/grpc/messages_pb')
 
 describe('NamedCacheClient read outcomes', () => {
@@ -20,7 +21,7 @@ describe('NamedCacheClient read outcomes', () => {
   // Drive the real callbacks without a channel or a timing-dependent server failure.
   function cacheWith (rpc) {
     return Object.assign(Object.create(NamedCacheClient.prototype), {
-      serializer,
+      serializer, keySpace: new KeySpace(serializer),
       requestFactory: new util.RequestFactory('reads', '', serializer),
       session: { options: {}, callOptions: () => ({}) },
       client: { waitForReady: (_, ready) => ready(), ...rpc }

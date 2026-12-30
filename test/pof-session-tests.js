@@ -9,6 +9,7 @@ const assert = require('node:assert/strict')
 const { EventEmitter } = require('node:events')
 const { describe, it } = require('mocha')
 const { Options, Session, util, Filters } = require('../lib')
+const { KeySpace } = require('../lib/key-identity')
 const { NamedCacheClient } = require('../lib/named-cache-client')
 const { PofContext } = require('../lib/pof-context')
 const { PofSerializer } = require('../lib/pof')
@@ -145,7 +146,7 @@ describe('Native POF session', () => {
     stream.cancel = () => { cancelled = true }
     const calls = []
     const cache = Object.assign(Object.create(NamedCacheClient.prototype), {
-      serializer,
+      serializer, keySpace: new KeySpace(serializer),
       session: { options: { readyTimeoutInMillis: 1000 }, callOptions: () => ({}) },
       requestFactory: new util.RequestFactory('test', '', serializer),
       client: {

@@ -28,7 +28,7 @@ import type { NearValue } from './near-store'
 import { NearCache, NearCacheGroup, NearCacheOptions, openNear } from './near-cache'
 import { EncodedPofMap, PofFrame } from './pof-frame'
 import { PofContext } from './pof-context'
-import { PofKeyMap } from './pof-key-map'
+import { WireKeyMap } from './wire-key-map'
 import { processor, Processors } from './processors'
 import { Bundler, ReadBundleOptions, ReadBundler } from './read-bundler'
 import { pager, QueryPager } from './query-pager'
@@ -53,7 +53,6 @@ import KeyAssociatedFilter = filter.KeyAssociatedFilter
 import EntryProcessor = processor.EntryProcessor
 import Comparator = util.Comparator
 import EntrySet = util.EntrySet
-import HashMap = util.HashMap
 import isIterableType = util.isIterableType
 import KeySet = util.KeySet
 import LocalSet = util.LocalSet
@@ -193,7 +192,8 @@ export interface NamedMap<K, V> {
    * that key and its corresponding value will be placed in the map that is returned by
    * this method. The absence of a key in the returned map indicates that it was not in the cache,
    * which may imply (for caches that can load behind the scenes) that the requested data
-   * could not be loaded.
+   * could not be loaded. JSON requests coalesce repeated wire keys. Lookups in the
+   * returned map use the serialized key, including the order of object fields.
    *
    * @param keys  an Iterable of keys that may be in this map
    *
@@ -274,7 +274,8 @@ export interface NamedMap<K, V> {
   set (key: K, value: V): Promise<V | null>
 
   /**
-   * Copies all mappings from the specified map to this map
+   * Copies all mappings from the specified map to this map. Duplicate serialized
+   * keys reject the entire request before dispatch.
    *
    * @param map the map to copy from
    */
@@ -1076,7 +1077,8 @@ export class NamedCacheClient<K = any, V = any>
     const request = self.requestFactory.invokeAll(keysOrFilter, processor)
     return this.mutate(() => request.getKeysList_asU8(), () =>
       this.doInvokeAll<R>(self.client.invokeAll(request, this.session.callOptions()),
-        this.serializer instanceof PofContext ? bytes => this.controlResult<R>(bytes) : undefined))
+        this.serializer instanceof PofContext ? bytes => this.controlResult<R>(bytes) : undefined,
+        keysOrFilter instanceof Filter ? undefined : request.getKeysList_asU8()))
   }
 
   forEach (action: (value: V, key: K, map: NamedMap<K, V>) => void, thisArg?: any): Promise<void>
@@ -1425,16 +1427,14 @@ export class NamedCacheClient<K = any, V = any>
       return Promise.resolve(new KeySet(this))
     }
 
-    const keys = self.serializer.format === 'pof' ? new PofKeyMap<K, boolean>(this.keySpace) : undefined
+    const keys = new WireKeyMap<K, boolean>(this.keySpace)
     const set = new LocalSet<K>(keys)
     if (filter instanceof KeyAssociatedFilter) return collectAssociated(this.streamKeys(filter), set)
     const request = this.requestFactory.keySet(filter)
     return this.promisify((resolve, reject) => {
       const call = self.client.keySet(request, this.session.callOptions())
       this.collectStream(call, set, (row: BytesValue) => {
-        const key = self.decodeKey(row)
-        if (keys) keys.setFromBytes(row.getValue_asU8(), key, true)
-        else set.add(key)
+        keys.setFromBytes(row.getValue_asU8(), () => true)
       }).then(resolve, reject)
     })
   }
@@ -1549,10 +1549,11 @@ export class NamedCacheClient<K = any, V = any>
     return this.readAll<V>(keys)
   }
 
-  private readAll<T> (keys: Iterable<K>, decode?: (bytes: Uint8Array) => T): Promise<Map<K, T>> {
+  private async readAll<T> (keys: Iterable<K>, decode?: (bytes: Uint8Array) => T): Promise<Map<K, T>> {
+    const request = this.requestFactory.getAll(keys)
     return this.promisify((resolve, reject) => {
-      const call = this.client.getAll(this.requestFactory.getAll(keys), this.session.callOptions())
-      this.doInvokeAll<T>(call, decode).then(resolve, reject)
+      const call = this.client.getAll(request, this.session.callOptions())
+      this.doInvokeAll<T>(call, decode, request.getKeyList_asU8()).then(resolve, reject)
     })
   }
 
@@ -1591,7 +1592,7 @@ export class NamedCacheClient<K = any, V = any>
       return { size: id.length + bytes.length, read: () => this.serializer.deserialize(Buffer.from(bytes)) }
     }
     return openNear<K, V, V>(this, this.internalEmitter, this.fronts, (ids, bulk) => this.loadNear(ids, bulk, prepare),
-      options, this.serializer.format === 'json' ? this : undefined)
+      options)
   }
 
   private async loadNear<T> (ids: Set<KeyIdentity>, bulk: boolean,
@@ -1972,20 +1973,18 @@ export class NamedCacheClient<K = any, V = any>
    * @return a `Promise` eventually resolving to Map containing the results of
    *         performing the invokeAll operation
    */
-  protected doInvokeAll<T = any> (call: EventEmitter, decode?: (bytes: Uint8Array) => T): Promise<Map<K, T>> {
+  protected doInvokeAll<T = any> (call: EventEmitter, decode?: (bytes: Uint8Array) => T,
+                                  requested?: Uint8Array[]): Promise<Map<K, T>> {
     const serializer = this.getSerializer()
-    const result = serializer.format === 'pof'
-      ? new PofKeyMap<K, T>(this.keySpace)
-      : new HashMap<K, T>()
+    const result = new WireKeyMap<K, T>(this.keySpace)
+    const check = serializer.format === 'json' ? {
+      expected: requested && new Set(requested.map(bytes => this.keySpace.wireIdentity(bytes)))
+    } : undefined
     return this.collectStream(call, result, (e: Entry) => {
-      const key = deserializeKey<K>(serializer, e.getKey_asU8())
-      if (key == null) {
-        throw new Error('Missing key in gRPC entry')
-      }
-      const bytes = e.getValue_asU8()
-      const value = decode ? decode(bytes) : serializer.deserialize(bytes)
-      if (result instanceof PofKeyMap) result.setFromBytes(e.getKey_asU8(), key, value)
-      else result.set(key, value)
+      result.setFromBytes(e.getKey_asU8(), () => {
+        const bytes = e.getValue_asU8()
+        return decode ? decode(bytes) : serializer.deserialize(bytes)
+      }, check)
     })
   }
 

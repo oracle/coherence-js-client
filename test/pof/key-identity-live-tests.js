@@ -43,7 +43,7 @@ it('rejects mismatched POF keys in filtered, paged and streamed reads and keeps 
   }
 })
 
-const { JsonIntegerKey, event } = require('../../lib')
+const { JsonIntegerKey, event, Processors, Extractors } = require('../../lib')
 const { run } = require('../view/scenarios')
 const { duringGap } = require('../view/recovery')
 const { setTimeout: delay } = require('node:timers/promises')
@@ -99,5 +99,50 @@ for (const storage of ['pof', 'java']) {
   it('preserves adjacent JSON integer keys on ' + storage, async function () {
     this.timeout(20000)
     await run('json', storage, adjacent)
+  })
+}
+
+async function bulkKeys ({ cache, source }) {
+  const large = () => new JsonIntegerKey(9007199254740993n)
+  const east = () => ({ id: 1, tenant: 'east' })
+  const keys = () => [east(), { id: 1 }, { id: 1, tenant: 'west' }, { id: large() },
+    { id: '🥁', nested: ['x', 1] }, true, 1, '1', 1n, large(), false, 0, '']
+  const entries = new Map(keys().map((key, i) => [key, i + 1]))
+  await source.setAll(entries)
+  const near = await cache.near()
+  try {
+    const input = keys()
+    const check = rows => {
+      assert.equal(rows.size, entries.size)
+      for (const [i, key] of input.entries()) assert.equal(rows.get(key), i + 1)
+      for (const [key, value] of entries) assert.equal(rows.get(key), value)
+      assert.equal(rows.has({ tenant: 'east', id: 1 }), false)
+    }
+    const read = [...input, 'absent', east(), large()]
+    check(await cache.getAll(read.values()))
+    check(await near.getAll(read))
+    check(await near.getAll(input))
+    const extract = Processors.extract(Extractors.identity())
+    check(await cache.invokeAll(input, extract))
+    check(await cache.invokeAll(Filters.always(), extract))
+    const selected = await cache.keys(Filters.always())
+    assert.equal(await selected.has(east()), true)
+
+    await assert.rejects(cache.setAll(new Map([[east(), 900], [east(), 901]])), /Duplicate JSON/)
+    await assert.rejects(cache.setAll(new Map([[east(), 900], [{ id: 1, tenant: undefined }, 901]])), /JSON key/)
+    await assert.rejects(cache.invokeAll([large(), large()], extract), /Duplicate JSON/)
+    check(await source.getAll(input))
+    await cache.setAll(new Map([[east(), 101]]))
+    assert.equal((await source.getAll([east()])).get(east()), 101)
+    assert.equal(await source.get({ id: 1 }), 2)
+  } finally {
+    await near.close()
+  }
+}
+
+for (const storage of ['pof', 'java']) {
+  it('preserves JSON bulk key identity on ' + storage, async function () {
+    this.timeout(20000)
+    await run('json', storage, bulkKeys)
   })
 }

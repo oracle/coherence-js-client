@@ -5,7 +5,7 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
-import { JsonIntegerKey } from './json-key'
+import { checkNumber, JsonIntegerKey } from './json-key'
 import { isUtf8 } from 'node:buffer'
 import { isDeepStrictEqual } from 'node:util'
 import { isProxy } from 'node:util/types'
@@ -31,19 +31,21 @@ export class KeySpace {
     return this.wireIdentity(this.encode(key))
   }
 
-  /** JSON peers can spell the same string with escapes or UTF-8. Keep
-   * numeric widths, compound keys and POF subject to exact wire identity. */
+  /** Decode once, retaining the validated identity alongside the caller's key. */
+  read<K> (bytes: Uint8Array): [KeyIdentity, K] {
+    const key = readKey(this.serializer, bytes) as K
+    if (key == null) throw new Error('Missing key in gRPC entry')
+    return [this.fromBytes(bytes, key), key]
+  }
+
+  /** JSON string escapes and whitespace can differ on the return trip. */
   fromBytes (bytes: Uint8Array, key: unknown = readKey(this.serializer, bytes)): KeyIdentity {
     if (this.serializer.format === 'pof') {
       checkPofKeyBytes(this.serializer, key, bytes)
       return this.wireIdentity(bytes)
     }
-    const encoded = this.encode(key)
-    if (!encoded.equals(bytes) && !(this.serializer.format === 'json' && typeof key === 'string' &&
-        bytes[0] === encoded[0] && isUtf8(bytes) && this.serializer.deserialize(bytes) === key)) {
-      throw new TypeError('Key does not round-trip to the original wire bytes')
-    }
-    return this.wireIdentity(encoded)
+    if (this.serializer.format !== 'json') throw new TypeError('Unsupported key format ' + this.serializer.format)
+    return this.wireIdentity(checkJsonKeyBytes(this.serializer, key, bytes))
   }
 
   decode<K> (identity: KeyIdentity): K {
@@ -63,10 +65,8 @@ export class KeySpace {
 
   private encode (key: unknown): Buffer {
     if (key == null) throw new TypeError('Missing key')
-    if (this.serializer.format === 'pof') return serializeKey(this.serializer, key)
-    if (this.serializer.format !== 'json') throw new TypeError('Unsupported key format ' + this.serializer.format)
-    validateJsonKey(key, new Set())
-    return this.serializer.serialize(key)
+    if (this.serializer.format !== 'pof' && this.serializer.format !== 'json') throw new TypeError('Unsupported key format ' + this.serializer.format)
+    return serializeKey(this.serializer, key)
   }
 }
 
@@ -80,7 +80,23 @@ function readKey (serializer: util.Serializer, bytes: Uint8Array): unknown {
 export function deserializeKey<K> (serializer: util.Serializer, bytes: Uint8Array): K {
   const key = readKey(serializer, bytes) as K
   if (serializer.format === 'pof') checkPofKeyBytes(serializer, key, bytes)
+  if (serializer.format === 'json' && key != null) checkJsonKeyBytes(serializer, key, bytes)
   return key
+}
+
+// Compare the original tokens, not a parsed object that may have lost duplicate
+// fields, their order or a handler's discarded properties. Only normalize JSON
+// whitespace and string escapes, including in nested keys.
+function checkJsonKeyBytes (serializer: util.Serializer, key: unknown, bytes: Uint8Array): Buffer {
+  const encoded = serializeKey(serializer, key)
+  if (encoded.equals(bytes)) return encoded
+  if (bytes[0] === encoded[0] && isUtf8(bytes)) {
+    const source = Buffer.from(bytes.buffer, bytes.byteOffset + 1, bytes.byteLength - 1).toString()
+    const normalized = source.replace(/"(?:[^"\\]|\\.)*"|[ \n\r\t]+/g,
+      token => token[0] === '"' ? JSON.stringify(JSON.parse(token)) : '')
+    if (normalized === encoded.toString('utf8', 1)) return encoded
+  }
+  throw new TypeError('JSON key does not round-trip to the original wire bytes')
 }
 
 export function checkPofKeyBytes (serializer: util.Serializer, key: unknown, bytes: Uint8Array, embedded = false): void {
@@ -140,11 +156,15 @@ export function validatePofKey (key: unknown): void {
 
 // Only admit lossless JSON data. In particular, do not sort properties, invoke
 // getters/toJSON, silently omit fields, or alias binary data with a plain object.
-function validateJsonKey (value: unknown, parents: Set<object>): void {
-  if (value instanceof JsonIntegerKey || value === null || typeof value === 'string' || typeof value === 'boolean' || typeof value === 'bigint') return
-  if (typeof value === 'number' && Number.isFinite(value) && !Object.is(value, -0) &&
-      (!Number.isInteger(value) || Number.isSafeInteger(value))) return
+export function validateJsonKey (value: unknown, handled: (object: object) => boolean, parents = new Set<object>()): void {
+  if (value === null || typeof value === 'boolean' || typeof value === 'bigint') return
+  if (typeof value === 'number') return checkNumber(value)
+  if (typeof value === 'string') {
+    if (/[\ud800-\udfff]/u.test(value)) throw new TypeError('Unpaired surrogate in JSON key')
+    return
+  }
   if (typeof value !== 'object' || isProxy(value) || parents.has(value)) throw new TypeError('Unsupported JSON key')
+  if (value instanceof JsonIntegerKey || handled(value)) return
 
   const array = Array.isArray(value)
   if (Object.getPrototypeOf(value) !== (array ? Array.prototype : Object.prototype)) {
@@ -160,7 +180,8 @@ function validateJsonKey (value: unknown, parents: Set<object>): void {
         name === '@class' || name === 'hasOwnProperty' || (array && name !== String(index))) {
       throw new TypeError('Unsupported JSON key property')
     }
-    validateJsonKey(field.value, parents)
+    validateJsonKey(name, handled, parents)
+    validateJsonKey(field.value, handled, parents)
   }
   parents.delete(value)
 }
