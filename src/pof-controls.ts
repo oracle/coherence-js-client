@@ -337,7 +337,17 @@ export class PofControls {
     const aggregate = value instanceof aggregator.PriorityAggregator
     const schedule = aggregate ? value.schedulingPriority : value.options.schedulingPriority
     if (!Number.isInteger(schedule) || schedule < 0 || schedule > 2) throw new RangeError('Invalid POF scheduling priority')
-    const id = aggregate ? 39 : value instanceof PriorityProcessor ? 103 : 87
+    let id = 39
+    let delegate: PofValue
+    if (aggregate) {
+      delegate = this.aggregate(value['aggregator'])
+    } else if (value instanceof PriorityProcessor) {
+      id = 103
+      delegate = this.process(value.delegate)
+    } else {
+      id = 87
+      delegate = this.predicate(value.filter, false)
+    }
     const result = control(id, { type: 'Integer', value: schedule })
     const timeouts = aggregate ? [value.executionTimeoutInMillis, value.requestTimeoutInMillis]
       : [value.options.executionTimeout, value.options.requestTimeout]
@@ -345,8 +355,6 @@ export class PofControls {
       if (!Number.isSafeInteger(ms) || ms < -1) throw new RangeError('Invalid POF priority timeout')
       if (ms !== 0) result.fields.push([i + 1, ms <= 22 ? { type: 'Compact', value: ms } : { type: 'Long', value: BigInt(ms) }])
     }
-    const delegate = aggregate ? this.aggregate(value['aggregator'])
-      : value instanceof PriorityProcessor ? this.process(value.delegate) : this.predicate(value.filter, false)
     result.fields.push([10, delegate])
     return result
   }
@@ -418,15 +426,17 @@ export class PofControls {
       (x, index) => this.extract(x, entry && (multi || index === 0)))))
   }
 
+  private pageFilter (value: PageFilter): PofValue {
+    const integer = (n: number): PofValue => ({ type: n <= 22 ? 'Compact' : 'Integer', value: n })
+    const result = control(78, value.filter.pof(), integer(value.pageSize))
+    if (value.page) result.fields.push([2, integer(value.page)])
+    result.fields.push([3, value.comparator?.pof() ?? { type: 'null' }], [4, { type: 'null' }], [5, { type: 'null' }])
+    return result
+  }
+
   private predicate (value: unknown, allowKeySet = true): PofValue {
     if (exact(value, PriorityFilter)) return this.visit(value, () => this.priority(value))
-    if (exact(value, PageFilter)) {
-      const integer = (n: number): PofValue => ({ type: n <= 22 ? 'Compact' : 'Integer', value: n })
-      const result = control(78, value.filter.pof(), integer(value.pageSize))
-      if (value.page) result.fields.push([2, integer(value.page)])
-      result.fields.push([3, value.comparator?.pof() ?? { type: 'null' }], [4, { type: 'null' }], [5, { type: 'null' }])
-      return result
-    }
+    if (exact(value, PageFilter)) return this.pageFilter(value)
     if (exact(value, ViewPredicate)) return value.pof()
     if (exact(value, filter.AlwaysFilter)) return control(61)
     if (exact(value, filter.NeverFilter)) return control(80)

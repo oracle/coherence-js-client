@@ -33,7 +33,7 @@ async function pages ({ cache, source }) {
     assert.equal(page.length, n)
     seen.push(...page)
   }
-  assert.deepEqual(seen.sort(), [...data.keys()])
+  assert.deepEqual(seen.toSorted((a, b) => a.localeCompare(b)), [...data.keys()])
   const values = cache.valuePager(gt, 2, order)
   assert.deepEqual(await values.page(2), [3, 4])
   assert.deepEqual(await values.previous(), [2, 2])

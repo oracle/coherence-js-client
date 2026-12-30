@@ -56,10 +56,10 @@ describe('Server page navigation', () => {
     const frames = []
     for (const order of [undefined, new SafeComparator()]) {
       const pages = pager(pof, Filters.greater(id, 0), 2, order, async function * (filter) {
-        frames.push(pof.serializeControl('filter', filter).toString('hex'))
+        yield pof.serializeControl('filter', filter).toString('hex')
       })
-      if (!order) await pages.page(0)
-      await pages.page(1)
+      if (!order) frames.push(...await pages.page(0))
+      frames.push(...await pages.page(1))
     }
     assert.deepEqual(frames, [
       '158e0100008601000034004001410040016b03640464056440',
