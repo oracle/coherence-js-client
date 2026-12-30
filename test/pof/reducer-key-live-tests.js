@@ -19,7 +19,7 @@ for (const cacheProtocol of ['v0', 'v1']) for (const format of ['json', 'pof']) 
     const codec = cache.getSerializer()
     const encode = key => (codec.serializeKey ? codec.serializeKey(key) : codec.serialize(key)).toString('hex')
     const keys = format === 'json'
-      ? [{ id: 1 }, { id: 1, tenant: 'east' }, { tenant: 'east', id: 1 }, '1', 1n, true, 1,
+      ? [{ id: 1 }, { id: 1, tenant: 'east' }, '1', 1n, true, 1,
           new JsonIntegerKey(9007199254740992n), new JsonIntegerKey(9007199254740993n)]
       : ['1', 1n, true, 1, 9007199254740993n, Buffer.of(0, 255)]
     const entries = keys.map((key, i) => [key, 7 + i])
@@ -48,6 +48,14 @@ for (const cacheProtocol of ['v0', 'v1']) for (const format of ['json', 'pof']) 
       check(await cache.aggregate([], A.reduce(self)), new Map())
       await cache.clear()
       check(await cache.aggregate(A.reduce(self)), new Map())
+      if (format === 'json') {
+        // Java materializes reducer keys as JsonObject. Map equality ignores
+        // field order, so test this order independently of its equal object.
+        const reordered = { tenant: 'east', id: 1 }
+        await cache.set(reordered, 55)
+        check(await cache.aggregate(A.reduce(self)), new Map([[encode(reordered), 55]]))
+        assert.equal(await cache.get(reordered), 55)
+      }
       console.log('REDUCER_KEY_LIVE', cacheProtocol, format, storage)
     } finally { await session.close() }
   })
