@@ -159,10 +159,7 @@ export function validatePofKey (key: unknown): void {
 export function validateJsonKey (value: unknown, handled: (object: object) => boolean, parents = new Set<object>()): void {
   if (value === null || typeof value === 'boolean' || typeof value === 'bigint') return
   if (typeof value === 'number') return checkNumber(value)
-  if (typeof value === 'string') {
-    if (/[\ud800-\udfff]/u.test(value)) throw new TypeError('Unpaired surrogate in JSON key')
-    return
-  }
+  if (typeof value === 'string') return checkKeyString(value)
   if (typeof value !== 'object' || isProxy(value) || parents.has(value)) throw new TypeError('Unsupported JSON key')
   if (value instanceof JsonIntegerKey || handled(value)) return
 
@@ -175,13 +172,22 @@ export function validateJsonKey (value: unknown, handled: (object: object) => bo
   parents.add(value)
   for (const [index, name] of keys.entries()) {
     if (array && name === 'length') continue
-    const field = Object.getOwnPropertyDescriptor(value, name)!
-    if (typeof name !== 'string' || !field.enumerable || !('value' in field) ||
-        name === '@class' || name === 'hasOwnProperty' || (array && name !== String(index))) {
-      throw new TypeError('Unsupported JSON key property')
-    }
-    validateJsonKey(name, handled, parents)
-    validateJsonKey(field.value, handled, parents)
+    const field = jsonKeyField(value, name, array ? index : undefined)
+    validateJsonKey(field, handled, parents)
   }
   parents.delete(value)
+}
+
+function jsonKeyField (object: object, name: PropertyKey, index?: number): unknown {
+  const field = Object.getOwnPropertyDescriptor(object, name)!
+  if (typeof name !== 'string' || !field.enumerable || !('value' in field) ||
+      name === '@class' || name === 'hasOwnProperty' || (index !== undefined && name !== String(index))) {
+    throw new TypeError('Unsupported JSON key property')
+  }
+  checkKeyString(name)
+  return field.value
+}
+
+function checkKeyString (value: string): void {
+  if (/[\ud800-\udfff]/u.test(value)) throw new TypeError('Unpaired surrogate in JSON key')
 }

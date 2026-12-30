@@ -49,7 +49,7 @@ describe('JSON bulk keys', () => {
     const { cache, bulk, bytes } = fixture()
     const input = { a: '🥁', text: 'x " y', id: large() }
     const read = cache.getAll([input])
-    const json = ' { "\\u0061" : "\\ud83e\\udd41", "text":"x \\u0022 y", "id":9007199254740993 } '
+    const json = String.raw` { "\u0061" : "\ud83e\udd41", "text":"x \u0022 y", "id":9007199254740993 } `
     bulk[0].stream.emit('data', new Entry().setKey(frame(json)).setValue(bytes(1)))
     bulk[0].end()
     assert.equal((await read).get(input), 1)
@@ -84,9 +84,9 @@ describe('JSON bulk keys', () => {
     let called = false
     const hidden = Object.defineProperty({ id: 1 }, 'tenant', { value: 'east' })
     const invalid = [{ id: 1, tenant: undefined }, { id: 1, tenant: () => 1 }, hidden,
-      new Decimal(NaN), [0, , 2], { id: [Symbol('a')] }, { id: new Date(0) }, new Map(), Buffer.of(42),
+      new Decimal(Number.NaN), [0, , 2], { id: [Symbol('a')] }, { id: new Date(0) }, new Map(), Buffer.of(42),
       { '@class': 'math.BigInt', value: '1' }, { id: '\ud800' }, { '\udfff': 1 }, { id: -0 },
-      { get id () { called = true } }, { toJSON () { called = true } }]
+      { get id () { called = true; return 1 } }, { toJSON () { called = true; return 1 } }]
     const near = await cache.near()
     for (const k of invalid) {
       await assert.rejects(cache.getAll(['first', k]), TypeError)
@@ -167,15 +167,18 @@ describe('JSON bulk keys', () => {
         return stream
       }
       const keys = ['ok', { id: 1, tenant: 'east' }, 1n]
-      const read = () => mode === 'getAll' ? cache.getAll(keys) : mode === 'near' ? near.getAll(keys)
-        : cache.invokeAll(mode === 'filtered' ? Filters.always() : keys, extract)
+      const read = () => {
+        if (mode === 'getAll') return cache.getAll(keys)
+        if (mode === 'near') return near.getAll(keys)
+        return cache.invokeAll(mode === 'filtered' ? Filters.always() : keys, extract)
+      }
       const data = raw => stream.emit('data', new Entry().setKey(raw).setValue(bytes(42)))
       const invalid = [
-        ['"\\u006fk"', /Duplicate/],
+        [String.raw`"\u006fk"`, /Duplicate/],
         ['{"id":0,"id":1,"tenant":"east"}', /round-trip/],
         ['{"@class":"math.BigInt","value":"1","tenant":"east"}', /round-trip/],
         ['{"id":1.0,"tenant":"east"}', /round-trip/],
-        ['"\\ud800"', /surrogate/]
+        [String.raw`"\ud800"`, /surrogate/]
       ]
       if (mode !== 'filtered') invalid.push(['{"tenant":"east","id":1}', /Unexpected/], ['"1"', /Unexpected/])
       for (const [token, error] of invalid) {
