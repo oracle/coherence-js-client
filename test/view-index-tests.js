@@ -151,8 +151,9 @@ describe('Local projected view indexes', () => {
     it('rejects a stale lookup after a reset inside the ' + field + ' codec', async () => {
       let invalidate
       const codec = Object.create(json)
-      codec.deserialize = bytes => {
-        const decoded = json.deserialize(bytes)
+      const decode = field === 'key' ? 'deserializeKey' : 'deserialize'
+      codec[decode] = bytes => {
+        const decoded = json[decode](bytes)
         if (decoded === field) invalidate?.()
         return decoded
       }

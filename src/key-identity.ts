@@ -71,7 +71,7 @@ export class KeySpace {
 }
 
 function readKey (serializer: util.Serializer, bytes: Uint8Array): unknown {
-  if (serializer.format === 'json' && !isUtf8(bytes)) throw new TypeError('Invalid UTF-8 in JSON key')
+  if (serializer.format === 'json' && !isUtf8(bytes)) throw new TypeError('Invalid UTF-8 in JSON key prevents round-trip')
   return serializer.deserializeKey ? serializer.deserializeKey(bytes) : serializer.deserialize(bytes)
 }
 
