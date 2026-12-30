@@ -39,9 +39,10 @@ def compile_fixture(s2, deps, temp, extras):
     """Regenerate the Java fixtures and independently verify edited records on this classpath."""
     suites = ["BetweenFixtures", "KeyIdentityFixtures", "TypeFixtures", "FutureFixtures", "UniformFixtures",
               "AssociationFixtures", "HierarchyFixtures", "RecorderFixtures", "ProjectionFixtures", "ExtendFixtures",
-              "ReferenceFixtures"]
+              "ReferenceFixtures", "OpaqueFixtures"]
     sources = [HERE / (name + ".java") for name in suites]
-    cp = s2.compile_fixture(deps, temp, [*extras, HERE / "AssociationPeer.java", HERE / "EvolutionFixtures.java", *sources])
+    cp = s2.compile_fixture(deps, temp, [*extras, HERE / "AssociationPeer.java", HERE / "EvolutionFixtures.java",
+                                      HERE / "OpaqueEvolution.java", *sources])
     # Keep the exact resource path expected by Python's Java generator.
     config = Path(temp) / "tests/fixtures/pof/association-pof-config.xml"
     config.parent.mkdir(parents=True)
@@ -51,11 +52,15 @@ def compile_fixture(s2, deps, temp, extras):
         ("future.js", "FutureFixtures"),
         ("uniform.js", "UniformFixtures"),
         ("hierarchy.js", "HierarchyFixtures"),
+        ("opaque.js", "OpaqueFixtures"),
     ]:
         frames = subprocess.check_output(["node", HERE / script], text=True, timeout=30).split()
         subprocess.run(["java", "-cp", cp, "grpc.client.interop." + verifier, *frames],
                        check=True, timeout=60, stdout=sys.stderr)
         print(f"Verified {len(frames)} {verifier} edits in Java", file=sys.stderr)
+    frames = subprocess.check_output(["node", HERE / "opaque.js", "--typed"], text=True, timeout=30).split()
+    subprocess.run(["java", "-cp", cp, "grpc.client.interop.OpaqueEvolution", *frames],
+                   check=True, timeout=60, stdout=sys.stderr)
     for name in suites:
         actual = subprocess.check_output(["java", "-cp", cp, "grpc.client.interop." + name], timeout=60)
         if actual != (HERE / (name + ".hex")).read_bytes():
@@ -179,6 +184,7 @@ def conformance_tests(core, env, deps):
     files.append("test/pof/view-options-live-tests.js")
     files.extend(["test/pof/continuous-aggregation-live-tests.js", "test/pof/cache-v1-live-tests.js"])
     files.append("test/pof/bulk-key-live-tests.js")
+    files.append("test/pof/opaque-live-tests.js")
     files.extend(["test/pof/readers-live-tests.js", "test/pof/extend-live-tests.js"])
     if fixed and limit_pages(deps):
         files.append("test/pof/page-live-tests.js")

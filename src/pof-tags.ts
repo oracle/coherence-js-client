@@ -7,7 +7,7 @@
 
 // Coherence PofConstants. Positive IDs (and zero) introduce sparse user types.
 export const enum Tag {
-  Short = -1, Integer = -2, Long = -3, BigInteger = -4, Float = -5, Double = -6,
+  Short = -1, Integer = -2, Long = -3, BigInteger = -4, Float = -5, Double = -6, Quad = -7,
   Decimal32 = -8, Decimal64 = -9, Decimal128 = -10,
   Boolean = -11, Octet = -12, Binary = -13, Char = -14, String = -15,
   Date = -16, YearMonth = -17, Time = -18, TimeInterval = -19, Timestamp = -20, DayTime = -21,
