@@ -481,6 +481,28 @@ retain duplicate and null rows. Passing a filter to `keys`, `entries` or
 `values` still materializes a set. No iterator can recover rows or errors
 omitted by an older proxy.
 
+### Server offset pages
+
+Use `entryPager`, `valuePager` or `keyPager` with a stateless filter and a positive page size.
+Each navigation request uses a fresh Java LimitFilter. Deploy the fixes for
+[ordered queries](https://github.com/oracle/coherence/issues/228) and
+[page boundaries](https://github.com/oracle/coherence/issues/248) first.
+The client cannot infer these capabilities from a version string. Older proxies
+can fail the request or return incorrect pages.
+
+```ts
+const pages = cache.entryPager(Filters.always(), 20, new SafeComparator())
+const first = await pages.next()
+const fourth = await pages.page(3)
+const third = await pages.previous()
+```
+
+Key pages use server order. Entry and value pages accept a value comparator.
+Writes, partition movement and ties can shift rows between requests. Use a single
+stream when you need to consume every response from one query. Only a successful
+page advances the cursor. After a short page, `next()` stays empty until you move
+explicitly. Pass an AbortSignal as the last argument to cancel a request.
+
 ### Associated-key queries
 
 Apply `associatedWith` last to search the partition that holds a key, even when
@@ -1235,6 +1257,23 @@ After a stream gap or a change to the shared subscription options, discard stale
 `event.ListenerLifecycleEvent.READY`. Both events are emitted on the affected
 `MapListener` with the stream generation. Recovery waits for acknowledgements.
 It cannot replay missed events.
+
+### Additional listener and task controls
+
+Pass `new ValueChangeEventFilter(Extractors.extract('length()'))` to
+`addMapListener` to receive updates that change the extracted length.
+`new CacheEventFilter(4, null, EventOrigin.Natural)` selects explicit deletes.
+Synthetic events can have several causes, including expiry. For POF full
+listeners, `new SemiLiteEventFilter(2)` selects updates with the old value
+omitted. Remove each listener with the same selector.
+
+Use `new ConditionalExtractor(predicate, extractor, forwardIndex)` as the
+extractor for **both** addIndex and removeIndex. An ordered partial index can
+still require a residual scan. To request scheduling from the server, wrap a
+filter or processor in `PriorityFilter` or `PriorityProcessor`, for example
+`new PriorityFilter(predicate, { schedulingPriority: 1, requestTimeout: 5000 })`.
+Execution and request timeouts are milliseconds. Zero selects the server default
+and -1 requests unlimited time. The client RPC deadline still applies.
 
 ### Projecting event values
 

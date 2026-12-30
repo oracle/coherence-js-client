@@ -861,6 +861,7 @@ export namespace util {
     }
 
     private control (kind: ControlKind, value: unknown, query = false): Buffer {
+      if (this._serializer.format === 'json' && kind !== 'event' && value instanceof filter.MapEventFilter) throw new TypeError('Listener-only event filter')
       if (!query && value instanceof filter.KeyAssociatedFilter) {
         throw new TypeError('KeyAssociatedFilter is query-only')
       }

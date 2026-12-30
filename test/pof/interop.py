@@ -22,7 +22,7 @@ HERE = Path(__file__).resolve().parent
 def compile_fixture(s2, deps, temp, extras):
     """Regenerate the Java fixtures and independently verify edited records on this classpath."""
     suites = ["BetweenFixtures", "KeyIdentityFixtures", "TypeFixtures", "FutureFixtures", "UniformFixtures",
-              "AssociationFixtures", "HierarchyFixtures", "RecorderFixtures", "ProjectionFixtures"]
+              "AssociationFixtures", "HierarchyFixtures", "RecorderFixtures", "ProjectionFixtures", "ExtendFixtures"]
     sources = [HERE / (name + ".java") for name in suites]
     cp = s2.compile_fixture(deps, temp, [*extras, HERE / "AssociationPeer.java", HERE / "EvolutionFixtures.java", *sources])
     # Keep the exact resource path expected by Python's Java generator.
@@ -127,6 +127,18 @@ def continuous_support(deps):
     return False
 
 
+def limit_pages(deps):
+    # Only the published build 82 Netty service has been qualified here for #248.
+    name = "com/oracle/coherence/grpc/proxy/NettyNamedCacheService.class"
+    for jar in deps.split(os.pathsep):
+        if Path(jar).name.startswith("coherence-grpc-proxy-"):
+            with zipfile.ZipFile(jar) as archive:
+                if name in archive.namelist():
+                    return hashlib.sha256(archive.read(name)).hexdigest() == \
+                        "c7c6f81c4ae5db4e6d471d14d7be767987a12578a1199d3df3941a6f04ddbe1f"
+    return False
+
+
 def conformance_tests(core, env, deps):
     proxy, = [p for p in deps.split(os.pathsep) if Path(p).name.startswith("coherence-grpc-proxy-common-")]
     with zipfile.ZipFile(proxy) as jar:
@@ -143,7 +155,9 @@ def conformance_tests(core, env, deps):
     files.extend(["test/pof/key-view-live-tests.js", "test/pof/projected-view-live-tests.js"])
     files.extend(["test/pof/view-changes-live-tests.js", "test/pof/view-index-live-tests.js"])
     files.append("test/pof/continuous-aggregation-live-tests.js")
-    files.append("test/pof/readers-live-tests.js")
+    files.extend(["test/pof/readers-live-tests.js", "test/pof/extend-live-tests.js"])
+    if fixed and limit_pages(deps):
+        files.append("test/pof/page-live-tests.js")
     files.extend(["test/pof/hierarchy-live-tests.js", "test/pof/projection-live-tests.js"])
     # The 14.1.2 line has no CE vector classes or registrations.
     if core.startswith("coherence-14.1.2-"):
@@ -152,7 +166,7 @@ def conformance_tests(core, env, deps):
         files.append("test/pof/vector-live-tests.js")
     subprocess.run([
         "node", "node_modules/mocha/bin/mocha.js", "--exit", *files,
-    ], env=env, cwd=HERE.parents[1], stdout=sys.stderr, check=True, timeout=90)
+    ], env=env, cwd=HERE.parents[1], stdout=sys.stderr, check=True, timeout=150)
 
 
 def main():
