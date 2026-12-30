@@ -5,6 +5,8 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
+import type { NumericResultPlan } from './aggregate-result'
+
 import { BigDecimal, decimalBits, decimalResult } from './pof-decimal'
 import { checkKeyBinding, checkPofKeyBytes, validatePofKey } from './key-identity'
 import { defaultPofLimits, maxPropertyIndex, PofSerializer, PofValue } from './pof'
@@ -433,8 +435,8 @@ export class PofContext implements util.Serializer {
   }
 
   /** Control results can include ordered projections outside the application type registry. */
-  deserializeResult (bytes: Uint8Array): unknown {
-    return this.decode(bytes, true)
+  deserializeResult (bytes: Uint8Array, numeric?: NumericResultPlan): unknown {
+    return this.decode(bytes, true, numeric)
   }
 
   /** A request expecting a plan must never invoke a registered application factory. */
@@ -442,18 +444,23 @@ export class PofContext implements util.Serializer {
     return QueryRecord.decode(this.codec.deserialize(bytes), mode)
   }
 
-  private decode (bytes: Uint8Array, result: boolean): unknown {
+  private decode (bytes: Uint8Array, result: boolean, numeric?: NumericResultPlan): unknown {
     // v0 uses an empty byte sequence for absent event values. A POF null is framed.
-    if (bytes.length === 0) return null
+    if (bytes.length === 0) {
+      numeric?.validate({ type: 'null' })
+      return null
+    }
     const plan: ReadPlan = { hasFuture: false, resultKeys: result ? new Map() : undefined }
     const node = this.codec.deserialize(bytes, undefined, plan.resultKeys)
+    numeric?.validate(node)
     if (result && node.type === 'UserType' && node.typeId === 260) return QueryRecord.decode(node)
     // Validate the complete response before invoking any application factories.
     const create = this.prepareValue(node, plan, result)
     if (plan.hasFuture && !this.codec.serialize(node).equals(bytes)) {
       throw new Error('Cannot reproduce POF future data exactly')
     }
-    return create()
+    const value = create()
+    return numeric ? numeric.convert(value) : value
   }
 
   private prepareValue (node: PofValue, plan: ReadPlan, result: boolean): () => unknown {

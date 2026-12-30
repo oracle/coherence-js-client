@@ -5,6 +5,8 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
+import { numericResultPlan } from './aggregate-result'
+
 import {CallOptions, ClientReadableStream, Deadline, Metadata, ServiceError} from '@grpc/grpc-js'
 import { addAbortListener, EventEmitter } from 'events'
 import { BytesValue } from 'google-protobuf/google/protobuf/wrappers_pb'
@@ -420,6 +422,7 @@ export interface NamedMap<K, V> {
    *                    of this Map
    */
   aggregate (keys: Iterable<K>, aggregator: SimilaritySearch): Promise<QueryResult<K, V>[]>
+  aggregate<R> (keys: Iterable<K>, aggregator: aggregator.ExactAggregator<R>): Promise<R>
   aggregate<R> (keys: Iterable<K>, aggregator: EntryAggregator<K, V, R>): Promise<R>
 
   /**
@@ -432,6 +435,7 @@ export interface NamedMap<K, V> {
    *                    of this Map
    */
   aggregate (filter: Filter, aggregator: SimilaritySearch): Promise<QueryResult<K, V>[]>
+  aggregate<R> (filter: Filter, aggregator: aggregator.ExactAggregator<R>): Promise<R>
   aggregate<R> (filter: Filter, aggregator: EntryAggregator<K, V, R>): Promise<R>
 
   /**
@@ -442,6 +446,7 @@ export interface NamedMap<K, V> {
    * @param aggregator  the {@link aggregator.EntryAggregator} that is used to aggregate across the specified entries of this Map
    */
   aggregate (aggregator: SimilaritySearch): Promise<QueryResult<K, V>[]>
+  aggregate<R> (aggregator: aggregator.ExactAggregator<R>): Promise<R>
   aggregate<R> (aggregator: EntryAggregator<K, V, R>): Promise<R>
 
   /**
@@ -993,6 +998,9 @@ export class NamedCacheClient<K = any, V = any>
   /**
    * @inheritDoc
    */
+  aggregate<R> (agent: aggregator.ExactAggregator<R>): Promise<R>
+  aggregate<R> (selection: Iterable<K> | Filter, agent: aggregator.ExactAggregator<R>): Promise<R>
+  aggregate<R = any> (kfa: Iterable<K> | Filter | EntryAggregator<K, V, R>, agg?: EntryAggregator<K, V, R>): Promise<any>
   async aggregate<R = any> (kfa: Iterable<K> | Filter | EntryAggregator<K, V, R>, agg?: EntryAggregator<K, V, R>): Promise<any> {
     const self = this
     // v1 distinguishes "all entries" from an explicitly empty key collection.
@@ -1000,6 +1008,7 @@ export class NamedCacheClient<K = any, V = any>
       ? self.requestFactory.aggregate(Filters.always(), kfa as EntryAggregator<K, V, R>)
       : self.requestFactory.aggregate(kfa, agg)
     const operation = agg ?? kfa
+    const numericPlan = self.serializer instanceof PofContext ? numericResultPlan(operation) : undefined
     const recordMode = self.serializer instanceof PofContext && operation instanceof aggregator.QueryRecorder
       ? operation.recordType : undefined
 
@@ -1019,7 +1028,8 @@ export class NamedCacheClient<K = any, V = any>
               if (!resp) throw new Error('Missing POF query record')
               return self.serializer.deserializeQueryRecord(resp.getValue_asU8(), recordMode)
             }
-            const value = resp ? self.serializer.deserializeResult(resp.getValue_asU8()) : undefined
+            if (numericPlan && !resp) throw new Error('Missing POF numeric aggregation result')
+            const value = resp ? self.serializer.deserializeResult(resp.getValue_asU8(), numericPlan) : undefined
             if (operation instanceof SimilaritySearch) checkSearchResults(value, operation.maxResults)
             return value
           }
