@@ -32,6 +32,7 @@ import { NearCache, NearCacheGroup, NearCacheOptions, openNear } from './near-ca
 import { EncodedPofMap, PofFrame } from './pof-frame'
 import { PofContext } from './pof-context'
 import { WireKeyMap } from './wire-key-map'
+import { jsonReducerResult, reducerResultPlan, ReducerResultCheck } from './reducer-result'
 import { processor, Processors } from './processors'
 import { Bundler, ReadBundleOptions, ReadBundler } from './read-bundler'
 import { pager, QueryPager } from './query-pager'
@@ -1010,6 +1011,12 @@ export class NamedCacheClient<K = any, V = any>
       ? self.requestFactory.aggregate(Filters.always(), kfa as EntryAggregator<K, V, R>)
       : self.requestFactory.aggregate(kfa, agg, self.client instanceof CacheClient)
     const operation = agg ?? kfa
+    const reducerPlan = reducerResultPlan(operation)
+    const reducers = reducerPlan ? {
+      plan: reducerPlan, space: self.keySpace,
+      expected: agg && !(kfa instanceof Filter)
+        ? new Set(request.getKeysList_asU8().map(bytes => self.keySpace.wireIdentity(bytes))) : undefined
+    } : undefined
     const numericPlan = self.serializer instanceof PofContext ? numericResultPlan(operation) : undefined
     const recordMode = self.serializer instanceof PofContext && operation instanceof aggregator.QueryRecorder
       ? operation.recordType : undefined
@@ -1025,24 +1032,26 @@ export class NamedCacheClient<K = any, V = any>
     return this.promisify((resolve, reject) => {
       self.client.aggregate(request, new Metadata(), this.session.callOptions(), (err, resp) => {
         self.resolveValue(resolve, reject, err, () => {
+          if (reducers && !resp) throw new TypeError('Missing reducer aggregation result')
           if (self.serializer instanceof PofContext) {
             if (recordMode !== undefined) {
               if (!resp) throw new Error('Missing POF query record')
               return self.serializer.deserializeQueryRecord(resp.getValue_asU8(), recordMode)
             }
             if (numericPlan && !resp) throw new Error('Missing POF numeric aggregation result')
-            const value = resp ? self.serializer.deserializeResult(resp.getValue_asU8(), numericPlan) : undefined
+            const value = resp ? self.serializer.deserializeResult(resp.getValue_asU8(), numericPlan, reducers) : undefined
             if (operation instanceof SimilaritySearch) checkSearchResults(value, operation.maxResults)
             return value
           }
-          return resp ? self.jsonAggregate(resp.getValue_asU8(), numericReturn) : undefined
+          return resp ? self.jsonAggregate(resp.getValue_asU8(), numericReturn, reducers) : undefined
         })
       })
     })
   }
 
-  private jsonAggregate (bytes: Uint8Array, numeric: boolean): any {
-    let result = this.toValue<any>(bytes)
+  private jsonAggregate (bytes: Uint8Array, numeric: boolean, reducers?: ReducerResultCheck): any {
+    let result: any = reducers
+      ? jsonReducerResult(bytes, reducers.plan, this.serializer, reducers.space, reducers.expected) : this.toValue<any>(bytes)
     if (result?.entries !== undefined && typeof result.entries !== 'function') result = result.entries
     return numeric && typeof result === 'string' ? Number(result) : result
   }
