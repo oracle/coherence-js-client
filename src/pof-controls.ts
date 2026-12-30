@@ -7,7 +7,7 @@
 
 import { aggregator, SimilaritySearch } from './aggregators'
 import { BinaryQuantIndex, BitVector, ByteVector, FloatVector } from './vectors'
-import { ChainedComparator, ExtractorComparator, InverseComparator, SafeComparator } from './comparators'
+import { ChainedComparator, ExtractorComparator, InverseComparator, SafeComparator, validateValueComparator } from './comparators'
 import { extractor, Extractors } from './extractors'
 import { filter } from './filters'
 import { defaultPofLimits, extractionTypes, PofSerializer, PofValue } from './pof'
@@ -43,7 +43,16 @@ const extracting = new Map<object, number>([
   [aggregator.MaxAggregator.prototype, 24],
   [aggregator.MinAggregator.prototype, 25],
   [aggregator.DistinctValuesAggregator.prototype, 29],
-  [aggregator.ReducerAggregator.prototype, 250]
+  [aggregator.ReducerAggregator.prototype, 250],
+  [aggregator.LongSumAggregator.prototype, 38],
+  [aggregator.LongMinAggregator.prototype, 37],
+  [aggregator.LongMaxAggregator.prototype, 36],
+  [aggregator.DoubleSumAggregator.prototype, 33],
+  [aggregator.DoubleAverageAggregator.prototype, 30],
+  [aggregator.DoubleMinAggregator.prototype, 32],
+  [aggregator.DoubleMaxAggregator.prototype, 31],
+  [aggregator.ComparableMinAggregator.prototype, 25],
+  [aggregator.ComparableMaxAggregator.prototype, 24]
 ])
 const composites = new Map<object, number>([
   [filter.AllFilter.prototype, 60],
@@ -298,7 +307,11 @@ export class PofControls {
     const parallel: PofValue = { type: 'Boolean', value: false }
     if (id) {
       const result = control(id, parallel, this.extract(value['extractor']))
-      if (id === 24 || id === 25) result.fields.push([2, { type: 'null' }])
+      if (id === 24 || id === 25) {
+        const order = value instanceof aggregator.OrderedExtremum ? value.comparator : undefined
+        if (order !== undefined) validateValueComparator(order)
+        result.fields.push([2, order === undefined ? { type: 'null' } : this.compare(order)])
+      }
       return result
     }
     if (exact(value, aggregator.TopAggregator)) return this.top(value, parallel)

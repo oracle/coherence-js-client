@@ -117,6 +117,15 @@ describe('POF builder compatibility', () => {
   })
 
   checkBuilders(Aggregators, aggregator, {
+    longSum: [[self], 38],
+    longMin: [[self], 37],
+    longMax: [[self], 36],
+    doubleSum: [[self], 33],
+    doubleAverage: [[self], 30],
+    doubleMin: [[self], 32],
+    doubleMax: [[self], 31],
+    comparableMin: [[self, new SafeComparator()], 25],
+    comparableMax: [[self, new SafeComparator()], 24],
     average: [[self], 20],
     count: [[], 28],
     distinct: [[self], 29],

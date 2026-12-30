@@ -562,3 +562,32 @@ read/write limits. The live suite forwards all ten records and their typed edits
 through v0 and v1 on POF storage, with an independent v0 encoded observer. The
 application classes are intentionally absent from the shared server registry;
 these are POF-storage checks, not a Java-storage registration or allowlist change.
+
+
+## Explicit numeric aggregation controls
+
+`NumericFixtures.java` and `NumericFixtures.hex` are copied unchanged from
+[Go #266 at b0f002e3](https://github.com/oracle/coherence-go-client/tree/b0f002e3ad18605ee3bfbde484fb83564d7e97a9/test/pof).
+The source SHA-256 is `d7d256839f4a3330eb0ce2e2484d896ae2aef803d88d7cd44eb04356638fff8a`;
+the 12-frame file is `908c6557b1fda6002f5b01e6585b15ffd1c933b92261410176d7be8308254c0a`.
+The common runner regenerates the Java controls and independent result frames
+on every CE line. The live suite covers v0/v1 and both storage formats, with
+comparator extrema on JSON/POF and explicit primitive aggregators on POF.
+JSON refusal is checked before dispatch and followed by same-session reuse.
+
+Controls include nullable results, 64-bit precision and overflow, floating
+conversion, empty/all-null inputs, key and filter selections, priority,
+composite and grouped results, and chained value comparators. Scripted replies
+verify wrong numeric widths and malformed nested results fail before application
+readers. Existing decimal aggregation, value wrappers and maintained-aggregate
+eligibility stay unchanged.
+
+The negative-only, zero-only and grouped `DoubleMax` controls also record a
+historical server defect. The exact Java class SHA-256
+`9f661802f44e00a690eeca49901399f2244e3ee7e21a38834408d423935a1d50`
+(tested CE 14.1.2-0-10 and 15.1.1-0-6) initializes with positive
+`Double.MIN_VALUE`. Only that class is expected to return the incorrect positive
+minimum. All other classes must return the correct negative or zero result.
+The runner logs the class digest and each observation; no case is skipped and
+the client has no arithmetic correction or release-based inference. Independent
+local Java aggregation and bytecode inspection confirmed both initializations.

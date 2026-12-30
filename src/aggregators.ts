@@ -7,6 +7,7 @@
 
 import { extractor, Extractors } from './extractors'
 import { filter } from './filters'
+import { validateValueComparator } from './comparators'
 import { MapEntry } from './named-cache-client'
 
 import { util } from './util'
@@ -20,7 +21,14 @@ export interface SimilaritySearchOptions {
   readonly bruteForce?: boolean
 }
 
+declare const aggregationResult: unique symbol
+
 export namespace aggregator {
+
+  /** Result type carried by the explicitly typed aggregation APIs. */
+  export interface ExactAggregator<R> extends EntryAggregator<any, any, R> {
+    readonly [aggregationResult]: R
+  }
 
   /**
    * An EntryAggregator represents processing that can be directed to occur
@@ -646,6 +654,77 @@ export namespace aggregator {
     }
   }
 
+  /** @internal Explicit Java primitive aggregation, available only with POF. */
+  export abstract class PrimitiveAggregator<R extends bigint | number> extends EntryAggregator<any, any, R | null> implements ExactAggregator<R | null> {
+    declare readonly [aggregationResult]: R | null
+    protected constructor (name: string, value: extractor.ValueExtractor | string) {
+      super(aggregatorName(name), numericExtractor(value))
+      Object.freeze(this)
+    }
+    toJSON (): never { throw new TypeError('Explicit Long and Double aggregators require POF') }
+  }
+
+  /** Sum Java longValue operands with signed 64-bit wrapping arithmetic. POF only; empty/all-null selections return null. */
+  export class LongSumAggregator extends PrimitiveAggregator<bigint> {
+    constructor (value: extractor.ValueExtractor | string) { super('LongSum', value) }
+  }
+
+  /** Minimum Java longValue; floating operands lose their fractional part. POF only; empty/all-null selections return null. */
+  export class LongMinAggregator extends PrimitiveAggregator<bigint> {
+    constructor (value: extractor.ValueExtractor | string) { super('LongMin', value) }
+  }
+
+  /** Maximum Java longValue; floating operands lose their fractional part. POF only; empty/all-null selections return null. */
+  export class LongMaxAggregator extends PrimitiveAggregator<bigint> {
+    constructor (value: extractor.ValueExtractor | string) { super('LongMax', value) }
+  }
+
+  /** Sum operands in Java double precision. POF only; empty/all-null selections return null. */
+  export class DoubleSumAggregator extends PrimitiveAggregator<number> {
+    constructor (value: extractor.ValueExtractor | string) { super('DoubleSum', value) }
+  }
+
+  /** Average operands in Java double precision. POF only; empty/all-null selections return null. */
+  export class DoubleAverageAggregator extends PrimitiveAggregator<number> {
+    constructor (value: extractor.ValueExtractor | string) { super('DoubleAverage', value) }
+  }
+
+  /** Minimum Java doubleValue. POF only; empty/all-null selections return null. */
+  export class DoubleMinAggregator extends PrimitiveAggregator<number> {
+    constructor (value: extractor.ValueExtractor | string) { super('DoubleMin', value) }
+  }
+
+  /** Maximum Java doubleValue. POF only; empty/all-null selections return null. */
+  export class DoubleMaxAggregator extends PrimitiveAggregator<number> {
+    constructor (value: extractor.ValueExtractor | string) { super('DoubleMax', value) }
+  }
+
+  /** @internal Comparator order applies to the non-null extracted values. */
+  export abstract class OrderedExtremum<R> extends EntryAggregator<any, any, R | null> implements ExactAggregator<R | null> {
+    declare readonly [aggregationResult]: R | null
+    readonly comparator: util.Comparator
+    protected constructor (name: string, value: extractor.ValueExtractor | string, order: util.Comparator) {
+      super(aggregatorName(name), numericExtractor(value))
+      validateValueComparator(order)
+      this.comparator = order
+      Object.freeze(this)
+    }
+    toJSON () {
+      validateValueComparator(this.comparator)
+      return { '@class': this['@class'], extractor: this.extractor, comparator: this.comparator }
+    }
+  }
+
+  /** Least non-null extracted value under the supplied order; null if empty. */
+  export class ComparableMinAggregator<R = unknown> extends OrderedExtremum<R> {
+    constructor (value: extractor.ValueExtractor | string, order: util.Comparator) { super('ComparableMin', value, order) }
+  }
+
+  /** Greatest non-null extracted value under the supplied order; null if empty. */
+  export class ComparableMaxAggregator<R = unknown> extends OrderedExtremum<R> {
+    constructor (value: extractor.ValueExtractor | string, order: util.Comparator) { super('ComparableMax', value, order) }
+  }
+
   /**
    * `TopAggregator` aggregates the top *N* extracted values into an array.  The extracted values must not be `null`,
    * but do not need to be unique.
@@ -942,6 +1021,10 @@ export class Aggregators {
    * @param executionTimeout    the execution timeout
    * @param requestTimeout      the request timeout
    */
+  static priority<R> (agg: aggregator.ExactAggregator<R>, schedulingPriority?: aggregator.Schedule,
+                     executionTimeout?: number, requestTimeout?: number): aggregator.PriorityAggregator<any, any, R> & aggregator.ExactAggregator<R>
+  static priority<K = any, V = any, R = any> (agg: aggregator.EntryAggregator<K, V, R>, schedulingPriority?: aggregator.Schedule,
+                                            executionTimeout?: number, requestTimeout?: number): aggregator.PriorityAggregator<K, V, R>
   static priority<K = any, V = any, R = any> (agg: aggregator.EntryAggregator<K, V, R>, schedulingPriority: aggregator.Schedule = aggregator.Schedule.STANDARD,
                                               executionTimeout: number = aggregator.Timeout.DEFAULT, requestTimeout: number = aggregator.Timeout.DEFAULT): aggregator.PriorityAggregator<K, V, R> {
     const priorityAgg = new aggregator.PriorityAggregator(agg)
@@ -1010,6 +1093,51 @@ export class Aggregators {
     return new aggregator.SumAggregator(extractorOrProperty)
   }
 
+  /** Explicit Java LongSum; POF only. Empty/all-null selections return null. */
+  static longSum (value: extractor.ValueExtractor | string): aggregator.LongSumAggregator {
+    return new aggregator.LongSumAggregator(value)
+  }
+
+  /** Explicit Java LongMin; POF only. Empty/all-null selections return null. */
+  static longMin (value: extractor.ValueExtractor | string): aggregator.LongMinAggregator {
+    return new aggregator.LongMinAggregator(value)
+  }
+
+  /** Explicit Java LongMax; POF only. Empty/all-null selections return null. */
+  static longMax (value: extractor.ValueExtractor | string): aggregator.LongMaxAggregator {
+    return new aggregator.LongMaxAggregator(value)
+  }
+
+  /** Explicit Java DoubleSum; POF only. Empty/all-null selections return null. */
+  static doubleSum (value: extractor.ValueExtractor | string): aggregator.DoubleSumAggregator {
+    return new aggregator.DoubleSumAggregator(value)
+  }
+
+  /** Explicit Java DoubleAverage; POF only. Empty/all-null selections return null. */
+  static doubleAverage (value: extractor.ValueExtractor | string): aggregator.DoubleAverageAggregator {
+    return new aggregator.DoubleAverageAggregator(value)
+  }
+
+  /** Explicit Java DoubleMin; POF only. Empty/all-null selections return null. */
+  static doubleMin (value: extractor.ValueExtractor | string): aggregator.DoubleMinAggregator {
+    return new aggregator.DoubleMinAggregator(value)
+  }
+
+  /** Explicit Java DoubleMax; POF only. Empty/all-null selections return null. */
+  static doubleMax (value: extractor.ValueExtractor | string): aggregator.DoubleMaxAggregator {
+    return new aggregator.DoubleMaxAggregator(value)
+  }
+
+  /** Comparator-backed extrema over extracted non-null values, on JSON or POF. */
+  static comparableMin<R = unknown> (value: extractor.ValueExtractor | string, order: util.Comparator): aggregator.ComparableMinAggregator<R> {
+    return new aggregator.ComparableMinAggregator<R>(value, order)
+  }
+
+  /** Comparator-backed extrema over extracted non-null values, on JSON or POF. */
+  static comparableMax<R = unknown> (value: extractor.ValueExtractor | string, order: util.Comparator): aggregator.ComparableMaxAggregator<R> {
+    return new aggregator.ComparableMaxAggregator<R>(value, order)
+  }
+
   /**
    * Return an aggregator that aggregates the top *N* extracted values into an array.
    *
@@ -1038,4 +1166,13 @@ export class SimilaritySearch extends aggregator.EntryAggregator<any, any, Query
   toJSON (): never {
     throw new TypeError('SimilaritySearch requires a POF session')
   }
+}
+
+function numericExtractor (value: extractor.ValueExtractor | string): extractor.ValueExtractor {
+  if (typeof value === 'string') {
+    if (value.split('.').some(part => !part.trim())) throw new TypeError('Expected an aggregation property')
+    return Extractors.chained(value)
+  }
+  if (!(value instanceof extractor.ValueExtractor)) throw new TypeError('Expected an aggregation extractor')
+  return value
 }

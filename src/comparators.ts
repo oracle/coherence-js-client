@@ -84,3 +84,53 @@ export class ChainedComparator implements util.Comparator {
     Object.freeze(this)
   }
 }
+
+/** @internal Extrema compare extracted values, without access to their entries. */
+export function validateValueComparator (order: util.Comparator): void {
+  let remaining = 65536
+  const path = new Set<object>()
+  function visit (value: object, depth: number, body: () => void) {
+    if (!value || path.has(value) || depth > 64 || --remaining < 0) throw new TypeError('Invalid value comparator')
+    path.add(value)
+    try { body() } finally { path.delete(value) }
+  }
+  function property (value: extractor.ValueExtractor, depth: number): void {
+    visit(value, depth, () => {
+      const type = Object.getPrototypeOf(value)
+      if (value['@class'] !== 'extractor.' + type.constructor.name) throw new TypeError('Invalid comparator extractor alias')
+      if (type === extractor.IdentityExtractor.prototype) return
+      const named = value as extractor.UniversalExtractor
+      if (type === extractor.UniversalExtractor.prototype && typeof named['name'] === 'string' &&
+          named['name'].trim() && (named['params'] === undefined || Array.isArray(named['params']) && !named['params'].length)) return
+      const chain = value as extractor.ChainedExtractor
+      if (type === extractor.ChainedExtractor.prototype && Array.isArray(chain.extractors) && chain.extractors.length) {
+        chain.extractors.forEach(child => property(child, depth + 1))
+        return
+      }
+      throw new TypeError('Expected a materialized value comparator extractor')
+    })
+  }
+  function check (value: util.Comparator, depth: number): void {
+    visit(value, depth, () => {
+      const type = Object.getPrototypeOf(value)
+      if (value['@class'] !== 'comparator.' + type.constructor.name) throw new TypeError('Invalid value comparator alias')
+      if (type === ExtractorComparator.prototype) return property((value as ExtractorComparator).extractor, depth + 1)
+      if (type === ChainedComparator.prototype) {
+        const children = (value as ChainedComparator).comparators
+        if (!Array.isArray(children) || !children.length) throw new TypeError('Empty value comparator')
+        children.forEach(child => check(child, depth + 1))
+        return
+      }
+      if (type === SafeComparator.prototype || type === InverseComparator.prototype) {
+        const delegate = (value as SafeComparator | InverseComparator).comparator
+        if (type === SafeComparator.prototype && typeof (value as SafeComparator).nullFirst !== 'boolean') {
+          throw new TypeError('Invalid comparator null ordering')
+        }
+        if (delegate !== undefined) check(delegate, depth + 1)
+        return
+      }
+      throw new TypeError('Expected a built-in value comparator')
+    })
+  }
+  check(order, 0)
+}

@@ -501,7 +501,7 @@ An unsupported nested control also fails the enclosing request.
 | Filter composition | `and`, `or`, `xor`, `forKeys`, outermost `associatedWith` queries | `PredicateFilter` |
 | `Extractors` | `identity`, `identityCast`, `extract` for properties or no-argument methods, `chained`, `compose`, `andThen`, `multi`, `key`, `pof` | Parameterized extraction |
 | `Processors` | `extract`, `conditionalPut`, `conditionalPutAll`, `conditionalRemove`, `increment`, `multiply`, `nop`, `preload`, `touch`, `update`, `versionedPut`, `versionedPutAll`, `when`, `andThen` | `invokeAccessor`, `invokeMutator`, `script` |
-| `Aggregators` | `average`, `count`, `distinct`, `groupBy`, `max`, `min`, `priority`, `record`, `reduce`, `sum`, `top`, `andThen` | `script` |
+| `Aggregators` | `average`, `count`, `distinct`, `groupBy`, `max`, `min`, `priority`, `record`, `reduce`, `sum`, `top`, `andThen`, explicit Long/Double controls, comparator-backed extrema | `script` |
 | Comparators | [Safe, extractor, inverse and chained comparators](README.md#ordering-query-results) | Custom POF delegates and sorting by binary entry paths |
 
 `Processors.extract(Extractors.multi('owner,balance'))` returns an ordered array,
@@ -566,7 +566,39 @@ path keeps its existing numeric conversions.
 `min` and `max` preserve boxed Long results as bigint. Java BigDecimalSum
 converts Long operands through double on the tested releases. For inputs
 2⁶⁰ + 1 and 2⁶⁰ the server returned 2⁶¹. JS preserves that answer as received.
-For exact totals, check whether the server can represent each operand exactly.
+Use `Aggregators.longSum(extractor)` for an exact signed 64-bit total when
+that Java arithmetic is appropriate. Existing `sum` and `average` are unchanged.
+
+The explicit numeric controls require a POF session:
+
+| Aggregators | Result | Java arithmetic |
+|---|---|---|
+| `longSum`, `longMin`, `longMax` | `bigint` or null | `longValue()`, signed 64-bit; sums wrap on overflow |
+| `doubleSum`, `doubleAverage`, `doubleMin`, `doubleMax` | `number` or null | `doubleValue()`, binary floating-point precision |
+
+All ignore null operands and return null for empty or all-null selections.
+Long conversion truncates floating-point fractions; it is not an arbitrary
+precision sum. For example, `longSum` of 2⁶⁰ + 1 and 2⁶⁰ returns 2⁶¹ + 1,
+while Long.MAX_VALUE plus 1 returns Long.MIN_VALUE. These result types are kept
+inside priority, composite and grouped aggregations as well. The stock JSON
+serializer has no aliases for these seven Java controls, so JSON use rejects
+locally, including nested use, without replacing the requested arithmetic.
+
+The tested CE 14.1.2-0-10 and 15.1.1-0-6 `DoubleMax` implementations start at
+positive `Double.MIN_VALUE`, so a nonempty negative-only or zero-only selection
+returns that positive minimum instead of its maximum. The tested CE 26.1.0-0-0,
+26.10 and 27.01 build 86 implementations return the correct result. JS preserves
+the server result; it does not detect versions or compensate for this defect.
+
+`Aggregators.comparableMin<R>(extractor, comparator)` and `comparableMax<R>`
+work on JSON and POF and return an extracted value or null. Supply a built-in
+`SafeComparator`, `InverseComparator`, `ExtractorComparator` or a chain of them.
+The comparator sees the extracted, materialized values, not their entries;
+key and binary-path comparator extractors are unsupported. Null extracted
+values are skipped regardless of comparator null ordering. For example,
+`Aggregators.comparableMin<string>(Extractors.identity(), new InverseComparator())`
+returns the greatest non-null string in natural order. Both new families are
+outside the qualified continuous-aggregation set.
 
 `distinct`, `top` and composites return arrays. `groupBy` and `reduce` return
 JS Maps, including null keys and distinct Integer and Long keys. Standard

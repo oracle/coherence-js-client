@@ -35,11 +35,21 @@ def binary_put_all(deps):
     return digest not in AFFECTED_BINARY_PUT_ALL
 
 
+def double_max_class(deps):
+    """Identify the independently reproduced old Java DoubleMax initialization."""
+    core, = [p for p in deps.split(os.pathsep)
+             if Path(p).name.startswith("coherence-") and Path(p).name[10:11].isdigit()]
+    with zipfile.ZipFile(core) as jar:
+        digest = hashlib.sha256(jar.read("com/tangosol/util/aggregator/DoubleMax.class")).hexdigest()
+    print("Numeric DoubleMax class SHA-256: " + digest, file=sys.stderr)
+    return digest
+
+
 def compile_fixture(s2, deps, temp, extras):
     """Regenerate the Java fixtures and independently verify edited records on this classpath."""
     suites = ["BetweenFixtures", "KeyIdentityFixtures", "TypeFixtures", "FutureFixtures", "UniformFixtures",
               "AssociationFixtures", "HierarchyFixtures", "RecorderFixtures", "ProjectionFixtures", "ExtendFixtures",
-              "ReferenceFixtures", "OpaqueFixtures"]
+              "ReferenceFixtures", "OpaqueFixtures", "NumericFixtures"]
     sources = [HERE / (name + ".java") for name in suites]
     cp = s2.compile_fixture(deps, temp, [*extras, HERE / "AssociationPeer.java", HERE / "EvolutionFixtures.java",
                                       HERE / "OpaqueEvolution.java", *sources])
@@ -171,7 +181,7 @@ def conformance_tests(core, env, deps):
     if not bulk:
         print("Known oracle/coherence#255 class: skipping v1 POF-to-Java binary bulk writes and their mixed-key repair seed", file=sys.stderr)
     env = dict(env, CE_SORTED_RESULTS=str(fixed).lower(), CE_CONTINUOUS=str(continuous_support(deps)).lower(),
-               CE_BINARY_PUT_ALL=str(bulk).lower())
+               CE_BINARY_PUT_ALL=str(bulk).lower(), CE_DOUBLE_MAX_CLASS=double_max_class(deps))
     files = ["test/pof/encoded-live-tests.js", "test/pof/width-live-tests.js", "test/pof/path-live-tests.js"]
     files.append("test/pof/query-live-tests.js")
     files.extend(["test/pof/comparator-live-tests.js", "test/pof/query-stream-live-tests.js"])
@@ -184,7 +194,7 @@ def conformance_tests(core, env, deps):
     files.append("test/pof/view-options-live-tests.js")
     files.extend(["test/pof/continuous-aggregation-live-tests.js", "test/pof/cache-v1-live-tests.js"])
     files.append("test/pof/bulk-key-live-tests.js")
-    files.append("test/pof/opaque-live-tests.js")
+    files.extend(["test/pof/opaque-live-tests.js", "test/pof/numeric-live-tests.js"])
     files.extend(["test/pof/readers-live-tests.js", "test/pof/extend-live-tests.js"])
     if fixed and limit_pages(deps):
         files.append("test/pof/page-live-tests.js")
