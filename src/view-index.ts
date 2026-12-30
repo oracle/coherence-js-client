@@ -22,6 +22,8 @@ export interface ViewIndex<K, R> {
   readonly residentBytes: number
   /** Detached keys in unspecified order. Throws after close, overflow or reset. */
   keys (value: R | null): readonly K[]
+  /** Ascending scalar projections. A null or omitted bound leaves that end open. */
+  rangeKeys (lower?: R | null, upper?: R | null, includeLower?: boolean, includeUpper?: boolean): readonly K[]
   /** Discard only this index. Safe to call repeatedly. */
   close (): void
 }
@@ -30,6 +32,7 @@ export interface ViewIndex<K, R> {
  * The empty label denotes a present null projection. */
 export class ProjectionIndex {
   private readonly buckets = new Map<string, Set<KeyIdentity>>()
+  private directory?: string[]
   private bytes = 0
   private failure?: Error
 
@@ -49,6 +52,7 @@ export class ProjectionIndex {
     if (this.failure) return
     this.failure = reason
     this.buckets.clear()
+    this.directory = undefined
     this.bytes = 0
     this.detach?.()
     this.detach = undefined
@@ -74,6 +78,52 @@ export class ProjectionIndex {
     return Object.freeze(keys)
   }
 
+  // Retain only the ordered bucket labels. Entries tied in scalar order
+  // may have different wire representations and remain distinct for keys().
+  range<K> (lower?: unknown, upper?: unknown, includeLower = true, includeUpper = true): readonly K[] {
+    this.check()
+    for (const bound of [lower, upper]) {
+      if (bound != null) {
+        scalar(bound)
+        encodeProjection(this.serializer, bound)
+        this.check()
+      }
+    }
+    const decode = (label: string) => {
+      const value = this.serializer.deserialize(Buffer.from(label, 'latin1'))
+      this.check()
+      return scalar(value)
+    }
+    if (!this.directory) {
+      const rows = Array.from(this.buckets.keys()).filter(Boolean).map(label => ({ label, rank: decode(label) }))
+      rows.sort((a, b) => compare(a.rank, b.rank))
+      this.directory = rows.map(row => row.label)
+    }
+    const labels = this.directory
+    const offset = (value: unknown, after: boolean) => {
+      const rank = scalar(value)
+      let low = 0
+      let high = labels.length
+      while (low < high) {
+        const mid = Math.floor((low + high) / 2)
+        const order = compare(decode(labels[mid]), rank)
+        if (order < 0 || (order === 0 && after)) low = mid + 1
+        else high = mid
+      }
+      return low
+    }
+    const from = lower == null ? 0 : offset(lower, !includeLower)
+    const end = upper == null ? labels.length : offset(upper, includeUpper)
+    const result: K[] = []
+    for (let i = from; i < end; i++) {
+      for (const key of this.buckets.get(labels[i])!) {
+        result.push(this.keySpace.decode<K>(key))
+        this.check()
+      }
+    }
+    return Object.freeze(result)
+  }
+
   // A repair can insert before deleting. Charge the final committed image.
   prepare (bytes: number): void {
     if (bytes > this.budget) this.close(new ViewCapacityError('View index byte limit exceeded'))
@@ -85,7 +135,10 @@ export class ProjectionIndex {
       const label = before.toString('latin1')
       const bucket = this.buckets.get(label)!
       bucket.delete(key)
-      if (bucket.size === 0) this.buckets.delete(label)
+      if (bucket.size === 0) {
+        this.buckets.delete(label)
+        this.directory = undefined
+      }
     }
     if (after) this.add(key, after)
   }
@@ -94,9 +147,24 @@ export class ProjectionIndex {
     const label = value.toString('latin1')
     let bucket = this.buckets.get(label)
     if (!bucket) {
+      this.directory = undefined
       bucket = new Set()
       this.buckets.set(label, bucket)
     }
     bucket.add(key)
   }
+}
+
+type Scalar = string | number | bigint
+
+function scalar (value: unknown): Scalar {
+  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'bigint') return value
+  throw new TypeError('Ordered lookup requires string, number or bigint projections')
+}
+
+function compare (left: Scalar, right: Scalar): number {
+  if (typeof left !== typeof right) throw new TypeError('Ordered lookup requires one scalar type')
+  if (Number.isNaN(left)) return Number.isNaN(right) ? 0 : -1
+  if (Number.isNaN(right)) return 1
+  return left < right ? -1 : left > right ? 1 : 0
 }

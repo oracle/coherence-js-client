@@ -906,11 +906,39 @@ load. On an open view this discards the batch, withdraws reads and starts
 bounded recovery from a fresh query. The client never publishes partial
 results. Check the projection error's `cause` for details.
 
-All three view kinds share the lifecycle, limits and iteration rules below.
+For server extraction, use `await cache.extractedView<string>(predicate, Extractors.extract('owner'))`.
+The source predicate selects entries before extraction. The server sends the property
+for both the initial query and repairs. Use identity, a property or a property chain.
+A null result retains membership. The v0 client verifies the matching keys with a
+separate query because a failed invoke-all stream can omit rows without a final
+error. A mismatch discards the generation. This also applies to concurrent changes
+in membership between the two calls.
+
+For atomic, single-entry writes through a view, use a predicate on the key alone.
+
+```ts
+const orders = await cache.writableView(Filters.like(Extractors.key(), 'order-%'))
+try {
+  const accepted = await orders.set('order-1', 0)
+  if (accepted) await orders.delete('order-1')
+} finally {
+  await orders.close()
+}
+```
+
+The owner evaluates the frozen predicate and mutates the entry in one invocation.
+A rejected key returns false, as does deleting an absent entry. An uncertain
+reply withdraws that generation without replaying the write. Closing prevents
+new writes and leaves an already submitted request to finish.
+
+All views share the lifecycle, limits and iteration rules below.
 
 - Reads are synchronous and local. On a value view, `get` returns `undefined` for absence and
   `null` for a present null. `has` distinguishes those cases. Changing a returned
-  key or value leaves the view unchanged. Write through the backing cache.
+  key or value leaves the view unchanged. Only a writable view accepts mutations.
+- `view.select((key, value) => value !== null)` returns detached pairs from one
+  committed local image. A key view takes a predicate on the key alone and
+  returns keys. Omit the predicate to select every row. Use synchronous callbacks.
 - `view.entries()`, `keyView.keys()` and async iteration capture the current generation.
   The first advance snapshots its row references. Ordinary updates leave this
   iteration stable. A reset or close invalidates the iterator, so discard any
@@ -998,7 +1026,11 @@ view ends its streams. A terminal failure rejects the next read once.
 
 ##### Local projection indexes
 
-Use `index()` on a ready projected view for repeated equality lookups.
+Use `index()` on a ready projected or extracted view for repeated lookups.
+`index.rangeKeys(lower, upper, includeLower, includeUpper)` returns keys in ascending
+order for homogeneous string, number or bigint results. Bounds are inclusive by
+default. Pass null or omit a bound for an open end. Equal ranks retain every key.
+Look up null results separately with `index.keys(null)`.
 Building it scans the committed rows once. Repairs update the buckets as
 the rows change. Both creation and lookup are synchronous and local.
 

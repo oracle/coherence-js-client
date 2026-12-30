@@ -27,7 +27,7 @@ const verification = new ViewInvalidation('verification')
  * in flight. The backing cache owns the shared event stream and its reconnect.
  */
 export class LiveView<K, V, R = V> {
-  private readonly predicate: ViewPredicate
+  readonly predicate: ViewPredicate
   private readonly options: ViewOptions
   private readonly timeout: number
   private readonly interval?: number

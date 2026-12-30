@@ -29,13 +29,14 @@ import { NearCache, NearCacheGroup, NearCacheOptions, openNear } from './near-ca
 import { EncodedPofMap, PofFrame } from './pof-frame'
 import { PofContext } from './pof-context'
 import { PofKeyMap } from './pof-key-map'
-import { processor } from './processors'
+import { processor, Processors } from './processors'
 import { Bundler, ReadBundleOptions, ReadBundler } from './read-bundler'
 import { pager, QueryPager } from './query-pager'
 import { queryIterator, QueryIterator, readQuery } from './query-stream'
 import { Session } from './session'
 import { util } from './util'
 import {
+  openExtractedView, openWritableView, WritableView,
   ContinuousKeySet, ContinuousQueryCache, openKeyView, openProjectedView, openView, ProjectedView, ViewOptions, ViewProjection
 } from './continuous-query-cache'
 import { ViewGeneration, type ViewMode } from './view-generation'
@@ -126,6 +127,12 @@ export interface NamedMap<K, V> {
    * that round-trips through the session serializer.
    */
   projectedView<R> (predicate: Filter, project: ViewProjection<V, R>, options?: ViewOptions): Promise<ProjectedView<K, R>>
+
+  /** Retain only property values extracted by the server. */
+  extractedView<R> (predicate: Filter, property: ValueExtractor, options?: ViewOptions): Promise<ProjectedView<K, R>>
+
+  /** Allow atomic server-guarded writes through a key-only predicate. */
+  writableView (predicate: Filter, options?: ViewOptions): Promise<WritableView<K, V>>
 
   /** Access already framed values on this POF map. Throws for other formats. */
   encoded (): EncodedPofMap<K>
@@ -1197,6 +1204,14 @@ export class NamedCacheClient<K = any, V = any>
     return new ViewGeneration(this, this.serializer, this.internalEmitter, predicate, options).start()
   }
 
+  extractedView<R> (predicate: Filter, property: ValueExtractor, options?: ViewOptions): Promise<ProjectedView<K, R>> {
+    return openExtractedView<K, V, R>(this, predicate, property, options)
+  }
+
+  writableView (predicate: Filter, options?: ViewOptions): Promise<WritableView<K, V>> {
+    return openWritableView(this, predicate, options)
+  }
+
   /** @internal Start a managed view. Its owner can cancel even during initial load. */
   createView<R = V> (predicate: Filter, options?: ViewOptions, mode?: ViewMode<V, R>): LiveView<K, V, R> {
     if (!this.active) throw new Error('Cache is inactive')
@@ -1335,6 +1350,21 @@ export class NamedCacheClient<K = any, V = any>
         const { key, value } = this.decodeEntry(row)
         const identity = this.keySpace.fromBytes(row.getKey_asU8(), key)
         return { key, value, identity, valueBytes: row.getValue_asU8() }
+      }, signal, undefined, true)
+  }
+
+  /** @internal Read a projection, retaining present keys even for an omitted null result. */
+  streamViewExtraction (filter: Filter, property: ValueExtractor, signal: AbortSignal): AsyncGenerator<ViewEntry<K, V>> {
+    const extract = Processors.extract<K, V>(property)
+    return this.query<Entry, ViewEntry<K, V>>(
+      call => this.client.invokeAll(this.requestFactory.invokeAll(filter, extract), call),
+      row => {
+        const bytes = row.getKey_asU8()
+        const key = deserializeKey<K>(this.serializer, bytes)
+        const identity = this.keySpace.fromBytes(bytes, key)
+        const valueBytes = row.getValue_asU8()
+        const value = valueBytes.length ? this.serializer.deserialize(valueBytes) : null
+        return { key, identity, value, valueBytes }
       }, signal, undefined, true)
   }
 

@@ -73,6 +73,36 @@ export function validateViewPredicate (value: filter.Filter, depth = 0): void {
   }
 }
 
+// Check the entire expression before allowing a write. A value predicate
+// could admit a mutation that immediately moves the entry outside the view.
+export function requireKeyPredicate (predicate: filter.Filter): void {
+  validateViewPredicate(predicate)
+  function keyOnly (f: filter.Filter): boolean {
+    if (f instanceof filter.NotFilter) return keyOnly(f['filter'])
+    if (f instanceof filter.ArrayFilter) return f['filters'].every(keyOnly)
+    if (f instanceof filter.ExtractorFilter) {
+      const e = f['extractor']
+      return e instanceof extractor.KeyExtractor || (e instanceof extractor.PofExtractor && e.target === 'key')
+    }
+    return f instanceof filter.AlwaysFilter || f instanceof filter.NeverFilter
+  }
+  if (!keyOnly(predicate)) throw new TypeError('Writable views require a key-only predicate')
+}
+
+/** @internal Copy validated property names so an application mutation cannot
+ * change the extraction between subscription, repair and recovery. */
+export class ServerExtraction {
+  readonly property: extractor.ValueExtractor
+
+  constructor (source: extractor.ValueExtractor) {
+    validateValueExtractor(source, 'view')
+    const copy = (step: extractor.ValueExtractor) => step instanceof extractor.UniversalExtractor
+      ? new extractor.UniversalExtractor(step['name']) : extractor.IdentityExtractor.INSTANCE
+    this.property = source instanceof extractor.ChainedExtractor
+      ? new extractor.ChainedExtractor(source.extractors.map(copy)) : copy(source)
+  }
+}
+
 /** @internal Capture the wire representation once, before the first subscription.
  * Nested comparisons may contain mutable operands and registered portable data. */
 export class ViewPredicate extends filter.Filter {

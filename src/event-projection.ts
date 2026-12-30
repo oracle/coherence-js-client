@@ -6,11 +6,10 @@
 
 import type { extractor } from './extractors'
 import { filter } from './filters'
-import { validateValueExtractor, validateViewPredicate } from './view-predicate'
+import { ViewPredicate, validateValueExtractor, validateViewPredicate } from './view-predicate'
 
 /** @internal Only a full listener can request a server-side projection. */
-export class EventProjection {
-  readonly '@class' = 'util.filter.MapEventTransformerFilter'
+export class EventProjection extends filter.Filter {
   readonly filter: filter.MapEventFilter<unknown, unknown>
   readonly transformer: {
     '@class': string
@@ -18,11 +17,12 @@ export class EventProjection {
     extractorNew: extractor.ValueExtractor
   }
 
-  constructor (predicate: filter.Filter | null, property: extractor.ValueExtractor) {
+  constructor (predicate: filter.Filter | null, property: extractor.ValueExtractor, mask = filter.MapEventFilter.ALL) {
+    super('util.filter.MapEventTransformerFilter')
     const source = predicate ?? filter.AlwaysFilter.INSTANCE
-    validateViewPredicate(source)
+    if (!(source instanceof ViewPredicate)) validateViewPredicate(source)
     validateValueExtractor(property, 'projection')
-    this.filter = new filter.MapEventFilter(filter.MapEventFilter.ALL, source)
+    this.filter = new filter.MapEventFilter(mask, source)
     this.transformer = {
       '@class': 'util.transformer.ExtractorEventTransformer',
       extractorOld: property,

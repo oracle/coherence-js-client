@@ -94,19 +94,24 @@ code can invalidate the generation. A gap discards every bucket. Rebuild
 explicitly from the next ready image. Use `cache.addIndex()` separately
 when the backing service needs an index for server queries.
 
-## Extend options for separate review
+## Selection, extraction and writes
 
-Java's `MapViewBuilder` and the C++ and .NET Extend `ViewBuilder` expose
-key-only and value modes and a mapping extractor. Their continuous query
-caches can support local indexes and writes under some configurations.
-The following are design boundaries for possible JS extensions. None is
-enabled by the current view API.
+Local `select` works on one detached image and checks the generation through
+the last callback. For projected and extracted views, range lookups sort
+distinct non-null buckets on demand. A change to the set of buckets invalidates
+the sort order. Exact equality still compares the encoded frames.
 
-| Option | Required behavior | Server dependency |
-| --- | --- | --- |
-| Local queries | Operate on one committed generation, preserving typed key identity, nulls, duplicate values and explicit ordering. Reject unsupported local expressions. Stop an iterator if its generation retires. | A bounded client-side scan needs no new RPC. Java-only methods and custom comparators cannot run locally without matching implementations. |
-| Write-through | Require explicit opt-in on an untransformed view. Check membership and proposed values on the owner, preserve conditional results and invalidate after uncertain outcomes. Never replay an ambiguous write. | A read followed by a separate write races concurrent changes. Each operation needs a verified atomic server processor or new server support. Projected values have no general inverse. |
+An extracted view subscribes to lite exits and transformed upserts. The
+initial load and each repair run a filtered ExtractorProcessor. On v0 a
+bounded companion key query checks membership before publication. Missing,
+unexpected or duplicate keys discard the batch. This protects against silent
+partial processor responses. The extra query can observe a concurrent change
+and trigger recovery.
 
-Any extension would keep the current rules for independent closure, bounded
-state and recovery. The backing cache remains usable after closing a reader
-or a view.
+Only `writableView` exposes guarded single-key set and delete operations.
+A value predicate could stop matching as a result of a write. The writable
+form therefore requires a predicate built from key extraction, constants
+and logical combinations. One composite processor checks the decision
+and applies the conditional mutation on the owner. Local visibility still
+depends on the ordinary event and repair path. Closing a view leaves the
+backing cache usable.

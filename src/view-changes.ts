@@ -178,6 +178,8 @@ export class ViewObservers {
       get closed () { return index.closed },
       get residentBytes () { return index.residentBytes },
       keys: (value: R | null) => index.lookup<K>(value),
+      rangeKeys: (lower?: R | null, upper?: R | null, includeLower?: boolean, includeUpper?: boolean) =>
+        index.range<K>(lower, upper, includeLower, includeUpper),
       close: () => index.close()
     })
   }
