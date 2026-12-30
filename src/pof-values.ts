@@ -95,6 +95,18 @@ export class UserType extends ExplicitValue {
   }
 }
 
+/**
+ * Mutable data-only application record for explicit reference graphs. Populate
+ * fields in increasing index order. A field may point to this record itself.
+ */
+export class GraphRecord extends ExplicitValue {
+  constructor (readonly typeId: number, readonly version = 0, readonly fields: [number, unknown][] = []) {
+    super()
+    integer(typeId, 1000, 0x7fffffff)
+    integer(version, 0, 0x7fffffff)
+  }
+}
+
 /** POF int128. A bare bigint continues to encode a Java Long. */
 export class BigInteger extends ExplicitValue {
   readonly type = 'BigInteger'

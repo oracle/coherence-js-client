@@ -13,6 +13,7 @@ export const enum Tag {
   Date = -16, YearMonth = -17, Time = -18, TimeInterval = -19, Timestamp = -20, DayTime = -21,
   List = -22, UniformCollection = -23, Array = -24, UniformArray = -25, SparseArray = -26,
   UniformSparseArray = -27, Map = -28, UniformKeysMap = -29, UniformMap = -30,
+  Identity = -31, Reference = -32,
   False = -33, True = -34, EmptyString = -35, EmptyCollection = -36, Null = -37,
   PositiveInfinity = -38, NegativeInfinity = -39, NaN = -40,
   MinusOne = -41, Zero = -42, TwentyTwo = -64

@@ -69,6 +69,8 @@ function checkUniformKey (seen: Set<unknown>, key: PofValue, type: UniformType):
 }
 
 const FMT_EXT = 0x15
+// Single packed byte encoding of T_IDENTITY (-31) after the frame marker.
+export const identityMarker = 0x5e
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 const zero = BigInt(0)
 const seven = BigInt(7)
@@ -132,7 +134,17 @@ function swapWords (data: Buffer, width: number): void {
   }
 }
 
+type WireRecord = Extract<PofValue, { type: 'UserType' }>
+type PropertySpan = { start: number, value: number, end: number }
+
 class Writer extends Budget {
+  private identities?: Map<WireRecord, number>
+
+  graph (record: WireRecord): Buffer {
+    this.identities = new Map()
+    return this.write(record, true)
+  }
+
   private buffer = Buffer.alloc(0)
   private offset = 0
 
@@ -278,7 +290,18 @@ class Writer extends Budget {
     this.packed(zone.minutes)
   }
 
-  private userType (v: Extract<PofValue, { type: 'UserType' }>, depth: number): void {
+  private userType (v: WireRecord, depth: number): void {
+    if (this.identities) {
+      if (v.typeId < 1000) throw new TypeError('References require application records')
+      const known = this.identities.get(v)
+      if (known !== undefined) {
+        this.packed(Tag.Reference)
+        return this.packed(known)
+      }
+      this.packed(Tag.Identity)
+      this.packed(this.identities.size + 1)
+      this.identities.set(v, this.identities.size + 1)
+    }
     checkIndex(v.typeId)
     checkIndex(v.version)
     this.count(v.fields.length)
@@ -426,6 +449,7 @@ class Writer extends Budget {
 class Reader extends Budget {
   private offset = 0
   private readonly buffer: Buffer
+  private identities?: WireRecord[]
 
   constructor (input: Uint8Array, limits: PofLimits, private readonly resultKeys?: Map<PofValue, Uint8Array>) {
     super(limits)
@@ -445,6 +469,62 @@ class Reader extends Budget {
     if (expected && root.type !== expected) throw new Error('Unexpected POF root type')
     if (this.offset !== this.buffer.length) throw new Error('Trailing bytes after POF root')
     return root
+  }
+
+  graph (): WireRecord {
+    this.identities = []
+    if (this.buffer[1] !== identityMarker) throw new TypeError('Expected a POF identity root')
+    const root = this.read(true)
+    if (root.type !== 'UserType') throw new TypeError('Expected a POF record')
+    return root
+  }
+
+  private reference (tag: Tag.Identity | Tag.Reference, depth: number): WireRecord {
+    const records = this.identities
+    if (!records) throw new TypeError('Unsupported POF type ' + tag + ' outside a graph')
+    const id = this.int()
+    if (tag === Tag.Reference) {
+      if (id < 1 || id > records.length) throw new Error('Unknown POF reference')
+      return records[id - 1]
+    }
+    if (id !== records.length + 1) throw new Error('Out-of-order POF identity')
+    const typeId = this.int()
+    if (typeId < 1000) throw new TypeError('Identity requires a POF application record')
+    // Reserve the node before visiting fields so a child can point back to it.
+    const node: WireRecord = { type: 'UserType', typeId, version: 0, fields: [] }
+    records.push(node)
+    return Object.assign(node, this.userType(typeId, depth))
+  }
+
+  // Only called on an already validated PofFrame. Reuse the wire reader to
+  // advance over siblings without consulting bindings or re-encoding them.
+  locate (path: readonly number[]): PropertySpan {
+    if (!path.length || path.length > this.limits.maxDepth) throw new RangeError('Invalid POF property path')
+    if (this.byte() !== FMT_EXT) throw new Error('Invalid POF frame')
+    for (const [depth, wanted] of path.entries()) {
+      checkIndex(wanted, -1)
+      const span = this.locateField(wanted, depth, depth + 1 === path.length)
+      if (span) return span
+    }
+    throw new Error('Invalid POF property path')
+  }
+
+  // Leave the cursor on the child record when the path continues.
+  private locateField (wanted: number, depth: number, leaf: boolean): PropertySpan | undefined {
+    if (this.int() < 1000) throw new TypeError('Expected a POF application record')
+    this.int() // version
+    for (;;) {
+      const start = this.offset
+      const index = this.int()
+      if (index < 0 || index > wanted) {
+        if (!leaf) throw new Error('Missing POF parent property')
+        return { start, value: start, end: start }
+      }
+      if (index === wanted && !leaf) return undefined
+      const value = this.offset
+      this.value(this.int(), depth + 1)
+      if (index === wanted) return { start, value, end: this.offset }
+    }
   }
 
   private take (size: number): number {
@@ -639,6 +719,7 @@ class Reader extends Budget {
   private value (tag: number, depth: number): PofValue {
     this.checkDepth(depth)
     switch (tag) {
+      case Tag.Identity: case Tag.Reference: return this.reference(tag, depth)
       case Tag.Null: return { type: 'null' }
       case Tag.False:
       case Tag.True: return { type: 'Compact', value: tag === Tag.True }
@@ -691,6 +772,7 @@ class Reader extends Budget {
         return { type: 'Map', value: pairs }
       }
       default:
+        if (tag >= 0 && this.identities) throw new TypeError('Missing POF record identity')
         if (tag >= 0) return this.userType(tag, depth)
         if (tag >= Tag.TwentyTwo && tag <= Tag.MinusOne) return { type: 'Compact', value: Tag.Zero - tag }
         throw new Error('Unsupported POF type ' + tag)
@@ -713,6 +795,18 @@ export class PofSerializer implements util.Serializer {
 
   serialize (value: PofValue): Buffer {
     return new Writer(this.limits).write(value, true)
+  }
+
+  serializeGraph (node: WireRecord): Buffer {
+    return new Writer(this.limits).graph(node)
+  }
+
+  deserializeGraph (bytes: Uint8Array): WireRecord {
+    return new Reader(bytes, this.limits).graph()
+  }
+
+  locate (frame: Uint8Array, path: readonly number[]): PropertySpan {
+    return new Reader(frame, this.limits).locate(path)
   }
 
   serializeRaw (value: PofValue): Buffer {

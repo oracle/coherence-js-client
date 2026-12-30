@@ -6,7 +6,7 @@
  */
 
 import type { NearCache, NearCacheOptions } from './near-cache'
-import { defaultPofLimits, PofSerializer } from './pof'
+import { defaultPofLimits, identityMarker, PofSerializer } from './pof'
 
 const wire = new PofSerializer()
 
@@ -22,12 +22,42 @@ export class PofFrame {
     if (!(bytes instanceof Uint8Array)) throw new TypeError('Expected framed POF bytes')
     if (bytes.byteLength > defaultPofLimits.maxBytes) throw new RangeError('POF byte limit exceeded')
     this.#bytes = new Uint8Array(bytes)
-    wire.deserialize(this.#bytes)
+    if (this.#bytes[1] === identityMarker) wire.deserializeGraph(this.#bytes)
+    else wire.deserialize(this.#bytes)
   }
 
   /** Return an independent copy, including the external marker. */
   toBuffer (): Buffer {
     return Buffer.from(this.#bytes)
+  }
+
+  /** Read a nested indexed property as its own frame. An omitted leaf is
+   * undefined. An explicit null is present. All parents must be records. */
+  property (...path: number[]): PofFrame | undefined {
+    const { value, end } = wire.locate(this.#bytes, path)
+    if (value === end) return undefined
+    return new PofFrame(Buffer.concat([this.#bytes.subarray(0, 1), this.#bytes.subarray(value, end)]))
+  }
+
+  /** Replace or insert a property, or omit it with undefined. The caller
+   * chooses the exact wire width. The original frame stays unchanged. */
+  withProperty (replacement: PofFrame | undefined, ...path: number[]): PofFrame {
+    const { start, end } = wire.locate(this.#bytes, path)
+    const parts = [this.#bytes.subarray(0, start)]
+    if (replacement !== undefined) {
+      if (!(replacement instanceof PofFrame) || replacement.#bytes[1] === identityMarker) {
+        throw new TypeError('Expected a POF property without graph references')
+      }
+      // A property index is the payload of a packed int, without its tag.
+      const index = wire.serializeRaw({ type: 'Integer', value: path[path.length - 1] }).subarray(1)
+      if (this.#bytes.length - (end - start) + index.length + replacement.#bytes.length - 1 > defaultPofLimits.maxBytes) {
+        throw new RangeError('POF byte limit exceeded')
+      }
+      parts.push(index, replacement.#bytes.subarray(1))
+    } else if (start === end) return this
+    parts.push(this.#bytes.subarray(end))
+    // Recheck the combined depth, element count and byte budget.
+    return new PofFrame(Buffer.concat(parts))
   }
 
   /** Prevent a JSON cache from silently storing an empty object. */
