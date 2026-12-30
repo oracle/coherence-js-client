@@ -850,7 +850,10 @@ class Reader extends Budget {
         const n = this.length(2)
         const pairs: [PofValue, PofValue][] = []
         for (let i = 0; i < n; i++) {
-          pairs.push([this.value(this.int(), depth + 1), this.value(this.int(), depth + 1)])
+          const start = this.offset
+          const key = this.value(this.int(), depth + 1)
+          this.resultKeys?.set(key, this.buffer.subarray(start, this.offset))
+          pairs.push([key, this.value(this.int(), depth + 1)])
         }
         return { type: 'Map', value: pairs }
       }

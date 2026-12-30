@@ -277,6 +277,15 @@ the explicit Long type even for `0n` and `1n`. Boxed fields allow `null` and
 default to `null` when absent. Use the default primitive binding for `writeLong`.
 The two bindings can produce different keys for the same small number.
 
+Reducer results validate each returned key against its original reply bytes before
+returning the map. This also applies inside priority, composite and grouped results.
+Java can materialize a portable key and re-serialize it with its own property writer
+when building a reducer result. For example, a boxed Long property containing `1`
+can become a compact primitive property. A boxed reader rejects that changed reply;
+a reader matching the returned encoding cannot recover the original storage key.
+Keep key schemas consistent, and use entry/key queries when the original stored
+key representation is required. The client does not reconstruct missing identity.
+
 Edit the same decoded instance to preserve the original data version and
 appended fields. The reader validates those fields against the same wire limits
 as the rest of the object, without calling their application factories.

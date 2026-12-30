@@ -104,6 +104,15 @@ a proxy converts POF Integer 1 and Long 1 to JSON, both can arrive as the
 same token `1`. The original width is then unavailable for listener routing
 and local queries. Use POF throughout if keys depend on numeric width.
 
+Reducer aggregations apply the same key checks before returning results, including
+reducers inside priority, composite and grouped aggregations. Large bare integer
+keys retain `JsonIntegerKey`; duplicate, unexpected or non-reproducible keys reject
+the complete result. JSON reducer results retain their existing entry-array shape.
+Group labels and ordinary result values keep their existing decoding behavior.
+Java materializes reducer keys before building the result map. JSON objects with
+the same fields in different orders compare equal there and can become one row.
+Use entry/key queries when distinct serialized key representations must be retained.
+
 ### Examples
 
 > NOTE: The following examples assume the Coherence container is running locally.
