@@ -5,6 +5,7 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
+import { JsonIntegerKey } from './json-key'
 import { extractor, Extractors } from './extractors'
 
 export namespace filter {
@@ -634,7 +635,7 @@ export namespace filter {
       if (name) throw new TypeError('KeyAssociatedFilter is query-only and must be outermost')
       this.validate()
       const key = this.hostKey
-      if (typeof key !== 'string' && typeof key !== 'boolean' && typeof key !== 'bigint' &&
+      if (!(key instanceof JsonIntegerKey) && typeof key !== 'string' && typeof key !== 'boolean' && typeof key !== 'bigint' &&
           !(typeof key === 'number' && Number.isFinite(key) && !Object.is(key, -0) &&
             (!Number.isInteger(key) || Number.isSafeInteger(key)))) {
         throw new TypeError('Expected a JSON scalar anchor key')

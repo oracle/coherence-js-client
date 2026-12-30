@@ -9,6 +9,7 @@ import type { QueryIterator } from './query-stream'
 import { aggregator } from './aggregators'
 import { extractor } from './extractors'
 import { filter } from './filters'
+import { checkNumber, JsonIntegerKey, reviveKeyNumber } from './json-key'
 import { deserializeKey, serializeKey } from './key-identity'
 import { BinaryQuantIndex } from './vectors'
 import {
@@ -41,6 +42,10 @@ import type { EventProjection } from './event-projection'
 import type { ControlKind } from './pof-controls'
 import { processor } from './processors'
 import Decimal from "decimal.js";
+
+function sameKey (a: unknown, b: unknown): boolean {
+  return a === b || (a instanceof JsonIntegerKey && b instanceof JsonIntegerKey && a.value === b.value)
+}
 
 export namespace util {
 
@@ -125,7 +130,7 @@ export namespace util {
      */
     set (key: K, value: V): this {
       const bucket = this.buckets[this.getBucket(key)]
-      const existing = bucket.find(entry => entry[0] === key)
+      const existing = bucket.find(entry => sameKey(entry[0], key))
       if (existing) {
         existing[1] = value
       } else {
@@ -157,7 +162,7 @@ export namespace util {
      */
     has (key: K): boolean {
       const bucket = this.buckets[this.getBucket(key)]
-      return bucket.find(entry => entry[0] === key) !== undefined
+      return bucket.find(entry => sameKey(entry[0], key)) !== undefined
     }
 
     /**
@@ -185,7 +190,7 @@ export namespace util {
      */
     get (key: K): V | undefined {
       const bucket = this.buckets[this.getBucket(key)]
-      const existing = bucket.find(entry => entry[0] === key)
+      const existing = bucket.find(entry => sameKey(entry[0], key))
       return existing ? existing[1] : undefined
     }
 
@@ -204,7 +209,7 @@ export namespace util {
      */
     delete (key: K): boolean {
       const bucket = this.buckets[this.getBucket(key)]
-      const existing = bucket.find(entry => entry[0] === key)
+      const existing = bucket.find(entry => sameKey(entry[0], key))
       if (existing) {
         bucket.splice(bucket.indexOf(existing), 1)
         this._size--
@@ -1374,6 +1379,8 @@ export namespace util {
      * @returns the `Buffer`` containing the serialized data.
      */
     serialize (obj: any): Buffer;
+    serializeKey? (key: unknown): Buffer
+    deserializeKey? (bytes: Uint8Array): unknown
 
     /** Optional wire encoding for typed request fields distinct from application data. */
     serializeControl? (kind: ControlKind, value: unknown): Buffer;
@@ -1470,6 +1477,18 @@ export namespace util {
      * @inheritDoc
      */
     public serialize (obj: any): Buffer {
+      return this.encode(obj, this._replace)
+    }
+
+    /** @internal Validate numeric keys before JSON.stringify can round or coerce them. */
+    serializeKey (key: unknown): Buffer {
+      return this.encode(key, (name, value) => {
+        checkNumber(value)
+        return this._replace(name, value)
+      })
+    }
+
+    private encode (obj: any, replace: (key: string, value: any) => any): Buffer {
       const headerBuf = Buffer.alloc(1);
       headerBuf.writeInt8(JSONSerializer.JSON_SERIALIZER_PREFIX)
 
@@ -1483,7 +1502,7 @@ export namespace util {
         }
       }
 
-      const valBuf = Buffer.from(JSON.stringify(toSerialize, this._replace));
+      const valBuf = Buffer.from(JSON.stringify(toSerialize, replace));
 
       return Buffer.concat([headerBuf, valBuf], headerBuf.length + valBuf.length);
     }
@@ -1492,13 +1511,23 @@ export namespace util {
      * @inheritDoc
      */
     public deserialize (value: any): any {
+      return this.decode(value, this._revive)
+    }
+
+    /** @internal Keep value and control decoding independent of key fidelity. */
+    deserializeKey (bytes: Uint8Array): unknown {
+      return this.decode(bytes, (name, value, context?: { source?: string }) =>
+        typeof value === 'number' ? reviveKeyNumber(value, context?.source) : this._revive(name, value))
+    }
+
+    private decode (value: Uint8Array, revive: (key: string, value: any) => any): any {
       if (value && value.length > 0) {
         let buf = Buffer.from(value)
         if (buf.length > 0) {
           if (buf.readInt8(0) == JSONSerializer.JSON_SERIALIZER_PREFIX) {
             buf = buf.subarray(1)
           }
-          return JSON.parse(buf.toString(), this._revive)
+          return JSON.parse(buf.toString(), revive)
         }
       }
       return null

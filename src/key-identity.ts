@@ -5,6 +5,7 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
+import { JsonIntegerKey } from './json-key'
 import { isUtf8 } from 'node:buffer'
 import { isDeepStrictEqual } from 'node:util'
 import { isProxy } from 'node:util/types'
@@ -32,7 +33,7 @@ export class KeySpace {
 
   /** JSON peers can spell the same string with escapes or UTF-8. Keep
    * numeric widths, compound keys and POF subject to exact wire identity. */
-  fromBytes (bytes: Uint8Array, key: unknown = this.serializer.deserialize(bytes)): KeyIdentity {
+  fromBytes (bytes: Uint8Array, key: unknown = readKey(this.serializer, bytes)): KeyIdentity {
     if (this.serializer.format === 'pof') {
       checkPofKeyBytes(this.serializer, key, bytes)
       return this.wireIdentity(bytes)
@@ -69,10 +70,15 @@ export class KeySpace {
   }
 }
 
+function readKey (serializer: util.Serializer, bytes: Uint8Array): unknown {
+  if (serializer.format === 'json' && !isUtf8(bytes)) throw new TypeError('Invalid UTF-8 in JSON key prevents round-trip')
+  return serializer.deserializeKey ? serializer.deserializeKey(bytes) : serializer.deserialize(bytes)
+}
+
 // A key must still address the same entry when it is handed back to a caller.
 // Ordinary values can be read under a compatible but differently encoded schema.
 export function deserializeKey<K> (serializer: util.Serializer, bytes: Uint8Array): K {
-  const key = serializer.deserialize(bytes)
+  const key = readKey(serializer, bytes) as K
   if (serializer.format === 'pof') checkPofKeyBytes(serializer, key, bytes)
   return key
 }
@@ -87,7 +93,7 @@ export function checkPofKeyBytes (serializer: util.Serializer, key: unknown, byt
 }
 
 export function serializeKey (serializer: util.Serializer, key: unknown): Buffer {
-  if (serializer.format !== 'pof') return serializer.serialize(key)
+  if (serializer.format !== 'pof') return serializer.serializeKey ? serializer.serializeKey(key) : serializer.serialize(key)
   validatePofKey(key)
   const bytes = serializer.serialize(key)
   if (typeof key === 'object' && !(key instanceof Uint8Array || key instanceof ExplicitValue)) {
@@ -106,6 +112,7 @@ export function checkKeyBinding (serializer: util.Serializer, key: unknown, byte
 /** @internal The v0 client delegates key decoration to the proxy. */
 export function validatePofKey (key: unknown): void {
   if (key == null) throw new TypeError('Missing POF key')
+  if (key instanceof JsonIntegerKey) throw new TypeError('Use bigint for POF Long keys')
   // V8 can preserve a NaN payload that Java normalizes on re-encoding.
   const number = key instanceof Float32 || key instanceof Float64 ? key.value : key
   if (typeof number === 'number' && Number.isNaN(number)) {
@@ -134,7 +141,7 @@ export function validatePofKey (key: unknown): void {
 // Only admit lossless JSON data. In particular, do not sort properties, invoke
 // getters/toJSON, silently omit fields, or alias binary data with a plain object.
 function validateJsonKey (value: unknown, parents: Set<object>): void {
-  if (value === null || typeof value === 'string' || typeof value === 'boolean' || typeof value === 'bigint') return
+  if (value instanceof JsonIntegerKey || value === null || typeof value === 'string' || typeof value === 'boolean' || typeof value === 'bigint') return
   if (typeof value === 'number' && Number.isFinite(value) && !Object.is(value, -0) &&
       (!Number.isInteger(value) || Number.isSafeInteger(value))) return
   if (typeof value !== 'object' || isProxy(value) || parents.has(value)) throw new TypeError('Unsupported JSON key')

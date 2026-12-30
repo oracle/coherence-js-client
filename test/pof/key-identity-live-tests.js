@@ -42,3 +42,62 @@ it('rejects mismatched POF keys in filtered, paged and streamed reads and keeps 
     await Promise.all([reader.close(), writer.close()])
   }
 })
+
+const { JsonIntegerKey, event } = require('../../lib')
+const { run } = require('../view/scenarios')
+const { duringGap } = require('../view/recovery')
+const { setTimeout: delay } = require('node:timers/promises')
+
+async function adjacent ({ cache, source }) {
+  const low = new JsonIntegerKey(9007199254740992n)
+  const high = new JsonIntegerKey(low.value + 1n)
+  await source.set(high, 42)
+  const view = await cache.view(Filters.always())
+  const near = await cache.near()
+  const events = []
+  const listen = tag => new event.MapListener().on(event.MapEventType.UPDATE, e => events.push([tag, e.key.value]))
+  const left = listen('low')
+  const right = listen('high')
+  async function until (check) {
+    const end = Date.now() + 5000
+    while (!check() && Date.now() < end) await delay(5)
+    assert.ok(check())
+  }
+  try {
+    assert.equal(view.get(high), 42)
+    assert.equal(view.has(low), false)
+    await source.set(low, 7)
+    await until(() => view.get(low) === 7)
+    const ids = (await Array.fromAsync(cache.streamKeys())).map(key => key.value)
+    assert.deepEqual(new Set(ids), new Set([low.value, high.value]))
+    const bulk = await cache.getAll([low, high])
+    assert.equal(bulk.get(low), 7)
+    assert.equal(bulk.get(high), 42)
+    await cache.addMapListener(left, low)
+    await cache.addMapListener(right, high)
+    assert.equal(await near.get(low), 7)
+    assert.equal((await near.getAll([low, high])).get(high), 42)
+    await source.set(high, 43)
+    await until(() => events.length && view.get(high) === 43)
+    assert.equal(near.stats.residentEntries, 1)
+    assert.equal(await near.get(low), 7)
+    assert.equal(await near.get(high), 43)
+    await duringGap(cache, view, () => source.set(high, 44))
+    assert.equal(view.get(high), 44)
+    await source.set(high, 45)
+    await until(() => events.length >= 2 && view.get(high) === 45)
+    assert.equal(view.get(low), 7)
+    assert.deepEqual(events, [['high', high.value], ['high', high.value]])
+  } finally {
+    await cache.removeMapListener(left, low)
+    await cache.removeMapListener(right, new JsonIntegerKey(high.value))
+    await near.close()
+    await view.close()
+  }
+}
+for (const storage of ['pof', 'java']) {
+  it('preserves adjacent JSON integer keys on ' + storage, async function () {
+    this.timeout(20000)
+    await run('json', storage, adjacent)
+  })
+}

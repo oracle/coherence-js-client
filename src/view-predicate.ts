@@ -5,6 +5,7 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
+import { reviveKeyNumber } from './json-key'
 import { extractor } from './extractors'
 import { filter } from './filters'
 import { PofSerializer, PofValue } from './pof'
@@ -84,7 +85,9 @@ export class ViewPredicate extends filter.Filter {
   }
 
   toJSON (): unknown {
-    return JSON.parse(this.bytes.toString('utf8', 1))
+    return JSON.parse(this.bytes.toString('utf8', 1), (_name, value, context?: { source?: string }) =>
+      typeof value === 'number' && Number.isInteger(value) && !Number.isSafeInteger(value)
+        ? reviveKeyNumber(value, context?.source) : value)
   }
 
   pof (): PofValue {

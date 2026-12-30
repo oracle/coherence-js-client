@@ -92,3 +92,53 @@ describe('Internal wire key identity', () => {
     assert.notEqual(space.fromKey(new Key('west', id - 1n)), identity)
   })
 })
+
+describe('JSON integer tokens', () => {
+  const { JsonIntegerKey, Filters, Extractors } = require('../lib')
+  const { deserializeKey, serializeKey } = require('../lib/key-identity')
+  const { ViewPredicate } = require('../lib/view-predicate')
+  const json = new util.JSONSerializer()
+  const space = new KeySpace(json)
+  const frame = text => Buffer.from('\x15' + text)
+
+  it('preserves the token before Number conversion, including nested and signed keys', () => {
+    for (const text of ['9007199254740992', '9007199254740993', '-9223372036854775808',
+      '1000000000000000100', '1000000000000000128', '18446744073709551615']) {
+      const bytes = frame(text)
+      const key = new JsonIntegerKey(BigInt(text))
+      assert.ok(Object.isFrozen(key))
+      assert.deepEqual(deserializeKey(json, bytes), key)
+      assert.deepEqual(serializeKey(json, key), bytes)
+      assert.deepEqual(space.decode(space.fromBytes(bytes)), key)
+      assert.notEqual(space.fromKey(key), space.fromKey(key.value))
+      assert.equal(json.deserialize(bytes), Number(text))
+      assert.equal(json.deserialize(json.serialize(key.value)), key.value)
+      const nested = frame('{"id":' + text + '}')
+      assert.deepEqual(deserializeKey(json, nested), { id: key })
+      assert.deepEqual(serializeKey(json, { id: key }), nested)
+      const map = new util.HashMap(32, [[key, 'hit']])
+      assert.equal(map.get(new JsonIntegerKey(key.value)), 'hit')
+      assert.equal(map.has(key.value), false)
+    }
+    assert.equal(deserializeKey(json, frame('9007199254740991')), Number.MAX_SAFE_INTEGER)
+    assert.equal(deserializeKey(json, frame('0.5')), 0.5)
+  })
+
+  it('rejects ambiguous numbers and invalid integer keys before listener or mutation dispatch', () => {
+    for (const key of [-0, Infinity, NaN, 2 ** 53, { id: [2 ** 53] }]) {
+      assert.throws(() => serializeKey(json, key), /numeric key/)
+    }
+    for (const token of ['-0', '1.0', '0.10000000000000001', '1e400', '18446744073709551616', '-9223372036854775809']) {
+      assert.throws(() => deserializeKey(json, frame(token)), /key|64-bit/)
+    }
+    assert.throws(() => deserializeKey(json, Buffer.of(21, 34, 255, 34)), /UTF-8/)
+    for (const value of [1, 1n, 2n ** 64n]) assert.throws(() => new JsonIntegerKey(value), /64-bit/)
+  })
+
+  it('keeps raw key operands exact when reusing frozen predicates', () => {
+    const key = new JsonIntegerKey(9007199254740993n)
+    const predicate = Filters.equal(Extractors.key(), key)
+    assert.deepEqual(json.serialize(new ViewPredicate(predicate, json)), json.serialize(predicate))
+    assert.match(json.serialize(predicate).toString(), /9007199254740993/)
+  })
+})

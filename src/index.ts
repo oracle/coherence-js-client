@@ -8,6 +8,7 @@
 export * from './extractors'
 export * from './comparators'
 export * from './session'
+export { JsonIntegerKey } from './json-key'
 export * as pof from './pof-api'
 export type { PofType, PofProperty, PofDecimal } from './pof-context'
 export { PofFrame, EncodedPofMap } from './pof-frame'
