@@ -168,6 +168,7 @@ def conformance_tests(core, env, deps):
     env = dict(env, CE_SORTED_RESULTS=str(fixed).lower(), CE_CONTINUOUS=str(continuous_support(deps)).lower(),
                CE_BINARY_PUT_ALL=str(bulk).lower())
     files = ["test/pof/encoded-live-tests.js", "test/pof/width-live-tests.js", "test/pof/path-live-tests.js"]
+    files.append("test/pof/query-live-tests.js")
     files.extend(["test/pof/comparator-live-tests.js", "test/pof/query-stream-live-tests.js"])
     files.extend(["test/pof/like-live-tests.js", "test/pof/event-metadata-live-tests.js"])
     files.extend(["test/pof/between-live-tests.js", "test/pof/index-live-tests.js"])
@@ -236,7 +237,7 @@ def main():
                 conformance_tests(core, env, deps)
                 subprocess.run([
                     "node", "node_modules/mocha/bin/mocha.js", "--exit",
-                    "test/pof/live-tests.js", "test/pof/control-live-tests.js", "test/pof/query-live-tests.js",
+                    "test/pof/live-tests.js", "test/pof/control-live-tests.js",
                     "test/pof/aggregation-live-tests.js", "test/pof/processor-live-tests.js",
                     "test/pof/event-control-live-tests.js", "test/map-listener-pof-tests.js",
                     "test/map-encoded-tests.js", "test/pof/view-live-tests.js", "test/pof/near-live-tests.js",
