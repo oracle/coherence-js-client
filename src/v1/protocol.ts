@@ -4,7 +4,7 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
-import { Client, type CallOptions, type ClientDuplexStream } from '@grpc/grpc-js'
+import { Client, Metadata, type CallOptions, type ClientDuplexStream } from '@grpc/grpc-js'
 import { loadSync, type PackageDefinition, type ServiceDefinition } from '@grpc/proto-loader'
 import { join } from 'node:path'
 import type { Session } from '../session'
@@ -78,10 +78,10 @@ export function decode (protocol: Protocol, payload: Payload): Reply {
 
 export type SubChannel = ClientDuplexStream<object, Envelope>
 
-export function openStream (session: Session, options: CallOptions): SubChannel {
+export function openStream (session: Session, options: CallOptions, metadata = new Metadata()): SubChannel {
   const client = new Client(session.address, session.channelCredentials, session.clientOptions)
   const service = bindings()['coherence.proxy.v1.ProxyService'] as ServiceDefinition
   const method = service.subChannel
   // The session owns the underlying channel. Retire only this duplex call.
-  return client.makeBidiStreamRequest(method.path, method.requestSerialize, method.responseDeserialize, options) as SubChannel
+  return client.makeBidiStreamRequest(method.path, method.requestSerialize, method.responseDeserialize, metadata, options) as SubChannel
 }

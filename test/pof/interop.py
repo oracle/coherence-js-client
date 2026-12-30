@@ -156,7 +156,7 @@ def conformance_tests(core, env, deps):
     files.extend(["test/pof/key-view-live-tests.js", "test/pof/projected-view-live-tests.js"])
     files.extend(["test/pof/view-changes-live-tests.js", "test/pof/view-index-live-tests.js"])
     files.append("test/pof/view-options-live-tests.js")
-    files.append("test/pof/continuous-aggregation-live-tests.js")
+    files.extend(["test/pof/continuous-aggregation-live-tests.js", "test/pof/cache-v1-live-tests.js"])
     files.extend(["test/pof/readers-live-tests.js", "test/pof/extend-live-tests.js"])
     if fixed and limit_pages(deps):
         files.append("test/pof/page-live-tests.js")

@@ -5,16 +5,14 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
-import {ClientDuplexStream} from '@grpc/grpc-js'
 import {EventEmitter} from 'events'
 import {EventProjection} from './event-projection'
 import type {extractor} from './extractors'
 import {filter} from './filters'
 import {MapEventResponse, MapListenerRequest, MapListenerResponse} from './grpc/messages_pb'
-import {NamedCacheServiceClient} from './grpc/services_grpc_pb'
 import {NamedCache, NamedMap} from './named-cache-client'
 import {util} from './util'
-import {ListenerStream} from './listener-stream'
+import {ListenerStream, type ListenerCall, type ListenerClient} from './listener-stream'
 import {deserializeKey, type KeyIdentity, type KeySpace} from './key-identity'
 import type {Session} from './session'
 
@@ -125,7 +123,7 @@ export namespace event {
      * @param mapEventResponse   the `gRPC` `MapEventResponse` from the server
      * @param serializer         the {@link util.Serializer} to use to deserialize in-bound `MapEvents`.
      */
-    constructor (source: NamedCache<K, V>, mapEventResponse: MapEventResponse, serializer: util.Serializer) {
+    constructor (source: NamedCache<K, V>, mapEventResponse: MapEventResponse & { expired?: boolean }, serializer: util.Serializer) {
       this._name = source.name
       this._source = () => source
       this.serializer = serializer
@@ -133,6 +131,7 @@ export namespace event {
       this.transformed = mapEventResponse.getTransformationstate() === MapEventResponse.TransformationState.TRANSFORMED
       this._synthetic = mapEventResponse.getSynthetic()
       this._priming = mapEventResponse.getPriming()
+      this.expired = mapEventResponse.expired
       this.keyBytes = mapEventResponse.getKey_asU8()
       this.newValueBytes = mapEventResponse.getNewvalue_asU8()
       this.oldValueBytes = mapEventResponse.getOldvalue_asU8()
@@ -150,8 +149,8 @@ export namespace event {
     /** Whether the event supplies an initial value for a subscription. */
     get priming (): boolean { return this._priming }
 
-    /** The v0 protocol carries no expiry flag, even for synthetic deletes. */
-    get expired (): boolean | undefined { return undefined }
+    /** Server expiry indication on v1. The v0 protocol carries no expiry flag. */
+    readonly expired: boolean | undefined
 
     /**
      * The name of cache from which the event originated.
@@ -305,7 +304,7 @@ export namespace event {
     filterId: number
   }
 
-  /** @internal One v0 stream per cache handle. Committed memberships survive
+  /** @internal One listener stream per cache handle. Committed memberships survive
    * reconnects. Routes belong only to the active stream, including provisional
    * registrations that may receive events before their subscription ACK. */
   export class MapEventsManager<K, V> {
@@ -320,7 +319,7 @@ export namespace event {
     private generation = 0
 
     constructor (private readonly namedMap: NamedMap<K, V>, private readonly session: Session,
-                 private readonly client: NamedCacheServiceClient, private readonly serializer: util.Serializer,
+                 private readonly client: ListenerClient, private readonly serializer: util.Serializer,
                  private readonly emitter: EventEmitter) {
       this.reqFactory = new util.RequestFactory(namedMap.name, session.scope, serializer)
       session.on(SessionLifecycleEvent.DISCONNECTED, this.onDisconnect)
@@ -343,7 +342,7 @@ export namespace event {
       return this.current
     }
 
-    async ensureStream (): Promise<ClientDuplexStream<MapListenerRequest, MapListenerResponse>> {
+    async ensureStream (): Promise<ListenerCall> {
       return this.open().ready
     }
 

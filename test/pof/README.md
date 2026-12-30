@@ -329,6 +329,18 @@ removal and continued v0 access. The production client negotiates the
 protocol on each call. A supporting proxy can still reject registration
 if a storage owner lacks support.
 
+## CacheService protocol 1
+
+[CacheService interop](cache-v1-live-tests.js) uses an opt-in v1 session and
+a v0 peer on the same S2 split-member fixture. It exercises JSON and POF
+against both storage formats on every CE line. Tests include the S1 Account
+frame, typed and encoded bulk access, filters, paging, processors, indexes,
+aggregation, near reads, view recovery and destroy followed by recreation.
+[Event metadata](event-metadata-live-tests.js) and [listener projections](projection-live-tests.js)
+run with each protocol. The v1 expiry flag is checked separately from synthetic
+and priming flags. [Scripted tests](../cache-v1-tests.js) use a local grpc-js
+service to inject invalid replies, cancellations, expiry and stream loss.
+
 ## Live gRPC v0 checks
 
 Use a disposable CE conversion fixture with a plaintext proxy on its own port, default scope,
