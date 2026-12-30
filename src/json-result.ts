@@ -7,7 +7,7 @@
 import { isUtf8 } from 'node:buffer'
 import type { util } from './util'
 
-/** @internal Retain original key tokens before applying JSON type handlers. */
+/** @internal Bound aggregate frames and retain original tokens for key validation. */
 export interface JsonResultNode {
   start: number
   end: number
@@ -35,7 +35,11 @@ export class JsonResultTree {
     return Buffer.from('\x15' + this.text.slice(node.start, node.end))
   }
 
-  decode (node: JsonResultNode): any { return this.serializer.deserialize(this.frame(node)) }
+  decodeAggregate (node: JsonResultNode): any {
+    const bytes = this.frame(node)
+    return this.serializer.deserializeAggregate
+      ? this.serializer.deserializeAggregate(bytes) : this.serializer.deserialize(bytes)
+  }
 
   private space (): void {
     while (/\s/.test(this.text[this.offset] ?? '') && this.offset < this.text.length) this.offset++

@@ -1162,6 +1162,30 @@ An explicitly empty key iterable selects no entries: `map.aggregate([], Aggregat
 returns zero, while other aggregators retain their server-defined empty result. To aggregate
 the whole cache, omit the key selector or use `Filters.always()`.
 
+With the built-in JSON serializer, aggregate result values preserve bare integer
+tokens outside JavaScript's safe integer range as `bigint`. For example, a
+distinct result containing Java Long values `9007199254740992` and
+`9007199254740993` returns two distinct bigint values. Safe integer tokens and
+floating-point tokens remain numbers. Tagged Java BigInteger and BigDecimal
+results retain the existing `bigint` and `Decimal` mappings, including inside
+priority, composite, grouped and reducer results. Ordinary cache value reads
+keep their existing JSON decoding. This preserves numeric magnitude; use POF
+when the Java numeric width must also remain distinct.
+
+JSON group and reducer results keep their entry-array shape. An omitted nullable
+group label or projected value is returned as an explicit `null`; reducer keys
+must still be present and pass the [key identity checks](#json-key-identity).
+Composite results retain one position per child, including null results.
+Nested map wrappers keep their existing `entries` representation. Application
+objects returned as values are not given extra nullable properties. Malformed
+group/composite shapes and invalid reducer keys reject the whole result.
+Maintained aggregates use the same JSON result decoder.
+JSON aggregate frames are limited to 16 MiB, 65,536 nodes and 64 nested levels.
+
+Empty JSON reducers still require a server that can serialize their empty map
+result ([Java #259](https://github.com/oracle/coherence/issues/259)). A server
+serialization error is propagated without replacing it with an empty result.
+
 ##### Continuous aggregation
 
 When you read the same aggregate repeatedly, you can ask Coherence to

@@ -32,7 +32,8 @@ import { NearCache, NearCacheGroup, NearCacheOptions, openNear } from './near-ca
 import { EncodedPofMap, PofFrame } from './pof-frame'
 import { PofContext } from './pof-context'
 import { WireKeyMap } from './wire-key-map'
-import { jsonReducerResult, reducerResultPlan, ReducerResultCheck } from './reducer-result'
+import { reducerResultPlan, ReducerResultCheck } from './reducer-result'
+import { jsonAggregatePlan, jsonAggregateResult, JsonAggregatePlan } from './json-aggregate-result'
 import { processor, Processors } from './processors'
 import { Bundler, ReadBundleOptions, ReadBundler } from './read-bundler'
 import { pager, QueryPager } from './query-pager'
@@ -45,9 +46,7 @@ import {
 } from './continuous-query-cache'
 import { ViewGeneration, type ViewMode } from './view-generation'
 import { LiveView } from './live-view'
-import AbstractDoubleAggregator = aggregator.AbstractDoubleAggregator
 import EntryAggregator = aggregator.EntryAggregator
-import PriorityAggregator = aggregator.PriorityAggregator
 import MapEventsManager = event.MapEventsManager
 import MapLifecycleEvent = event.MapLifecycleEvent
 import RequestStateEvent = event.RequestStateEvent
@@ -1021,13 +1020,7 @@ export class NamedCacheClient<K = any, V = any>
     const recordMode = self.serializer instanceof PofContext && operation instanceof aggregator.QueryRecorder
       ? operation.recordType : undefined
 
-    let numericReturn = (kfa instanceof AbstractDoubleAggregator || agg instanceof AbstractDoubleAggregator)
-    if (kfa instanceof PriorityAggregator) {
-      numericReturn = (kfa as any).aggregator instanceof AbstractDoubleAggregator
-    }
-    if (agg instanceof PriorityAggregator) {
-      numericReturn = (agg as any).aggregator instanceof AbstractDoubleAggregator
-    }
+    const jsonPlan = self.serializer instanceof PofContext ? undefined : jsonAggregatePlan(operation)
 
     return this.promisify((resolve, reject) => {
       self.client.aggregate(request, new Metadata(), this.session.callOptions(), (err, resp) => {
@@ -1043,25 +1036,25 @@ export class NamedCacheClient<K = any, V = any>
             if (operation instanceof SimilaritySearch) checkSearchResults(value, operation.maxResults)
             return value
           }
-          return resp ? self.jsonAggregate(resp.getValue_asU8(), numericReturn, reducers) : undefined
+          return resp ? self.jsonAggregate(resp.getValue_asU8(), jsonPlan!, reducers?.expected) : undefined
         })
       })
     })
   }
 
-  private jsonAggregate (bytes: Uint8Array, numeric: boolean, reducers?: ReducerResultCheck): any {
-    let result: any = reducers
-      ? jsonReducerResult(bytes, reducers.plan, this.serializer, reducers.space, reducers.expected) : this.toValue<any>(bytes)
+  private jsonAggregate (bytes: Uint8Array, plan: JsonAggregatePlan, expected?: ReadonlySet<KeyIdentity>): any {
+    let result: any = this.serializer.format === 'json'
+      ? jsonAggregateResult(bytes, plan, this.serializer, this.keySpace, expected) : this.toValue<any>(bytes)
     if (result?.entries !== undefined && typeof result.entries !== 'function') result = result.entries
-    return numeric && typeof result === 'string' ? Number(result) : result
+    return plan.kind === 'value' && plan.numeric && typeof result === 'string' ? Number(result) : result
   }
 
   continuousAggregation<R = unknown> (predicate: Filter, agent: EntryAggregator<K, V>): ContinuousAggregation<R> {
     if (!this.active) throw new Error('Cache is inactive')
     this.aggregationLifetime ??= new AbortController()
-    const numeric = agent instanceof AbstractDoubleAggregator
+    const plan = jsonAggregatePlan(agent)
     return defineAggregation<K, V, R>(this, this.session, this.aggregationLifetime.signal, predicate, agent,
-      bytes => this.serializer instanceof PofContext ? this.controlResult<R>(bytes) : this.jsonAggregate(bytes, numeric))
+      bytes => this.serializer instanceof PofContext ? this.controlResult<R>(bytes) : this.jsonAggregate(bytes, plan))
   }
 
   /**

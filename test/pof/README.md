@@ -591,3 +591,22 @@ minimum. All other classes must return the correct negative or zero result.
 The runner logs the class digest and each observation; no case is skipped and
 the client has no arithmetic correction or release-based inference. Independent
 local Java aggregation and bytecode inspection confirmed both initializations.
+
+## Aggregate result values
+
+`AggregateResultFixtures.java` and `AggregateResultFixtures.tsv` are copied
+unchanged from [Go at 5aebbae2](https://github.com/oracle/coherence-go-client/tree/5aebbae21cedd889f9e2bb74b5f130e5b41d1764/test/pof).
+The TSV is Go's `coherence/testdata/aggregate-results.tsv`, SHA-256
+`e8d37f9644112fc6a55d982fcfa73506cc227c39e997c1af1f21b9bf989c1875`.
+Its seven rows contain Java-produced JSON and POF pairs for decimal sums,
+groups and composite results, adjacent wide integers, omitted null fields
+and tagged BigIntegers. The common runner regenerates the complete pair set
+on every CE line without changing the shared S1/S2/S3 pin.
+
+`aggregate-values-live-tests.js` checks both protocols, client formats and
+storage formats. A POF writer establishes exact Long values; the JSON reader
+must retain their aggregate values and group labels while its ordinary read
+behavior stays unchanged. Nullable projections, nested composites/groups,
+reducer key/value separation, decimal results, empty non-reducer results and
+same-session reuse are checked. Empty JSON reducer serialization remains the
+separate Java #259 publication gate; no client fallback is used.

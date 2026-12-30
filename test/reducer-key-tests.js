@@ -53,8 +53,8 @@ describe('Reducer result key identity', () => {
       [map(row('{"@class":"math.BigInt","value":"1","tenant":"east"}')), /round-trip/],
       [map(row('1.0')), /round-trip/], [map(row('-0')), /Lossy/],
       [map(row(String.raw`"\ud800"`)), /surrogate/], [map(row('null')), /Missing key/],
-      [map('{"value":42}'), /Invalid reducer/], ['null', /Invalid reducer/], ['{}', /Invalid reducer/],
-      ['{"entries":42}', /Invalid reducer/], [map(row('"one"')).slice(0, -1), /JSON/]
+      [map('{"value":42}'), /Invalid JSON aggregation/], ['null', /Invalid JSON aggregation/], ['{}', /Invalid JSON aggregation/],
+      ['{"entries":42}', /Invalid JSON aggregation/], [map(row('"one"')).slice(0, -1), /JSON/]
     ]
     for (const [text, error] of cases) {
       await assert.rejects(query(json(text)), error)
@@ -88,8 +88,8 @@ describe('Reducer result key identity', () => {
     const result = await pending
     assert.equal(result[1].entries[0].key.value, 9007199254740993n)
     assert.deepEqual(await query(json(map('{"value":' + map(row('"one"')) + '}')),
-      A.groupBy(E.identity(), reduce())), [{ value: { '@class': 'util.LiteMap', entries: [{ key: 'one', value: 42 }] } }])
-    await assert.rejects(query(json('[1]'), A.count().andThen(reduce())), /Invalid reducer/)
+      A.groupBy(E.identity(), reduce())), [{ key: null, value: { '@class': 'util.LiteMap', entries: [{ key: 'one', value: 42 }] } }])
+    await assert.rejects(query(json('[1]'), A.count().andThen(reduce())), /Invalid JSON aggregation/)
   })
 
   it('checks explicitly requested identities and never returns data from an error terminal', async () => {
