@@ -117,6 +117,51 @@ An explicit format on `getCache(name, 'json')` or `getMap(name, 'pof')` override
 default. The proxy must support that serializer. Matching the storage format can avoid server-side
 conversion for some operations. Serialization errors fail the operation without retrying as JSON.
 
+#### Choosing the cache protocol
+
+Ordinary caches and maps default to gRPC v0. To use gRPC v1 for every
+cache and map on a session, select `cacheProtocol: 'v1'` when opening it.
+
+```js
+const { Session } = require('@oracle/coherence')
+const session = new Session({ cacheProtocol: 'v1', format: 'pof' })
+try {
+  const scores = session.getCache('scores')
+  await scores.set('Ada', 42)
+  console.log(await scores.get('Ada'))
+} finally {
+  await session.close()
+}
+```
+
+Use `cacheProtocol: 'v0'` or omit the option for a v0 deployment. Both
+protocols support JSON and POF. A v1 session requires CacheService protocol 1.
+Negotiation errors reach the caller. The client never switches protocols
+automatically or replays a write after losing a response. Check the stored
+state before retrying an operation with an uncertain outcome.
+
+For v1 POF bulk writes containing Binary or byte-array keys to Java storage,
+use a server containing the [Java #255 fix](https://github.com/oracle/coherence/issues/255).
+Affected servers can acknowledge writes that change keys or store null values.
+The [strict bulk regressions](test/pof/README.md#cacheservice-protocol-1) qualify
+the deployed server without changing the client write path.
+
+On v1, use `set(key, value, ttl)` for single-entry expiry. Supply zero or
+omit the TTL for `setIfAbsent`. The client rejects nonzero conditional and
+bulk expiry, including `-1`, because negotiating version 1 cannot establish
+that a deployment includes the fixes for
+[bulk expiry](https://github.com/oracle/coherence/issues/234) and
+[conditional expiry](https://github.com/oracle/coherence/issues/235).
+The v0 conditional expiry path is unchanged.
+
+V1 multiplexes requests on a cache stream and restores listener registrations
+on a separate stream. Closing a query retires that request. A paused iterator
+can buffer up to 1,024 rows or 16 MiB. Exceeding either bound fails that
+query. Each stream allows up to 256 outstanding requests and 16 MiB of queued
+requests and buffered unary results. Close iterators promptly on early exit.
+
+#### POF cache values
+
 POF supports single and bulk reads and writes, previous values, key listeners and selected query controls.
 Use JavaScript `number` for signed 32-bit integers, `bigint` for signed 64-bit integers,
 and fractional numbers for doubles. Use `new pof.Float64(1)` when a whole number must be a
@@ -193,8 +238,8 @@ messages.
 
 Use `await session.getQueue(name)` for FIFO or pass `QueueType.Paged` for a
 paged queue. Use `await session.getDeque(name)` for a double-ended queue.
-All three require a proxy with gRPC v1 QueueService. Ordinary cache operations
-on the same session continue to use v0. Per-offer expiry is unsupported.
+All three require a proxy with gRPC v1 QueueService regardless of the session’s
+cache protocol. Per-offer expiry is unsupported.
 
 ```js
 import { Session, QueueType } from '@oracle/coherence'
@@ -577,8 +622,10 @@ The currently supported properties are:
   the incoming data version, edit and write back the **same decoded instance**. Copying its visible
   properties into a new object loses the private remainder. Unsupported wire types fail on read.
 * `address` - the address of the Coherence gRPC proxy.  This defaults to `localhost:1408`.
+* `cacheProtocol` - [cache and map transport](#choosing-the-cache-protocol), either `'v0'` (default) or `'v1'`.
 * `requestTimeoutInMillis` - the gRPC request timeout in milliseconds.  This defaults to `60000`.
-* `callOptions` - per-request gRPC call options.
+* `callOptions` - gRPC call options. On v1 each request uses its own deadline.
+  Transport options apply when opening the shared stream.
 * `tls` - options related to the configuration of TLS.
     - `enabled` - determines if TLS is enabled or not.  This defaults to `false` (NOTE: assumes `true` if all three `COHERENCE_TLS_*` (see subsequent bullets) environment variables are defined)
     - `caCertPath` - the path to the CA certificate.  This may be configured using the environment variable `COHERENCE_TLS_CERTS_PATH`
@@ -1136,7 +1183,7 @@ cache's scope and serializer. It requires CacheService protocol 2. A proxy
 selecting version 1 causes `ContinuousAggregationUnsupportedError`. All
 storage owners must also support continuous aggregation. Backing service
 errors reach the caller without a fallback scan. Ordinary cache operations
-and listeners keep using v0.
+and listeners keep using the selected cache protocol.
 
 Pass an optional `signal` or absolute `deadline` (Date or Unix milliseconds)
 to any operation. One deadline covers negotiation, cache acquisition and
@@ -1274,8 +1321,8 @@ Subscriptions with identical serialized selectors share one server registration.
 Lite listeners can receive values while a full listener is present.
 
 Each `MapEvent` exposes the server's `synthetic` and `priming` flags even when
-a lite listener receives no values. The JS client uses gRPC v0, which omits the
-expiry flag. `change.expired` is therefore `undefined`. A synthetic deletion alone
+a lite listener receives no values. On v1, `change.expired` is the server's
+boolean expiry flag. On v0 it is `undefined`. A synthetic deletion alone
 doesn't identify its cause.
 
 To request the current value when the server registers a single key, attach the
@@ -1348,7 +1395,7 @@ on the values and can be identity, a property, a no-argument method such as
 unsupported for the projection. Missing values are `null`. The key, cache name
 and event flags describe the original change.
 
-JSON and POF subscriptions share the existing v0 listener lifecycle. Only the
+JSON and POF subscriptions follow the same listener lifecycle on v0 and v1. Only the
 filter IDs selected by the server receive a transformed event. Equal projections
 share a server registration and close independently. The optional fourth
 `AbortSignal` cancels a pending registration. Use `close(signal)` to remove an

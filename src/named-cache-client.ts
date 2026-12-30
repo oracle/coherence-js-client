@@ -22,6 +22,7 @@ import {
   GetRequest,
   OptionalValue,
 } from './grpc/messages_pb'
+import { CacheClient } from './v1/cache-client'
 import { NamedCacheServiceClient } from './grpc/services_grpc_pb'
 import { deserializeKey, KeyIdentity, KeySpace } from './key-identity'
 import type { NearValue } from './near-store'
@@ -809,7 +810,7 @@ export class NamedCacheClient<K = any, V = any>
    * @internal
    * The `gRPC` service client.
    */
-  private readonly client: NamedCacheServiceClient
+  private readonly client: NamedCacheServiceClient | CacheClient
   /**
    * @internal
    * The `gRPC` request factory.
@@ -847,10 +848,9 @@ export class NamedCacheClient<K = any, V = any>
     this.keySpace = new KeySpace(serializer)
 
     this.requestFactory = new RequestFactory(this.cacheName, this.session.scope, this.serializer)
-    this.client = new NamedCacheServiceClient(
-      session.address, // Ignored since we are using a shared Channel
-      session.channelCredentials,
-      session.clientOptions) // shared channel defined here
+    this.client = session.options.cacheProtocol === 'v1'
+      ? new CacheClient(session, cacheName, serializer.format, this.keySpace, () => this.notifyDestroyed())
+      : new NamedCacheServiceClient(session.address, session.channelCredentials, session.clientOptions)
 
     // We maintain two separate EventEmitters;
     //
@@ -995,7 +995,10 @@ export class NamedCacheClient<K = any, V = any>
    */
   async aggregate<R = any> (kfa: Iterable<K> | Filter | EntryAggregator<K, V, R>, agg?: EntryAggregator<K, V, R>): Promise<any> {
     const self = this
-    const request = this.requestFactory.aggregate(kfa, agg)
+    // v1 distinguishes "all entries" from an explicitly empty key collection.
+    const request = self.client instanceof CacheClient && !agg
+      ? self.requestFactory.aggregate(Filters.always(), kfa as EntryAggregator<K, V, R>)
+      : self.requestFactory.aggregate(kfa, agg)
     const operation = agg ?? kfa
     const recordMode = self.serializer instanceof PofContext && operation instanceof aggregator.QueryRecorder
       ? operation.recordType : undefined
@@ -1257,7 +1260,7 @@ export class NamedCacheClient<K = any, V = any>
       row => {
         const { key, value } = this.decodeEntry(row)
         return { key, value }
-      }, signal, filter instanceof KeyAssociatedFilter ? row => row.getKey_asU8() : undefined), options.signal)
+      }, signal, !(this.client instanceof CacheClient) && filter instanceof KeyAssociatedFilter ? row => row.getKey_asU8() : undefined), options.signal)
   }
 
   streamKeys (filter: Filter = Filters.always(), options: Pick<QueryStreamOptions, 'signal'> = {}): QueryIterator<K> {
@@ -1266,11 +1269,11 @@ export class NamedCacheClient<K = any, V = any>
     }
     return queryIterator(signal => this.query<BytesValue, K>(
       call => this.client.keySet(this.requestFactory.keySet(filter), call),
-      row => this.decodeKey(row), signal, filter instanceof KeyAssociatedFilter ? row => row.getValue_asU8() : undefined), options.signal)
+      row => this.decodeKey(row), signal, !(this.client instanceof CacheClient) && filter instanceof KeyAssociatedFilter ? row => row.getValue_asU8() : undefined), options.signal)
   }
 
   streamValues (filter: Filter = Filters.always(), options: QueryStreamOptions = {}): QueryIterator<V> {
-    if (filter instanceof KeyAssociatedFilter) {
+    if (!(this.client instanceof CacheClient) && filter instanceof KeyAssociatedFilter) {
       return queryIterator(signal => this.associatedValues(filter, { ...options, signal }), options.signal)
     }
     return queryIterator(signal => this.query<BytesValue, V>(
@@ -1446,7 +1449,7 @@ export class NamedCacheClient<K = any, V = any>
     const self = this
     const request = this.requestFactory.removeIndex(extractor)
     return this.promisify((resolve, reject) => {
-      self.client.removeIndex(request, (err: ServiceError | null) => {
+      self.client.removeIndex(request, new Metadata(), this.session.callOptions(), (err: ServiceError | null) => {
         self.resolveValue(resolve, reject, err)
       })
     })
@@ -1748,8 +1751,8 @@ export class NamedCacheClient<K = any, V = any>
    */
   async destroy (): Promise<void> {
     if (!this.active) return
-    return this.mutate(undefined, () => this.lifecycle(MapLifecycleEvent.DESTROYED, done => {
-      this.client.destroy(this.requestFactory.destroy(), new Metadata(), this.session.callOptions(), done)
+    return this.mutate(undefined, () => this.lifecycle(MapLifecycleEvent.DESTROYED, (options, done) => {
+      this.client.destroy(this.requestFactory.destroy(), new Metadata(), options, done)
     }))
   }
 
@@ -1760,18 +1763,22 @@ export class NamedCacheClient<K = any, V = any>
 
   /** @inheritDoc */
   truncate (): Promise<void> {
-    return this.mutate(undefined, () => this.lifecycle(MapLifecycleEvent.TRUNCATED, done => {
-      this.client.truncate(this.requestFactory.truncate(), new Metadata(), this.session.callOptions(), done)
+    return this.mutate(undefined, () => this.lifecycle(MapLifecycleEvent.TRUNCATED, (options, done) => {
+      this.client.truncate(this.requestFactory.truncate(), new Metadata(), options, done)
     }))
   }
 
-  // The v0 response is a cache event on the same stream. Never send before INIT
-  // or leave a waiter behind when the stream or unary request fails.
-  private async lifecycle (type: MapLifecycleEvent, send: (done: (error: ServiceError | null) => void) => void): Promise<void> {
+  // A v1 lifecycle notification can precede the request's terminal response.
+  // Require both, with a single timeout and no replay on stream loss.
+  private async lifecycle (type: MapLifecycleEvent,
+                           send: (options: CallOptions, done: (error: ServiceError | null) => void) => void): Promise<void> {
+    const options = this.client instanceof CacheClient ? this.session.callOptions() : undefined
     await this.mapEventsHandler.ensureStream()
+    if (!this.active) throw new Error('Cache closed during ' + type)
     return new Promise<void>((resolve, reject) => {
       const events = this.internalEmitter
-      const timeout = this.session.options.requestTimeoutInMillis
+      const timeout = Math.min(this.session.options.requestTimeoutInMillis, Number(options?.deadline ?? Infinity) - Date.now())
+      if (timeout <= 0) return reject(new Error(type + ' deadline exceeded'))
       const timer = Number.isFinite(timeout) ? setTimeout(() => fail(new Error(type + ' timed out')), timeout) : undefined
       const cleanup = () => {
         clearTimeout(timer)
@@ -1780,7 +1787,12 @@ export class NamedCacheClient<K = any, V = any>
         events.off(MapLifecycleEvent.RELEASED, closed)
         events.off(MapLifecycleEvent.DESTROYED, closed)
       }
-      const complete = () => { cleanup(); resolve() }
+      let acknowledged = !(this.client instanceof CacheClient)
+      let notified = false
+      const complete = () => {
+        notified = true
+        if (acknowledged) { cleanup(); resolve() }
+      }
       const fail = (error: unknown) => { cleanup(); reject(error) }
       const closed = () => fail(new Error('Cache closed during ' + type))
       events.once(type, complete)
@@ -1788,7 +1800,11 @@ export class NamedCacheClient<K = any, V = any>
       events.once(MapLifecycleEvent.RELEASED, closed)
       if (type !== MapLifecycleEvent.DESTROYED) events.once(MapLifecycleEvent.DESTROYED, closed)
       try {
-        send(error => { if (error) fail(error) })
+        send(options ?? this.session.callOptions(), error => {
+          if (error) return fail(error)
+          acknowledged = true
+          if (notified) complete()
+        })
       } catch (error) {
         fail(error)
       }
@@ -1843,7 +1859,7 @@ export class NamedCacheClient<K = any, V = any>
         }
         // wrap reject with custom logic for handling unsupported gRPC operations
         let rejectWrapper: (reason?: any) => void = (reason?: any) => {
-          if (reason && reason?.code == 12) {
+          if (!(self.client instanceof CacheClient) && reason?.code === 12) {
             reject(new Error("This operation is not supported by the current gRPC proxy. " +
             "Either upgrade the version of Coherence on the gRPC proxy or connect to" +
             " a gRPC proxy that supports the operation"))
@@ -1899,6 +1915,7 @@ export class NamedCacheClient<K = any, V = any>
       if (cacheName == self.cacheName) {
         // noinspection JSIgnoredPromiseFromCall
         self.mapEventsHandler.closeEventStream()
+        if (self.client instanceof CacheClient) self.client.close()
         self._destroyed = true
         self.aggregationLifetime?.abort(new Error('Cache is destroyed'))
         self.emit(MapLifecycleEvent.DESTROYED, cacheName) // notify NamedCacheClient level listeners
@@ -1915,6 +1932,7 @@ export class NamedCacheClient<K = any, V = any>
       if (cacheName == self.cacheName) {
         // noinspection JSIgnoredPromiseFromCall
         self.mapEventsHandler.closeEventStream()
+        if (self.client instanceof CacheClient) self.client.close()
         self._released = true
         self.aggregationLifetime?.abort(new Error('Cache is released'))
         self.emit(MapLifecycleEvent.RELEASED, cacheName, this.serializer.format) // notify NamedCacheClient level listeners

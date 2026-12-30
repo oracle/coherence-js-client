@@ -5,12 +5,20 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
-import type { ClientDuplexStream } from '@grpc/grpc-js'
-import { addAbortListener } from 'node:events'
+import type { Deadline } from '@grpc/grpc-js'
+import { addAbortListener, type EventEmitter } from 'node:events'
 import type { MapListenerRequest, MapListenerResponse } from './grpc/messages_pb'
-import type { NamedCacheServiceClient } from './grpc/services_grpc_pb'
 
-type Duplex = ClientDuplexStream<MapListenerRequest, MapListenerResponse>
+export interface ListenerCall extends EventEmitter {
+  write (request: MapListenerRequest, done: (error?: Error | null) => void): void
+  cancel (): void
+}
+
+export interface ListenerClient {
+  events (): ListenerCall
+  waitForReady (deadline: Deadline, callback: (error?: Error) => void): void
+}
+
 // grpc-js may deliver a cancellation error after teardown. Do not retain the
 // retired generation just to absorb a late error.
 function lateError (): void { /* stream already failed */ }
@@ -21,15 +29,15 @@ type Pending = {
 }
 
 /**
- * One generation of the v0 bidirectional stream. Serialize changes so an ACK
+ * One generation of the listener stream. Serialize changes so an ACK
  * commits exactly one proposed membership before the next change observes it.
  * A new generation has its own queue, pending UID and transport callbacks.
  * @internal
  */
 export class ListenerStream {
-  private initialized!: Promise<Duplex>
+  private initialized!: Promise<ListenerCall>
   private tail!: Promise<unknown>
-  private stream?: Duplex
+  private stream?: ListenerCall
   private pending?: Pending
   private waiting?: (error?: Error) => void
   private failure?: Error
@@ -37,9 +45,9 @@ export class ListenerStream {
 
   private constructor (private readonly timeout: number, private readonly lost: (error: Error) => void) {}
 
-  get ready (): Promise<Duplex> { return this.initialized }
+  get ready (): Promise<ListenerCall> { return this.initialized }
 
-  static open (client: NamedCacheServiceClient, readyTimeout: number, timeout: number,
+  static open (client: ListenerClient, readyTimeout: number, timeout: number,
                init: MapListenerRequest, receive: (response: MapListenerResponse) => void,
                restore: (stream: ListenerStream) => Promise<void>, lost: (error: Error) => void): ListenerStream {
     const generation = new ListenerStream(timeout, lost)
@@ -60,7 +68,7 @@ export class ListenerStream {
     return generation
   }
 
-  private attach (stream: Duplex, receive: (response: MapListenerResponse) => void): void {
+  private attach (stream: ListenerCall, receive: (response: MapListenerResponse) => void): void {
     const data = (message: MapListenerResponse) => { if (!this.failure) receive(message) }
     const fail = (error: Error) => this.fail(error)
     const end = () => this.fail(new Error('Listener stream ended'))
@@ -78,7 +86,7 @@ export class ListenerStream {
     }
   }
 
-  private connect (client: NamedCacheServiceClient, timeout: number): Promise<void> {
+  private connect (client: ListenerClient, timeout: number): Promise<void> {
     return new Promise((resolve, reject) => {
       const timer = Number.isFinite(timeout)
         ? setTimeout(() => this.waiting?.(new Error('Listener connection timed out')), timeout)

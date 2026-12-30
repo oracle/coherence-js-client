@@ -48,8 +48,10 @@ it('reads v0 writes over a v1 CacheService stream on the session channel', async
 
 it('shares the session channel with a public JSON queue and deque', async function () {
   this.timeout(15000)
-  const session = new Session()
+  const session = new Session({ cacheProtocol: 'v1' })
   try {
+    const cache = session.getCache('java-v1-' + randomUUID())
+    await cache.set('k', 41)
     const queue = await session.getQueue(randomUUID())
     const deque = await session.getDeque(randomUUID())
     assert.equal((await queue.offerTail('ready')).succeeded, true)
@@ -65,6 +67,9 @@ it('shares the session channel with a public JSON queue and deque', async functi
     assert.equal(await queue.pollHead(), null)
     await queue.destroy()
     assert.equal(queue.destroyed, true)
+    assert.equal(await cache.get('k'), 41)
+    assert.deepEqual(await Array.fromAsync(cache.streamKeys()), ['k'])
+    await cache.destroy()
   } finally {
     await session.close()
   }

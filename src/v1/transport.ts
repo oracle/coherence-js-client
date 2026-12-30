@@ -26,7 +26,7 @@ export class ContinuousAggregationUnsupportedError extends Error {
   }
 }
 
-type RequestOptions = { signal?: AbortSignal, deadline?: number | Date }
+type RequestOptions = { signal?: AbortSignal, deadline?: number | Date, callOptions?: CallOptions }
 
 interface Request {
   deadline: number
@@ -77,6 +77,9 @@ export class Service {
                private readonly scope: string, private readonly format: string,
                private readonly connect = openStream, private readonly version: 1 | 2 = 1) {}
 
+  peer (): string { return this.stream?.getPeer() ?? '' }
+  authContext () { return this.stream?.getAuthContext() ?? null }
+
   get closed (): boolean { return !!this.failure }
 
   /** One internal dispatcher per ensured resource. An old disposer cannot remove a replacement. */
@@ -98,7 +101,7 @@ export class Service {
     const { signal } = options
     signal?.throwIfAborted()
     if (this.pending.size >= MAX_PENDING) throw new Error('Too many pending v1 requests')
-    const { deadline: defaultDeadline, ...callOptions } = this.session.callOptions()
+    const { deadline: defaultDeadline, ...callOptions } = options.callOptions ?? this.session.callOptions()
     const deadline = Number(options.deadline ?? defaultDeadline ?? Infinity)
     if (!(deadline > Date.now())) throw timeout(type)
     const queued = encode(this.protocol, type, target, message)
@@ -290,17 +293,23 @@ function activeServices (session: Session): Map<string | symbol, Service> {
   return services
 }
 
+/** Keep private streams reachable for shutdown, even during a pending Destroy. */
+export function trackService (session: Session, service: Service): () => void {
+  const services = activeServices(session)
+  const id = Symbol()
+  services.set(id, service)
+  return () => services.delete(id)
+}
+
 /** A private protocol-2 cache ID namespace for one continuous aggregation call. */
 export async function withAggregationStream<T> (session: Session, format: string,
                                                  run: (service: Service) => Promise<T>): Promise<T> {
-  const services = activeServices(session)
-  const id = Symbol()
   const service = new Service(session, 'CacheService', session.scope, format, openStream, 2)
-  services.set(id, service)
+  const detach = trackService(session, service)
   try {
     return await run(service)
   } finally {
-    services.delete(id)
+    detach()
     service.close()
   }
 }

@@ -72,6 +72,7 @@ export class Options {
    * Default format for cache and map handles.
    */
   private _format: string
+  private _cacheProtocol: 'v0' | 'v1' = 'v0'
   private _pofTypes: readonly PofType[] = []
 
   /**
@@ -221,6 +222,17 @@ export class Options {
       return
     }
     this._channelOptions = value
+  }
+
+  /** Ordinary cache and map operations use v0 unless v1 is explicitly selected. */
+  get cacheProtocol (): 'v0' | 'v1' {
+    return this._cacheProtocol
+  }
+
+  set cacheProtocol (protocol: 'v0' | 'v1') {
+    if (this.locked) return
+    if (protocol !== 'v0' && protocol !== 'v1') throw new TypeError('Expected cacheProtocol v0 or v1')
+    this._cacheProtocol = protocol
   }
 
   /** Session format for messaging and the default for caches. JSON is used unless POF is explicitly selected. */

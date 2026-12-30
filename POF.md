@@ -2,7 +2,8 @@
 
 Use Portable Object Format (POF) when the application shares Java type IDs and
 indexed fields with Coherence, or needs to move already framed values. The Node
-client uses gRPC v0 for ordinary cache operations and v1 for
+client supports [gRPC v0 and v1 for ordinary caches](README.md#choosing-the-cache-protocol).
+It uses v1 for
 [continuous aggregation](README.md#continuous-aggregation) and
 [queues, deques and topics](README.md#pof-messaging).
 Both use the same session registrations and need no JVM on the client.
@@ -616,8 +617,9 @@ failure. Check the stored values before retrying a non-idempotent mutation.
 
 ### Vector search
 
-Use a POF session with a vector-capable server. The JS client uses gRPC v0.
-We verified POF and Java storage on CE 15.1.1-0-6, 26.1.0-0-0, 26.10 and
+Use a POF session with a vector-capable server.
+The [interop tests](test/pof/vector-live-tests.js) cover both protocols.
+The original v0 checks covered POF and Java storage on CE 15.1.1-0-6, 26.1.0-0-0, 26.10 and
 27.01-SNAPSHOT build 68. CE 14.1.2 lacks the vector classes. The client
 cannot discover server registrations on v0 and propagates server errors.
 
@@ -665,7 +667,7 @@ async function nearest (cacheName) {
 - Choose `cosine` (default), `innerProduct` or `l2Squared`. The client rejects
   `ByteVector` with `l2Squared` on all servers because
   [CE 15.1.1-0-6 can reverse rankings](https://github.com/oracle/coherence/issues/239)
-  and v0 supplies no safe version cutoff.
+  and the cache protocol cannot establish a safe version cutoff.
 - `bruteForce: true` requests an exact scan. Binary quantization is approximate.
   The optional second argument to `BinaryQuantIndex` is a positive oversampling
   factor, default 3. HNSW requires a separate Java module and registration 959

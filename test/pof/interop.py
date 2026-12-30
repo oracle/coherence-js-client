@@ -18,6 +18,22 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 
+# Exact affected classes independently reproduced by JS and Go. Unknown classes
+# run the strict checks; this controls tests only, never client dispatch.
+AFFECTED_BINARY_PUT_ALL = {
+    "fe775c9ba2bcab41ecc6e0abe73fff18559028bbceb9caebf7df7b3d8e40a68e",
+    "6296708b700656d648bb17a204a3fb57032bb7aa4317d6f2212ad1d140650123",
+    "197f08ba11ae711433c10fa5170d57ee5196071d4b0cb801993ab87840c8d1c3",
+}
+
+
+def binary_put_all(deps):
+    core, = [p for p in deps.split(os.pathsep)
+             if Path(p).name.startswith("coherence-") and Path(p).name[10:11].isdigit()]
+    with zipfile.ZipFile(core) as jar:
+        digest = hashlib.sha256(jar.read("com/tangosol/util/ConverterCollections$ConverterMap.class")).hexdigest()
+    return digest not in AFFECTED_BINARY_PUT_ALL
+
 
 def compile_fixture(s2, deps, temp, extras):
     """Regenerate the Java fixtures and independently verify edited records on this classpath."""
@@ -146,8 +162,13 @@ def conformance_tests(core, env, deps):
         fixed = "com/oracle/coherence/grpc/proxy/common/v0/SortedResultHelper.class" in jar.namelist()
     if not fixed:
         print("Skipping sorted object, null and signed number cases before oracle/coherence#228", file=sys.stderr)
-    env = dict(env, CE_SORTED_RESULTS=str(fixed).lower(), CE_CONTINUOUS=str(continuous_support(deps)).lower())
+    bulk = binary_put_all(deps)
+    if not bulk:
+        print("Known oracle/coherence#255 class: skipping v1 POF-to-Java binary bulk writes and their mixed-key repair seed", file=sys.stderr)
+    env = dict(env, CE_SORTED_RESULTS=str(fixed).lower(), CE_CONTINUOUS=str(continuous_support(deps)).lower(),
+               CE_BINARY_PUT_ALL=str(bulk).lower())
     files = ["test/pof/encoded-live-tests.js", "test/pof/width-live-tests.js", "test/pof/path-live-tests.js"]
+    files.append("test/pof/query-live-tests.js")
     files.extend(["test/pof/comparator-live-tests.js", "test/pof/query-stream-live-tests.js"])
     files.extend(["test/pof/like-live-tests.js", "test/pof/event-metadata-live-tests.js"])
     files.extend(["test/pof/between-live-tests.js", "test/pof/index-live-tests.js"])
@@ -156,7 +177,8 @@ def conformance_tests(core, env, deps):
     files.extend(["test/pof/key-view-live-tests.js", "test/pof/projected-view-live-tests.js"])
     files.extend(["test/pof/view-changes-live-tests.js", "test/pof/view-index-live-tests.js"])
     files.append("test/pof/view-options-live-tests.js")
-    files.append("test/pof/continuous-aggregation-live-tests.js")
+    files.extend(["test/pof/continuous-aggregation-live-tests.js", "test/pof/cache-v1-live-tests.js"])
+    files.append("test/pof/bulk-key-live-tests.js")
     files.extend(["test/pof/readers-live-tests.js", "test/pof/extend-live-tests.js"])
     if fixed and limit_pages(deps):
         files.append("test/pof/page-live-tests.js")
@@ -176,6 +198,8 @@ def main():
     parser.add_argument("fixtures", type=Path, help="grpc-client-tck/fixtures directory")
     parser.add_argument("classpath", type=Path, help="CE dependency classpath file")
     parser.add_argument("--live", action="store_true", help="run JS interoperability tests after measurement")
+    parser.add_argument("--binary-put-all-only", action="store_true",
+                        help="run strict bulk-key regressions on both protocols and stores without legacy exclusions")
     args = parser.parse_args()
     sys.path.insert(0, str(args.fixtures.resolve() / "live"))
     import run as s2
@@ -192,9 +216,17 @@ def main():
         ]
         if args.live:
             extras.append(HERE / "ProcessorFixtures.java")
-        cp = compile_fixture(s2, deps, temp, extras)
+        if args.binary_put_all_only:
+            cp = s2.compile_fixture(deps, temp, [*extras, HERE / "AssociationFixtures.java", HERE / "AssociationPeer.java"])
+        else:
+            cp = compile_fixture(s2, deps, temp, extras)
         add_key(s2, temp, versionable=args.live)
         with s2.cluster(cp, "grpc.client.interop.KeyPeer") as members:
+            if args.binary_put_all_only:
+                env = dict(os.environ, COHERENCE_SERVER_ADDRESS=f"{s2.HOST}:{members[2]}", CE_BINARY_PUT_ALL="true")
+                subprocess.run(["node", "node_modules/mocha/bin/mocha.js", "--exit", "test/pof/bulk-key-live-tests.js"],
+                               env=env, cwd=HERE.parents[1], stdout=sys.stderr, check=True, timeout=180)
+                return
             exchange(s2, members, json.loads(raw))
             port = members[2]
             measure(s2, members, core)
@@ -205,7 +237,7 @@ def main():
                 conformance_tests(core, env, deps)
                 subprocess.run([
                     "node", "node_modules/mocha/bin/mocha.js", "--exit",
-                    "test/pof/live-tests.js", "test/pof/control-live-tests.js", "test/pof/query-live-tests.js",
+                    "test/pof/live-tests.js", "test/pof/control-live-tests.js",
                     "test/pof/aggregation-live-tests.js", "test/pof/processor-live-tests.js",
                     "test/pof/event-control-live-tests.js", "test/map-listener-pof-tests.js",
                     "test/map-encoded-tests.js", "test/pof/view-live-tests.js", "test/pof/near-live-tests.js",

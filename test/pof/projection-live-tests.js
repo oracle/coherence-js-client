@@ -19,18 +19,18 @@ function listen (events, label) {
 }
 
 // The two wire events can arrive in either order. Never sort or coalesce callbacks.
-async function expectRows (rows, name, type, before, after, projected = true) {
+async function expectRows (rows, cache, type, before, after, projected = true) {
   const pending = new Set(['key', 'ordinary'])
   if (projected) pending.add('length')
   while (pending.size) {
     const { value: [label, operation, change] } = await rows.next()
     assert.ok(pending.delete(label), 'Unexpected or duplicate ' + label)
     assert.equal(operation, type)
-    assert.equal(change.name, name)
+    assert.equal(change.name, cache.name)
     assert.equal(change.key, 'k')
     assert.equal(change.priming, false)
     assert.equal(change.synthetic, false)
-    assert.equal(change.expired, undefined)
+    assert.equal(change.expired, cache.session.options.cacheProtocol === 'v1' ? false : undefined)
     if (label === 'length') {
       assert.equal(change.oldValue, before?.length ?? null)
       assert.equal(change.newValue, after?.length ?? null)
@@ -55,10 +55,10 @@ async function exercise (cache, source) {
     const lengths = await cache.listenProjected(null, Extractors.extract('length()'),
       change => events.emit('row', 'length', change.type, change))
     await source.set('k', 'hello')
-    await expectRows(rows, cache.name, 'insert', null, 'hello')
+    await expectRows(rows, cache, 'insert', null, 'hello')
     assert.equal(await near.get('k'), 'hello')
     await source.set('k', 'world!!')
-    await expectRows(rows, cache.name, 'update', 'hello', 'world!!')
+    await expectRows(rows, cache, 'update', 'hello', 'world!!')
     assert.equal(near.stats.residentEntries, 0)
     assert.equal(await near.get('k'), 'world!!')
 
@@ -68,20 +68,20 @@ async function exercise (cache, source) {
     await ready
     assert.notEqual(await cache.mapEventsHandler.ensureStream(), stream)
     await source.set('k', 'two')
-    await expectRows(rows, cache.name, 'update', 'world!!', 'two')
+    await expectRows(rows, cache, 'update', 'world!!', 'two')
     await source.delete('k')
-    await expectRows(rows, cache.name, 'delete', 'two', null)
+    await expectRows(rows, cache, 'delete', 'two', null)
     await lengths.close()
     await lengths.close()
     await source.set('k', 'after')
-    await expectRows(rows, cache.name, 'insert', null, 'after', false)
+    await expectRows(rows, cache, 'insert', null, 'after', false)
 
     const selected = await cache.listenProjected(Filters.equal(Extractors.identity(), 'last'), Extractors.extract('length()'),
       change => events.emit('row', 'length', change.type, change))
     await source.set('k', 'skipped')
-    await expectRows(rows, cache.name, 'update', 'after', 'skipped', false)
+    await expectRows(rows, cache, 'update', 'after', 'skipped', false)
     await source.set('k', 'last')
-    await expectRows(rows, cache.name, 'update', 'skipped', 'last')
+    await expectRows(rows, cache, 'update', 'skipped', 'last')
     await selected.close()
     await cache.removeMapListener(ordinary)
     await cache.removeMapListener(key, 'k')
@@ -95,18 +95,20 @@ describe('Server-projected events', function () {
   this.timeout(30000)
   for (const format of ['json', 'pof']) {
     for (const storage of ['pof', 'java']) {
-      it('isolates and restores v0 projections on ' + format + ' to ' + storage, async () => {
-        const reader = new Session({ format })
-        const writer = new Session({ format })
-        const name = storage + '-projection-' + randomUUID()
-        try {
-          const source = writer.getCache(name)
-          await exercise(reader.getCache(name), source)
-          await source.destroy()
-        } finally {
-          await Promise.all([reader.close(), writer.close()])
-        }
-      })
+      for (const cacheProtocol of ['v0', 'v1']) {
+        it('isolates and restores ' + cacheProtocol + ' projections on ' + format + ' to ' + storage, async () => {
+          const reader = new Session({ format, cacheProtocol })
+          const writer = new Session({ format })
+          const name = storage + '-projection-' + randomUUID()
+          try {
+            const source = writer.getCache(name)
+            await exercise(reader.getCache(name), source)
+            await source.destroy()
+          } finally {
+            await Promise.all([reader.close(), writer.close()])
+          }
+        })
+      }
     }
   }
 })

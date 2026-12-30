@@ -40,7 +40,7 @@ async function observe (reader, writer, storage, run) {
     assert.equal(change.key, 'k')
     assert.equal(change.synthetic, synthetic)
     assert.equal(change.priming, priming)
-    assert.equal(change.expired, undefined)
+    assert.equal(change.expired, reader.options.cacheProtocol === 'v1' ? id === 3 && synthetic : undefined)
     return { label, change }
   }
   try {
@@ -139,16 +139,18 @@ describe('Map event flags and key priming', function () {
   this.timeout(30000)
   for (const format of ['json', 'pof']) {
     for (const storage of ['pof', 'java']) {
-      it('reports v0 event metadata on ' + format + ' to ' + storage, async () => {
-        const reader = new Session({ format })
-        const writer = new Session({ format })
-        try {
-          await Promise.all([priming, deletions('k'), deletions(null)]
-            .map(run => observe(reader, writer, storage, run)))
-        } finally {
-          await Promise.all([reader.close(), writer.close()])
-        }
-      })
+      for (const cacheProtocol of ['v0', 'v1']) {
+        it('reports ' + cacheProtocol + ' event metadata on ' + format + ' to ' + storage, async () => {
+          const reader = new Session({ format, cacheProtocol })
+          const writer = new Session({ format })
+          try {
+            await Promise.all([priming, deletions('k'), deletions(null)]
+              .map(run => observe(reader, writer, storage, run)))
+          } finally {
+            await Promise.all([reader.close(), writer.close()])
+          }
+        })
+      }
     }
   }
 })

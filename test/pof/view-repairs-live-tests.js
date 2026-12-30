@@ -43,7 +43,7 @@ async function lifecycle (cache, source, keys) {
   while (seed.size < 32) seed.set('other-' + seed.size, 99)
   await source.setAll(seed)
 
-  // Capture the actual v0 filter and every returned row before local narrowing.
+  // Capture the actual request filter and every returned row before local narrowing.
   const calls = []
   const rpc = cache.client.entrySet
   cache.client.entrySet = function (request, ...args) {
@@ -109,13 +109,16 @@ async function lifecycle (cache, source, keys) {
   }
 }
 
-for (const storage of ['pof', 'java']) {
+for (const [storage, cacheProtocol] of [['pof', 'v0'], ['java', 'v0'], ['pof', 'v1'], ['java', 'v1']]) {
   const keys = keysFor(storage)
-  it('restricts repairs for ' + keys.length + ' typed POF keys on ' + storage + ' storage', async function () {
+  // The initial bulk seed includes Binary and byte[] keys (oracle/coherence#255).
+  const knownFailure = cacheProtocol === 'v1' && storage === 'java' && process.env.CE_BINARY_PUT_ALL === 'false'
+  const check = knownFailure ? it.skip : it
+  check(cacheProtocol + ' restricts repairs for ' + keys.length + ' typed POF keys on ' + storage + ' storage', async function () {
     this.timeout(45000)
     const options = { format: 'pof', pofTypes: [keyType, accountType] }
-    const reader = new Session(options)
-    const writer = new Session(options)
+    const reader = new Session({ ...options, cacheProtocol })
+    const writer = new Session({ ...options, cacheProtocol })
     const name = storage + '-view-keys-' + randomUUID()
     try {
       await lifecycle(reader.getCache(name), writer.getCache(name), keys)

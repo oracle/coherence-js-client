@@ -5,6 +5,7 @@
  */
 
 const assert = require('node:assert/strict')
+const { RequestError } = require('../../lib/v1/transport')
 const { randomUUID } = require('node:crypto')
 const { describe, it, beforeEach, afterEach } = require('mocha')
 const { Session, Filters, Extractors, Processors, PofFrame } = require('../../lib')
@@ -14,12 +15,13 @@ const { Account, accountType } = require('./account')
 const identity = Extractors.identity()
 const wire = new PofSerializer()
 
-for (const storage of ['pof', 'java']) {
-  describe('POF query filters and extractors on ' + storage + ' storage', function () {
+for (const [storage, cacheProtocol] of [['pof', 'v0'], ['java', 'v0'], ['pof', 'v1'], ['java', 'v1']]) {
+  const serverError = cacheProtocol === 'v1' ? RequestError : { code: 13 }
+  describe(cacheProtocol + ' POF query filters and extractors on ' + storage + ' storage', function () {
     this.timeout(15000)
     let session, cache
     beforeEach(() => {
-      session = new Session({ format: 'pof', pofTypes: [accountType] })
+      session = new Session({ cacheProtocol, format: 'pof', pofTypes: [accountType] })
       cache = session.getCache(storage + '-js-query-' + randomUUID())
     })
     afterEach(async () => { await session.close() })
@@ -72,7 +74,7 @@ for (const storage of ['pof', 'java']) {
       assert.deepEqual(new Map(rows), new Map([
         ['a', ['Ada', 42n]], ['b', [null, 0n]], ['c', ['Jane', 9007199254740993n]]
       ]))
-      await assert.rejects(cache.invoke('a', Processors.extract(Extractors.multi('owner,absent'))), { code: 13 })
+      await assert.rejects(cache.invoke('a', Processors.extract(Extractors.multi('owner,absent'))), serverError)
       assert.deepEqual(await cache.invoke('a', project), ['Ada', 42n])
     })
   })
