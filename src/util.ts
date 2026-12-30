@@ -1387,6 +1387,9 @@ export namespace util {
      */
     deserialize (value: any): any;
 
+    /** Optional aggregate-value decoder, independent of ordinary reads and key identity. */
+    deserializeAggregate? (value: Uint8Array): any;
+
   }
 
   /**
@@ -1554,6 +1557,15 @@ export namespace util {
      */
     public deserialize (value: any): any {
       return this.decode(value, this._revive)
+    }
+
+    /** @internal Preserve bare integer result tokens without changing ordinary value reads. */
+    deserializeAggregate (bytes: Uint8Array): unknown {
+      return this.decode(bytes, (name, value, context?: { source?: string }) => {
+        if (typeof value === 'number' && !Number.isSafeInteger(value) &&
+            context?.source && /^-?\d+$/.test(context.source)) return BigInt(context.source)
+        return this._revive(name, value)
+      })
     }
 
     /** @internal Keep value and control decoding independent of key fidelity. */
