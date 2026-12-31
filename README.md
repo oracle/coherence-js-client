@@ -1320,6 +1320,11 @@ matches every entry and empty `Filters.any()` matches none. Custom controls rema
 supported, with their own contracts. Built-in control traversal is limited to 64
 levels and 100,000 nodes; application operand values are not treated as controls.
 
+Use event filters such as `Filters.event(...)` only for listeners. For queries,
+conditional processors, conditional indexes and group `HAVING` clauses, pass
+the underlying predicate. JSON requests reject event filters in these positions
+even inside logical expressions or after custom serialization.
+
 ### Events
 
 Coherence provides the ability to subscribe to notifications pertaining to a particular map/cache.
