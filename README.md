@@ -465,6 +465,17 @@ try {
   when all members can discard that group's retained progress. Other groups
   and publishers remain usable. `topic.destroy()` destroys the entire topic.
 
+### Reusing arrays when building filters and controls
+
+You can reuse an input array after constructing an `AllFilter`, `AnyFilter`,
+chained or multi extractor, or composite aggregator. Each keeps a shallow
+copy of the list in its original order. Extractor, method and script
+argument lists follow the same rule.
+
+For example, replacing a predicate in the original array leaves an existing
+conditional write's guard unchanged. The child controls and argument values
+themselves are shared. Finish configuring them before composing a control.
+
 ### Range filters
 
 `Filters.between('age', 17, 21)` and `new filter.BetweenFilter('age', 17, 21)`

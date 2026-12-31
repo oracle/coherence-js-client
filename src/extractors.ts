@@ -5,6 +5,7 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
+import { copyControlArray } from './control-array'
 import { util } from './util'
 import { defaultPofLimits, extractionTypes, maxPropertyIndex } from './pof'
 
@@ -84,7 +85,7 @@ export namespace extractor {
      */
     protected constructor (typeName: string, extractors: ValueExtractor[]) {
       super(typeName)
-      this.extractors = extractors
+      this.extractors = copyControlArray(extractors)
     }
   }
 
@@ -128,7 +129,7 @@ export namespace extractor {
       super(extractorName('UniversalExtractor'))
       this.name = name
       if (params) {
-        this.params = params
+        this.params = copyControlArray(params)
       }
     }
   }

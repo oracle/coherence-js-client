@@ -5,6 +5,7 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
+import { copyControlArray } from './control-array'
 import { JsonIntegerKey } from './json-key'
 import { extractor, Extractors } from './extractors'
 
@@ -183,7 +184,7 @@ export namespace filter {
      */
     protected constructor (clz: string, filters: Filter[]) {
       super(clz)
-      this.filters = filters
+      this.filters = copyControlArray(filters)
     }
   }
 
