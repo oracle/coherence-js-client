@@ -178,6 +178,13 @@ it can load `tests/fixtures/pof/processor-pof-config.xml`. The JS fixture keeps
 only the [Item class](ProcessorFixtures.java) for live version checks on POF
 storage. The other processor scenarios run on both POF and Java storage.
 
+`conditional-put-live-tests.js` checks `0`, `false` and the empty string with
+both return modes, matched and rejected conditions, insertion into an absent
+entry, explicit null and positive controls, and bulk invocation. A separate
+generated v0 Get client checks the presence flag and exact JSON value bytes
+after each operation. The existing S2 matrix runs these checks on v0/v1,
+JSON/POF and both stores. The fixture and serialization policies are unchanged.
+
 | Processor | Java wire layout |
 | --- | --- |
 | Null 16, Preload 98, Touch 105 | Empty body. |
