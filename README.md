@@ -1292,6 +1292,13 @@ Non-null proposals must still represent a Java `Versionable` value; this check
 does not establish that an arbitrary application type implements that interface.
 Ordinary conditional writes continue to support null values.
 
+JSON extraction processors and index definitions validate required extractor
+children after serialization, before dispatch. Missing children, empty extractor
+chains, and updaters used as extractors are rejected, including in nested processor
+and comparator definitions. `Processors.extract()` still selects the identity
+extractor, and an index comparator remains optional. Custom controls and ordinary
+application operands retain their existing encoding.
+
 `processor.andThen(next)` returns a new chain and leaves the original chain and any
 older wrappers unchanged. Keep the returned value when extending a chain. Earlier
 versions modified an existing composite in place. Each chain owns its step array;
