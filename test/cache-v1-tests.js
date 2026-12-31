@@ -97,7 +97,7 @@ describe('CacheService protocol 1', function () {
 
   for (const format of ['json', 'pof']) {
     it('validates composite reply structure at a matching terminal on ' + format, async () => {
-      let respond, held
+      let respond
       await start(rpc => {
         if (rpc.type === 'Size') return success(rpc, int(2))
         assert.equal(rpc.type, 'Invoke')
@@ -114,26 +114,29 @@ describe('CacheService protocol 1', function () {
         assert.equal(await cache.size, 2)
       }
       let settled = false
-      respond = (rpc, keys) => { held = rpc; send(rpc, row(keys.key, [true, 7])) }
+      const unaryReply = new Promise(resolve => {
+        respond = (rpc, keys) => { send(rpc, row(keys.key, [true, 7])); resolve(rpc) }
+      })
       const pending = cache.invoke('one', chain).then(value => { settled = true; return value })
-      while (!held) await new Promise(resolve => setImmediate(resolve))
+      const held = await unaryReply
       assert.equal(settled, false)
       assert.equal(await cache.size, 2)
       reject(held)
       await assert.rejects(pending, /denied/)
-      held = undefined
       settled = false
-      respond = (rpc, keys) => {
-        held = rpc
-        send(rpc, row(keys.keys.values[0], [true, 7]))
-        send(rpc, row(keys.keys.values[1], [true]))
-      }
+      const bulkReply = new Promise(resolve => {
+        respond = (rpc, keys) => {
+          send(rpc, row(keys.keys.values[0], [true, 7]))
+          send(rpc, row(keys.keys.values[1], [true]))
+          resolve(rpc)
+        }
+      })
       const rejected = assert.rejects(cache.invokeAll(['one', 'other'], chain), /composite processor result/)
         .then(() => { settled = true })
-      while (!held) await new Promise(resolve => setImmediate(resolve))
+      const heldBulk = await bulkReply
       assert.equal(await cache.size, 2)
       assert.equal(settled, false)
-      finish(held)
+      finish(heldBulk)
       await rejected
       respond = (rpc, keys) => success(rpc, row(keys.key, [true, null]))
       assert.deepEqual(await cache.invoke('one', chain), [true, null])

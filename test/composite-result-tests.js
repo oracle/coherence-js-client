@@ -15,9 +15,11 @@ const { Entry } = require('../lib/grpc/messages_pb')
 const tick = () => new Promise(resolve => setImmediate(resolve))
 const pair = () => P.nop().andThen(P.extract())
 const objectArray = value => ({ type: 'Object[]', value })
-const node = value => Array.isArray(value) ? objectArray(value.map(node))
-  : value === null ? { type: 'null' } : typeof value === 'boolean' ? { type: 'Boolean', value }
-    : { type: 'Integer', value }
+function node (value) {
+  if (Array.isArray(value)) return objectArray(value.map(node))
+  if (value === null) return { type: 'null' }
+  return { type: typeof value === 'boolean' ? 'Boolean' : 'Integer', value }
+}
 
 for (const codec of [new util.JSONSerializer(), new PofContext()]) {
   describe(codec.format + ' composite processor results', () => {
@@ -176,7 +178,7 @@ describe('serialized composite result plans', () => {
 
   it('validates all nested POF structure before any registered application factory', async () => {
     let readers = 0
-    class Value {}
+    class Value { constructor () { this.kind = 'value' } }
     const codec = new PofContext([{ typeId: 10020, version: 0, ctor: Value, properties: [], create: () => { readers++; return new Value() } }])
     const { cache } = fixture(codec)
     const wire = new PofSerializer()

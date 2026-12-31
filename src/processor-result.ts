@@ -63,7 +63,7 @@ function validate (plan: ProcessorResultPlan, value: any,
                    inspect: (node: any) => { nil: boolean, values?: any[] }): void {
   const { nil, values } = inspect(value)
   if (plan.optional && nil) return
-  if (!values || values.length !== plan.children.length) throw invalid()
+  if (values?.length !== plan.children.length) throw invalid()
   plan.children.forEach((child, i) => { if (child) validate(child, values[i], inspect) })
 }
 
