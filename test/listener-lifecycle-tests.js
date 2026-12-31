@@ -283,6 +283,45 @@ describe('Acknowledged v0 listener lifecycle', () => {
     }
   })
 
+  it('delivers once per listener across provisional, filter and key routes for each notification', async () => {
+    const stream = await setup()
+    stream.ack()
+    const seen = []
+    const record = () => seen.push('user')
+    const user = listener().on(UPDATE, record).on(UPDATE, () => seen.push('second handler'))
+    const other = listener().on(UPDATE, record)
+    const internal = new InvalidationListener().on(UPDATE, () => seen.push('invalidate'))
+    await subscribed(stream, user, 'key')
+    await cache.addMapListener(internal, 'key')
+    await cache.addMapListener(other, 'key')
+    const first = await subscribed(stream, user)
+    const pending = cache.addMapListener(user)
+    await tick()
+    const second = stream.last
+    assert.notEqual(first.getFilterid(), second.getFilterid())
+    const change = new MapEventResponse().setId(2).setKey(json.serialize('key'))
+      .setFilteridsList([first.getFilterid(), second.getFilterid(), first.getFilterid()])
+    const response = new MapListenerResponse().setEvent(change)
+    stream.emit('data', response)
+    stream.ack()
+    await pending
+    const expected = ['invalidate', 'user', 'second handler', 'user']
+    assert.deepEqual(seen, expected)
+    // Equal subsequent notifications are independent, even with the same object.
+    stream.emit('data', response)
+    assert.deepEqual(seen, expected.concat(expected))
+    seen.length = 0
+    await cache.removeMapListener(user, 'key')
+    stream.emit('data', response)
+    assert.deepEqual(seen, expected)
+    stream.onWrite = request => stream.ack(request)
+    await cache.removeMapListener(user, selector())
+    await cache.removeMapListener(user)
+    seen.length = 0
+    stream.emit('data', response)
+    assert.deepEqual(seen, ['invalidate', 'user'])
+  })
+
   it('routes transformed events once per matching filter ID and never to same-key listeners', async () => {
     const stream = await setup()
     stream.ack()
