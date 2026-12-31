@@ -11,6 +11,7 @@ import { extractor } from './extractors'
 import { filter } from './filters'
 import { checkNumber, JsonIntegerKey, reviveKeyNumber } from './json-key'
 import { deserializeKey, serializeKey, validateJsonKey } from './key-identity'
+import { validateJsonControl } from './json-control'
 import { isDeepStrictEqual } from 'node:util'
 import { BinaryQuantIndex } from './vectors'
 import {
@@ -1494,8 +1495,8 @@ export namespace util {
     }
 
     /** @internal Validate embedded keys too, even in a nested filter or processor. */
-    serializeControl (_kind: ControlKind, control: unknown): Buffer {
-      return this.encode(control, (name, value) => {
+    serializeControl (kind: ControlKind, control: unknown): Buffer {
+      const bytes = this.encode(control, (name, value) => {
         // InKeySetFilter.toJSON has already converted the Set to an array.
         const type = value?.['@class']
         if (type === 'filter.InKeySetFilter') {
@@ -1507,6 +1508,8 @@ export namespace util {
         }
         return this._replace(name, value)
       })
+      validateJsonControl(kind, bytes)
+      return bytes
     }
 
     /** @internal Check descriptors before stringify can omit fields or invoke getters. */

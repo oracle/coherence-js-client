@@ -1274,6 +1274,14 @@ versions modified an existing composite in place. Each chain owns its step array
 the individual processors remain shared, so configure their options before composing.
 Appending another composite preserves its nested result array.
 
+Required conditional guards and nested built-in controls are validated before an
+RPC or near-cache invalidation. JSON validation checks the final serialized shape,
+including changes made by `toJSON` or registered handlers. Missing guards are errors;
+nullable values and optional index comparators remain supported. Empty `Filters.all()`
+matches every entry and empty `Filters.any()` matches none. Custom controls remain
+supported, with their own contracts. Built-in control traversal is limited to 64
+levels and 100,000 nodes; application operand values are not treated as controls.
+
 ### Events
 
 Coherence provides the ability to subscribe to notifications pertaining to a particular map/cache.
