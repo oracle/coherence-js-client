@@ -205,6 +205,18 @@ The original shared processor controls remain unchanged. The S2 runner
 regenerates these pairs and checks live state with a separate v0 Get client on
 both protocols, serializers and storage formats.
 
+`EmptyProcessorMapFixtures.java` supplies ten JSON/POF pairs in
+`EmptyProcessorMapFixtures.tsv` (SHA-256
+`4f07fc53989bb4e4ac1c4a748db8413929a97f719fb4c314bec73d5855608641`).
+It deserializes empty ConditionalPutAll and VersionedPutAll controls, including
+all versioned flags and composite/priority wrappers, and executes them against
+entries that reject any write. JS preserves the inner JSON `entries: []` and
+the empty POF map without requiring a Versionable registration for zero rows.
+The live checks select existing, null and absent mappings, verify raw state
+through an independent v0 client, and require later composite steps to execute.
+An explicit empty outer selector remains a separate local no-op. The existing
+shared fixtures and client implementation are unchanged.
+
 ### Path fixtures
 
 [PathFixtures.java](PathFixtures.java) generates 31 supplemental controls with

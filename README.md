@@ -1280,6 +1280,11 @@ requests the previous value on both JSON and POF.
 It does not invoke the processor or invalidate near readers. Use `map.invokeAll(processor)`
 or `Filters.always()` to process all entries; an empty key iterable is not an all-entry selector.
 
+An empty map passed to `Processors.conditionalPutAll` or `Processors.versionedPutAll`
+is the processor's update operand. It leaves selected entries unchanged, while other
+steps in a composite processor still execute. It does not replace the invocation's
+key or filter selector.
+
 `processor.andThen(next)` returns a new chain and leaves the original chain and any
 older wrappers unchanged. Keep the returned value when extending a chain. Earlier
 versions modified an existing composite in place. Each chain owns its step array;
