@@ -57,6 +57,22 @@ export function validateJsonControl (kind: ControlKind, bytes: Buffer): void {
       case 'processor.PriorityProcessor':
         child('processor', 'processor')
         break
+      case 'processor.VersionedPut':
+        if (node.value == null) throw new TypeError('Missing JSON versioned-write proposal')
+        break
+      case 'processor.VersionedPutAll': {
+        const holder = node.entries as { entries?: unknown } | null | undefined
+        const rows = holder?.entries
+        if (!Array.isArray(rows)) throw new TypeError('Invalid JSON versioned-write map')
+        if (rows.length > remaining) throw new RangeError('JSON control limit exceeded')
+        remaining -= rows.length
+        for (const row of rows) {
+          if (!row || typeof row !== 'object' || Array.isArray(row) || row.value == null) {
+            throw new TypeError('Missing JSON versioned-write proposal')
+          }
+        }
+        break
+      }
       case 'filter.NotFilter':
       case 'filter.InKeySetFilter':
       case 'filter.KeyAssociatedFilter':

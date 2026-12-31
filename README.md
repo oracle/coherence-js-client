@@ -1285,6 +1285,13 @@ is the processor's update operand. It leaves selected entries unchanged, while o
 steps in a composite processor still execute. It does not replace the invocation's
 key or filter selector.
 
+JSON versioned writes reject missing or null proposals before dispatch, including
+values omitted or replaced with null by a getter, type handler or `toJSON`.
+Every proposal in `versionedPutAll` is checked, including nested processors.
+Non-null proposals must still represent a Java `Versionable` value; this check
+does not establish that an arbitrary application type implements that interface.
+Ordinary conditional writes continue to support null values.
+
 `processor.andThen(next)` returns a new chain and leaves the original chain and any
 older wrappers unchanged. Keep the returned value when extending a chain. Earlier
 versions modified an existing composite in place. Each chain owns its step array;

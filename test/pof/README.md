@@ -217,6 +217,15 @@ through an independent v0 client, and require later composite steps to execute.
 An explicit empty outer selector remains a separate local no-op. The existing
 shared fixtures and client implementation are unchanged.
 
+`versioned-values-live-tests.js` rejects missing and null versioned proposals
+before readiness, RPC submission or near-reader invalidation, including a bad
+later composite step and a mixed valid/invalid embedded map. It uses the existing
+S2 harness and empty-map controls without changing Java fixtures. JSON positive
+controls use stock `JsonObject` `@version` values on both stores to check insert,
+stale-version and matching-version behavior. An independent v0 observer verifies
+presence and exact JSON value frames. Ordinary conditional nulls, empty embedded
+maps and same-session reuse remain valid; POF keeps its existing registration checks.
+
 ### Path fixtures
 
 [PathFixtures.java](PathFixtures.java) generates 31 supplemental controls with
