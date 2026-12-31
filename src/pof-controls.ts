@@ -236,7 +236,9 @@ export class PofControls {
     if (exact(value, extractor.PofUpdater)) return control(59, navigator(value.path))
     if (exact(value, extractor.CompositeUpdater)) {
       const child = value.getUpdater()
-      if (exact(child, extractor.UniversalUpdater)) return control(51, this.extract(value.getExtractor(), false), this.updater(child))
+      if (exact(child, extractor.UniversalUpdater) || exact(child, extractor.CompositeUpdater)) {
+        return this.visit(value, () => control(51, this.extract(value.getExtractor(), false), this.updater(child)))
+      }
     }
     if (exact(value, extractor.UniversalUpdater)) return control(193, propertyName(value['name']))
     throw new TypeError('Unsupported POF updater')

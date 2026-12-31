@@ -1257,12 +1257,24 @@ await map.invokeAll(Filters.greater('age', 40), Processors.extract('age'))
 await map.invokeAll(Filters.greater('age', 40), Processors.increment('age', 1))
 // returns [['0002', 57], ['0003', 49]]
 
+// dotted numeric paths read and update the same nested property
+await map.invoke('0001', Processors.increment('child.n', 1))
+await map.invoke('0001', Processors.multiply('child.n', 2, true)) // returns the previous value
+
 // update a value 'in-place'
 await map.invoke('0001', Processors.update('age', 100))
 // returns true meaning the value was updated
 await map.get('0001')
 // the value will reflect the new age value
 ```
+
+Numeric processor string arguments are dot-delimited property paths; empty path
+components are rejected. Pass `null` for whole-value arithmetic. If a map key
+literally contains a dot, supply an explicit `extractor.CompositeUpdater` pairing
+`new extractor.UniversalExtractor('child.n')` with
+`new extractor.UniversalUpdater('child.n')`. This targets the literal key.
+The default numeric result is the updated value; `true` or `returnOldValue()`
+requests the previous value on both JSON and POF.
 
 `map.invokeAll([], processor)` returns an empty map locally after validating the request.
 It does not invoke the processor or invalidate near readers. Use `map.invokeAll(processor)`
