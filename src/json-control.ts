@@ -5,8 +5,9 @@
  */
 import type { ControlKind } from './pof-controls'
 
-type Kind = Exclude<ControlKind, 'recordFilter'> | 'transformer'
+type Kind = Exclude<ControlKind, 'recordFilter'> | 'transformer' | 'updater' | 'manipulator'
 type Pending = { value: unknown, kind: Kind, depth: number, eventPredicate?: boolean }
+const roles = new Set(['filter', 'processor', 'extractor', 'aggregator', 'comparator', 'transformer', 'updater', 'manipulator'])
 const eventFilters = new Set([
   'filter.MapEventFilter', 'filter.CacheEventFilter', 'filter.ValueChangeEventFilter', 'filter.MapEventTransformerFilter'
 ])
@@ -21,6 +22,28 @@ const withExtractor = new Set([
   'aggregator.ComparableMin', 'aggregator.ComparableMax', 'aggregator.TopNAggregator', 'aggregator.GroupAggregator',
   'aggregator.DistinctValues', 'aggregator.ReducerAggregator'
 ])
+
+function numericOperand (value: unknown): boolean {
+  if (typeof value === 'number') return Number.isFinite(value)
+  if (!value || typeof value !== 'object') return false
+  const tagged = value as Record<string, unknown>
+  if (typeof tagged.value !== 'string') return false
+  if (tagged['@class'] === 'math.BigInt') return /^[+-]?\d+$/.test(tagged.value)
+  return tagged['@class'] === 'math.BigDec' && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?$/.test(tagged.value)
+}
+
+// The Java package prefix alone cannot distinguish an extractor from an
+// updater. CompositeUpdater implements both ValueUpdater and ValueManipulator.
+function categoryOf (type: string, role: Kind): string {
+  switch (type) {
+    case 'NullEntryProcessor': return 'processor'
+    case 'processor.PropertyManipulator': return 'manipulator'
+    case 'extractor.CompositeUpdater': return role === 'manipulator' ? role : 'updater'
+    case 'extractor.UniversalUpdater':
+    case 'extractor.PofUpdater': return 'updater'
+    default: return type.split('.')[0]
+  }
+}
 
 /** @internal Validate the encoded control, after handlers, getters and toJSON. */
 export function validateJsonControl (kind: ControlKind, bytes: Buffer, query = false): void {
@@ -43,13 +66,13 @@ export function validateJsonControl (kind: ControlKind, bytes: Buffer, query = f
     if (next.kind !== 'event' && eventFilters.has(type)) {
       throw new TypeError('Listener-only event filter: ' + node['@class'])
     }
-    const category = type === 'NullEntryProcessor' ? 'processor' : type.split('.')[0]
+    const category = categoryOf(type, next.kind)
     const expected = next.kind === 'event' ? 'filter' : next.kind
-    if (['filter', 'processor', 'extractor', 'aggregator', 'comparator', 'transformer'].includes(category) && category !== expected) {
+    if (roles.has(category) && category !== expected) {
       throw new TypeError('Invalid JSON ' + next.kind + ' control: ' + node['@class'])
     }
-    if (next.kind === 'extractor' && ['extractor.UniversalUpdater', 'extractor.CompositeUpdater', 'extractor.PofUpdater'].includes(type)) {
-      throw new TypeError('Invalid JSON extractor control: ' + node['@class'])
+    const flag = (field: string) => {
+      if (field in node && typeof node[field] !== 'boolean') throw new TypeError('Invalid JSON ' + type + '.' + field)
     }
     const child = (field: string, kind: Kind) => {
       pending.push({ value: node[field], kind, depth: next.depth + 1 })
@@ -78,7 +101,35 @@ export function validateJsonControl (kind: ControlKind, bytes: Buffer, query = f
         children('extractors', 'extractor', false, 2)
         break
       case 'extractor.UniversalExtractor':
-        if (typeof node.name !== 'string' || !node.name.length) throw new TypeError('Invalid JSON extractor name')
+      case 'extractor.UniversalUpdater':
+        // Literal map properties can contain only spaces.
+        if (typeof node.name !== 'string' || !node.name.length) throw new TypeError('Invalid JSON ' + next.kind + ' name')
+        break
+      case 'processor.PropertyManipulator':
+        if (typeof node.name !== 'string' || !node.name.trim()) throw new TypeError('Invalid JSON property name')
+        flag('useIsPrefix')
+        break
+      case 'extractor.CompositeUpdater':
+        child('extractor', 'extractor')
+        child('updater', 'updater')
+        break
+      case 'processor.UpdaterProcessor':
+        // Explicit null replaces the entire value. A disappearing updater
+        // must not accidentally turn a property edit into a replacement.
+        if (node.updater !== null) child('updater', 'updater')
+        break
+      case 'processor.NumberIncrementor':
+      case 'processor.NumberMultiplier': {
+        const increment = type === 'processor.NumberIncrementor'
+        if (!numericOperand(increment ? node.increment : node.multiplier)) throw new TypeError('Invalid JSON numeric operand')
+        flag(increment ? 'postInc' : 'postMultiplication')
+        if (node.manipulator != null) child('manipulator', 'manipulator')
+        break
+      }
+      case 'processor.MethodInvocationProcessor':
+        if (typeof node.methodName !== 'string' || !node.methodName.trim() ||
+            ('args' in node && !Array.isArray(node.args))) throw new TypeError('Invalid JSON method invocation')
+        flag('mutator')
         break
       case 'comparator.SafeComparator':
       case 'comparator.InverseComparator':
