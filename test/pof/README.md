@@ -226,6 +226,14 @@ stale-version and matching-version behavior. An independent v0 observer verifies
 presence and exact JSON value frames. Ordinary conditional nulls, empty embedded
 maps and same-session reuse remain valid; POF keeps its existing registration checks.
 
+`required-extractor-live-tests.js` checks extraction processors and index requests
+before readiness, transport dispatch or near-reader invalidation. It covers missing
+children, invalid extractor kinds and nested comparator definitions on both protocols,
+serializers and stores. Positive identity, key, chained and multi extraction and
+conditional index controls reuse the unchanged Java path fixtures. Independent v0
+reads verify stored values, mapped null and same-session reuse. Custom JSON controls,
+optional comparators and nonempty literal property names remain supported.
+
 ### Path fixtures
 
 [PathFixtures.java](PathFixtures.java) generates 31 supplemental controls with

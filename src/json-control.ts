@@ -30,6 +30,9 @@ export function validateJsonControl (kind: ControlKind, bytes: Buffer): void {
     if (['filter', 'processor', 'extractor', 'aggregator', 'comparator'].includes(category) && category !== next.kind) {
       throw new TypeError('Invalid JSON ' + next.kind + ' control: ' + node['@class'])
     }
+    if (next.kind === 'extractor' && ['extractor.UniversalUpdater', 'extractor.CompositeUpdater', 'extractor.PofUpdater'].includes(type)) {
+      throw new TypeError('Invalid JSON extractor control: ' + node['@class'])
+    }
     const child = (field: string, kind: Kind) => {
       pending.push({ value: node[field], kind, depth: next.depth + 1 })
     }
@@ -42,6 +45,28 @@ export function validateJsonControl (kind: ControlKind, bytes: Buffer): void {
       for (const value of items) pending.push({ value, kind, depth: next.depth + 1 })
     }
     switch (type) {
+      case 'processor.ExtractorProcessor':
+      case 'extractor.KeyExtractor':
+      case 'comparator.ExtractorComparator':
+        child('extractor', 'extractor')
+        break
+      case 'extractor.ChainedExtractor':
+      case 'extractor.MultiExtractor':
+        children('extractors', 'extractor', false)
+        break
+      case 'extractor.ComparisonValueExtractor':
+        children('extractors', 'extractor', false, 2)
+        break
+      case 'extractor.UniversalExtractor':
+        if (typeof node.name !== 'string' || !node.name.length) throw new TypeError('Invalid JSON extractor name')
+        break
+      case 'comparator.SafeComparator':
+      case 'comparator.InverseComparator':
+        if (node.comparator != null) child('comparator', 'comparator')
+        break
+      case 'comparator.ChainedComparator':
+        children('comparators', 'comparator', false)
+        break
       case 'processor.ConditionalPut':
       case 'processor.ConditionalPutAll':
       case 'processor.ConditionalRemove':
