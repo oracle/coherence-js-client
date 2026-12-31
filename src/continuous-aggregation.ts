@@ -8,7 +8,7 @@ import { aggregator } from './aggregators'
 import type { filter } from './filters'
 import type { NamedCacheClient } from './named-cache-client'
 import type { Session } from './session'
-import { validateViewPredicate } from './view-predicate'
+import { checkViewSelection, validateViewPredicate } from './view-predicate'
 import { pack, unpack } from './v1/protocol'
 import { withAggregationStream } from './v1/transport'
 
@@ -57,6 +57,7 @@ export function defineAggregation<K, V, R> (
   const request = cache.getRequestFactory().aggregate(predicate, agent)
   const definition = { filter: request.getFilter_asU8(), aggregator: request.getAggregator_asU8() }
   const format = cache.getSerializer().format
+  checkViewSelection(format, definition.filter)
 
   async function execute (operation: Operation, options: ContinuousAggregationOptions = {}) {
     const signal = options.signal ? AbortSignal.any([lifetime, options.signal]) : lifetime

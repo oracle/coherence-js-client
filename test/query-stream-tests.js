@@ -11,10 +11,11 @@ const { Readable } = require('node:stream')
 const { setImmediate: tick } = require('node:timers/promises')
 const { describe, it } = require('mocha')
 const { BytesValue } = require('google-protobuf/google/protobuf/wrappers_pb')
-const { Filters, InverseComparator, util } = require('../lib')
+const { Filters, InverseComparator, JsonIntegerKey, Processors, util } = require('../lib')
 const { NamedCacheClient } = require('../lib/named-cache-client')
 const { Entry } = require('../lib/grpc/messages_pb')
 const { PofContext } = require('../lib/pof-context')
+const { KeySpace } = require('../lib/key-identity')
 
 function enqueue (call, ...rows) {
   for (const row of rows) call.push(row)
@@ -34,6 +35,7 @@ function stub (serializer = new util.JSONSerializer(), read = () => {}) {
   }
   const cache = Object.assign(Object.create(NamedCacheClient.prototype), {
     serializer,
+    keySpace: new KeySpace(serializer),
     session: { options: { readyTimeoutInMillis: 30000 }, callOptions: () => ({}) },
     requestFactory: new util.RequestFactory('orders', 'scope', serializer),
     client: {
@@ -47,6 +49,76 @@ function stub (serializer = new util.JSONSerializer(), read = () => {}) {
 }
 
 describe('Streaming queries', () => {
+  for (const serializer of [new util.JSONSerializer(), new PofContext()]) {
+    it('checks ' + serializer.format + ' restricted replies before projecting values', async () => {
+      for (const method of ['streamKeys', 'streamEntries', 'streamValues', 'keys', 'entries', 'values']) {
+        for (const bad of [0, 9]) {
+          const { cache, call, entry, bytes, requests } = stub(serializer)
+          const keyOnly = method.toLowerCase().endsWith('keys')
+          const row = key => keyOnly ? bytes(key) : entry(key, 42)
+          const result = cache[method](Filters.always().forKeys(new Set([9, 10])))
+          enqueue(call, row(9), row(bad), null)
+          if (method.startsWith('stream')) {
+            const prefix = await result.next()
+            assert.equal(prefix.done, false)
+            await assert.rejects(result.next(), /Unexpected|Duplicate/)
+          } else await assert.rejects(result, /Unexpected|Duplicate/)
+          assert.equal(requests[0].name, keyOnly ? 'keySet' : 'entrySet')
+        }
+      }
+    })
+  }
+
+  it('captures the final JSON key restriction once, including a custom selector', async () => {
+    for (const prefix of ['', 'util.']) {
+      let calls = 0
+      const selector = Filters.not(Filters.never())
+      selector.toJSON = () => {
+        calls++
+        return { '@class': prefix + 'filter.InKeySetFilter', filter: Filters.always(), keys: [9] }
+      }
+      const { cache, call, entry } = stub()
+      enqueue(call, entry(0, 42), null)
+      await assert.rejects(cache.streamEntries(selector).next(), /Unexpected/)
+      assert.equal(calls, 1)
+    }
+  })
+
+  it('refuses query restrictions as ordinary entry guards after encoding', () => {
+    const { cache } = stub()
+    for (const alias of ['InKeySetFilter', 'KeyAssociatedFilter', 'PartitionedFilter']) {
+      const f = Filters.not(Filters.never())
+      f.toJSON = () => ({ '@class': 'util.filter.' + alias, filter: Filters.always(), keys: [9], hostKey: 9 })
+      assert.throws(() => cache.requestFactory.invoke(9, Processors.conditionalPut(f, 42)), /outermost|query-only/)
+      assert.throws(() => cache.requestFactory.entrySet(Filters.not(f)), /outermost|query-only/)
+    }
+  })
+
+  it('retains ordered JSON keys, wide integers and POF widths without decoding a foreign value', async () => {
+    for (const [serializer, key, foreign] of [
+      [new util.JSONSerializer(), { id: 1, tenant: 'east' }, { tenant: 'east', id: 1 }],
+      [new util.JSONSerializer(), new JsonIntegerKey(9007199254740993n), new JsonIntegerKey(9007199254740992n)],
+      [new PofContext(), 1n, 1]
+    ]) {
+      const { cache, call, entry } = stub(serializer)
+      const restricted = Filters.always().forKeys(new Set([key]))
+      const rows = cache.streamValues(restricted)
+      enqueue(call, entry(key, 7), entry(foreign, 31).setValue(Buffer.of(21)), null)
+      assert.deepEqual(await rows.next(), { done: false, value: 7 })
+      restricted.keys.add(foreign)
+      await assert.rejects(rows.next(), /Unexpected/)
+    }
+  })
+
+  it('allows missing rows, string escapes and equal values under distinct keys', async () => {
+    const { cache, call, requests, entry } = stub()
+    const predicate = Filters.always().forKeys(new Set(['a', 'b', 'missing']))
+    const comparator = new InverseComparator()
+    enqueue(call, entry('a', 42).setKey(Buffer.from('\x15"\\u0061"')), entry('b', 42), null)
+    assert.deepEqual(await Array.fromAsync(cache.streamValues(predicate, { comparator })), [42, 42])
+    assert.deepEqual(requests[0].request.serializeBinary(), cache.requestFactory.entrySet(predicate, comparator).serializeBinary())
+  })
+
   for (const serializer of [new util.JSONSerializer(), new PofContext()]) {
     it('preserves ' + serializer.format + ' rows, duplicates and request fields', async () => {
       const filter = Filters.always()

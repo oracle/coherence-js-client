@@ -868,7 +868,7 @@ export namespace util {
         throw new TypeError('KeyAssociatedFilter is query-only')
       }
       return this._serializer.serializeControl
-        ? this._serializer.serializeControl(kind, value)
+        ? this._serializer.serializeControl(kind, value, query)
         : this._serializer.serialize(value)
     }
 
@@ -1377,7 +1377,7 @@ export namespace util {
     deserializeKey? (bytes: Uint8Array): unknown
 
     /** Optional wire encoding for typed request fields distinct from application data. */
-    serializeControl? (kind: ControlKind, value: unknown): Buffer;
+    serializeControl? (kind: ControlKind, value: unknown, query?: boolean): Buffer;
 
     /**
      * Deserializes and returns a new Javascript object.
@@ -1495,11 +1495,11 @@ export namespace util {
     }
 
     /** @internal Validate embedded keys too, even in a nested filter or processor. */
-    serializeControl (kind: ControlKind, control: unknown): Buffer {
+    serializeControl (kind: ControlKind, control: unknown, query = false): Buffer {
       const bytes = this.encode(control, (name, value) => {
         // InKeySetFilter.toJSON has already converted the Set to an array.
         const type = value?.['@class']
-        if (type === 'filter.InKeySetFilter') {
+        if (type === 'filter.InKeySetFilter' || type === 'util.filter.InKeySetFilter') {
           const encode = batchKeyEncoder(this)
           for (const key of value.keys) encode(key)
         } else if (type === 'processor.ConditionalPutAll' || type === 'processor.VersionedPutAll') {
@@ -1508,7 +1508,7 @@ export namespace util {
         }
         return this._replace(name, value)
       })
-      validateJsonControl(kind, bytes)
+      validateJsonControl(kind, bytes, query)
       return bytes
     }
 

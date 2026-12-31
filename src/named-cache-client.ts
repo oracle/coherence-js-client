@@ -22,6 +22,7 @@ import { filter, Filters } from './filters'
 import {
   Entry,
   EntryResult,
+  EntrySetRequest, KeySetRequest, ValuesRequest,
   GetRequest,
   OptionalValue,
 } from './grpc/messages_pb'
@@ -38,6 +39,7 @@ import { jsonAggregatePlan, jsonAggregateResult, JsonAggregatePlan } from './jso
 import { processor, Processors } from './processors'
 import { Bundler, ReadBundleOptions, ReadBundler } from './read-bundler'
 import { pager, QueryPager } from './query-pager'
+import { querySelection, QuerySelection, takeQueryKey } from './query-selection'
 import { queryIterator, QueryIterator, readQuery } from './query-stream'
 import { Session } from './session'
 import { util } from './util'
@@ -53,7 +55,6 @@ import MapLifecycleEvent = event.MapLifecycleEvent
 import RequestStateEvent = event.RequestStateEvent
 import ValueExtractor = extractor.ValueExtractor
 import Filter = filter.Filter
-import KeyAssociatedFilter = filter.KeyAssociatedFilter
 import EntryProcessor = processor.EntryProcessor
 import Comparator = util.Comparator
 import EntrySet = util.EntrySet
@@ -77,7 +78,7 @@ export interface QueryStreamOptions {
 /** @internal */
 export type ViewEntry<K, V> = MapEntry<K, V> & { identity: KeyIdentity, valueBytes: Uint8Array }
 
-async function collectAssociated<T> (rows: AsyncIterable<T>, set: LocalSet<T>): Promise<LocalSet<T>> {
+async function collectQuery<T> (rows: AsyncIterable<T>, set: LocalSet<T>): Promise<LocalSet<T>> {
   for await (const row of rows) set.add(row)
   return set
 }
@@ -1014,8 +1015,8 @@ export class NamedCacheClient<K = any, V = any>
     const reducerPlan = reducerResultPlan(operation)
     const reducers = reducerPlan ? {
       plan: reducerPlan, space: self.keySpace,
-      expected: agg && !(kfa instanceof Filter)
-        ? new Set(request.getKeysList_asU8().map(bytes => self.keySpace.wireIdentity(bytes))) : undefined
+      expected: !agg ? undefined : kfa instanceof Filter
+        ? this.selection(kfa, request).keys : this.requestedKeys(request.getKeysList_asU8())
     } : undefined
     const numericPlan = self.serializer instanceof PofContext ? numericResultPlan(operation) : undefined
     const recordMode = self.serializer instanceof PofContext && operation instanceof aggregator.QueryRecorder
@@ -1099,10 +1100,12 @@ export class NamedCacheClient<K = any, V = any>
       if (!this.active) throw new Error('Cache is inactive')
       return new WireKeyMap<K, R>(this.keySpace)
     }
+    const expected = keysOrFilter instanceof Filter
+      ? this.selection(keysOrFilter, request).keys : this.requestedKeys(request.getKeysList_asU8())
     return this.mutate(() => request.getKeysList_asU8(), () =>
       this.doInvokeAll<R>(self.client.invokeAll(request, this.session.callOptions()),
         bytes => this.processorResult<R>(bytes, plan),
-        keysOrFilter instanceof Filter ? undefined : request.getKeysList_asU8(), !!plan))
+        expected, !!plan))
   }
 
   forEach (action: (value: V, key: K, map: NamedMap<K, V>) => void, thisArg?: any): Promise<void>
@@ -1203,8 +1206,9 @@ export class NamedCacheClient<K = any, V = any>
     }
 
     const set = new LocalSet<MapEntry<K, V>>(comp ? new Map() : undefined)
-    if (filter instanceof KeyAssociatedFilter) return collectAssociated(this.streamEntries(filter, { comparator: comp }), set)
     const request = this.requestFactory.entrySet(filter, comp)
+    const scope = this.selection(filter, request)
+    if (scope.associated || scope.keys) return collectQuery(this.entryRows(request, scope), set)
     return this.promisify((resolve, reject) => {
       const call = this.client.entrySet(request, this.session.callOptions())
       this.collectStream(call, set, (e: Entry) => {
@@ -1276,35 +1280,67 @@ export class NamedCacheClient<K = any, V = any>
   }
 
   streamEntries (filter: Filter = Filters.always(), options: QueryStreamOptions = {}): QueryIterator<MapEntry<K, V>> {
-    return queryIterator(signal => this.query<Entry, MapEntry<K, V>>(
-      call => this.client.entrySet(this.requestFactory.entrySet(filter, options.comparator), call),
-      row => {
-        const { key, value } = this.decodeEntry(row)
-        return { key, value }
-      }, signal, !(this.client instanceof CacheClient) && filter instanceof KeyAssociatedFilter ? row => row.getKey_asU8() : undefined), options.signal)
+    return queryIterator(signal => {
+      const request = this.requestFactory.entrySet(filter, options.comparator)
+      return this.entryRows(request, this.selection(filter, request), signal)
+    }, options.signal)
   }
 
   streamKeys (filter: Filter = Filters.always(), options: Pick<QueryStreamOptions, 'signal'> = {}): QueryIterator<K> {
     if ('comparator' in options && options.comparator !== undefined) {
       throw new TypeError('Key streams do not support a comparator')
     }
-    return queryIterator(signal => this.query<BytesValue, K>(
-      call => this.client.keySet(this.requestFactory.keySet(filter), call),
-      row => this.decodeKey(row), signal, !(this.client instanceof CacheClient) && filter instanceof KeyAssociatedFilter ? row => row.getValue_asU8() : undefined), options.signal)
+    return queryIterator(signal => {
+      const request = this.requestFactory.keySet(filter)
+      return this.keyRows(request, this.selection(filter, request), signal)
+    }, options.signal)
   }
 
   streamValues (filter: Filter = Filters.always(), options: QueryStreamOptions = {}): QueryIterator<V> {
-    if (!(this.client instanceof CacheClient) && filter instanceof KeyAssociatedFilter) {
-      return queryIterator(signal => this.associatedValues(filter, { ...options, signal }), options.signal)
-    }
-    return queryIterator(signal => this.query<BytesValue, V>(
-      call => this.client.values(this.requestFactory.values(filter, options.comparator), call),
-      row => this.serializer.deserialize(row.getValue_asU8()), signal), options.signal)
+    return queryIterator(signal => {
+      const request = this.requestFactory.values(filter, options.comparator)
+      return this.valueRows(request, this.selection(filter, request), signal)
+    }, options.signal)
   }
 
-  private async * associatedValues (predicate: Filter, options: QueryStreamOptions): AsyncGenerator<V> {
-    // Only entries distinguish a repeated v0 callback from equal values under different keys.
-    for await (const entry of this.streamEntries(predicate, options)) yield entry.value
+  private requestedKeys (keys: Uint8Array[]): Set<KeyIdentity> {
+    return new Set(keys.map(bytes => this.keySpace.wireIdentity(bytes)))
+  }
+
+  private selection (filter: Filter, request: { getFilter_asU8 (): Uint8Array }): QuerySelection {
+    const scope = querySelection(this.serializer, this.keySpace, filter, request.getFilter_asU8())
+    // Only v0 can repeat rows for an association restriction.
+    return scope.associated && this.client instanceof CacheClient ? {} : scope
+  }
+
+  private entryRows (request: EntrySetRequest, scope: QuerySelection, signal?: AbortSignal): AsyncGenerator<MapEntry<K, V>> {
+    return this.query<Entry, MapEntry<K, V>>(call => this.client.entrySet(request, call), row => {
+      if (scope.keys) {
+        const key = takeQueryKey<K>(this.keySpace, scope.keys, row.getKey_asU8())
+        return { key, value: this.serializer.deserialize(row.getValue_asU8()) }
+      }
+      const { key, value } = this.decodeEntry(row)
+      return { key, value }
+    }, signal, scope.associated ? row => row.getKey_asU8() : undefined)
+  }
+
+  private keyRows (request: KeySetRequest, scope: QuerySelection, signal?: AbortSignal): AsyncGenerator<K> {
+    return this.query<BytesValue, K>(call => this.client.keySet(request, call),
+      row => scope.keys ? takeQueryKey<K>(this.keySpace, scope.keys, row.getValue_asU8()) : this.decodeKey(row),
+      signal, scope.associated ? row => row.getValue_asU8() : undefined)
+  }
+
+  private async * valueRows (request: ValuesRequest, scope: QuerySelection, signal?: AbortSignal): AsyncGenerator<V> {
+    if (scope.keys || scope.associated) {
+      // A value alone cannot establish membership or distinguish equal values
+      // under different keys. Reuse the exact filter and comparator frames.
+      const entries = new EntrySetRequest().setCache(request.getCache()).setScope(request.getScope())
+        .setFormat(request.getFormat()).setFilter(request.getFilter()).setComparator(request.getComparator())
+      for await (const row of this.entryRows(entries, scope, signal)) yield row.value
+    } else {
+      yield * this.query<BytesValue, V>(call => this.client.values(request, call),
+        row => this.serializer.deserialize(row.getValue_asU8()), signal)
+    }
   }
 
   /** @internal Unfiltered keys use the first BytesValue as a continuation cookie. */
@@ -1453,8 +1489,9 @@ export class NamedCacheClient<K = any, V = any>
 
     const keys = new WireKeyMap<K, boolean>(this.keySpace)
     const set = new LocalSet<K>(keys)
-    if (filter instanceof KeyAssociatedFilter) return collectAssociated(this.streamKeys(filter), set)
     const request = this.requestFactory.keySet(filter)
+    const scope = this.selection(filter, request)
+    if (scope.associated || scope.keys) return collectQuery(this.keyRows(request, scope), set)
     return this.promisify((resolve, reject) => {
       const call = self.client.keySet(request, this.session.callOptions())
       this.collectStream(call, set, (row: BytesValue) => {
@@ -1488,8 +1525,9 @@ export class NamedCacheClient<K = any, V = any>
     }
 
     const set = new LocalSet<V>(comparator ? new Map() : undefined)
-    if (filter instanceof KeyAssociatedFilter) return collectAssociated(this.streamValues(filter, { comparator }), set)
     const request = this.requestFactory.values(filter, comparator)
+    const scope = this.selection(filter, request)
+    if (scope.associated || scope.keys) return collectQuery(this.valueRows(request, scope), set)
     return this.promisify((resolve, reject) => {
       const call = self.client.values(request, this.session.callOptions())
       this.collectStream(call, set, (row: BytesValue) => {
@@ -1577,7 +1615,7 @@ export class NamedCacheClient<K = any, V = any>
     const request = this.requestFactory.getAll(keys)
     return this.promisify((resolve, reject) => {
       const call = this.client.getAll(request, this.session.callOptions())
-      this.doInvokeAll<T>(call, decode, request.getKeyList_asU8()).then(resolve, reject)
+      this.doInvokeAll<T>(call, decode, this.requestedKeys(request.getKeyList_asU8())).then(resolve, reject)
     })
   }
 
@@ -2030,12 +2068,10 @@ export class NamedCacheClient<K = any, V = any>
    *         performing the invokeAll operation
    */
   protected doInvokeAll<T = any> (call: EventEmitter, decode?: (bytes: Uint8Array) => T,
-                                  requested?: Uint8Array[], waitForTerminal = false): Promise<Map<K, T>> {
+                                  expected?: ReadonlySet<KeyIdentity>, waitForTerminal = false): Promise<Map<K, T>> {
     const serializer = this.getSerializer()
     const result = new WireKeyMap<K, T>(this.keySpace)
-    const check = serializer.format === 'json' ? {
-      expected: requested && new Set(requested.map(bytes => this.keySpace.wireIdentity(bytes)))
-    } : undefined
+    const check = expected || serializer.format === 'json' ? { expected } : undefined
     return this.collectStream(call, result, (e: Entry) => {
       result.setFromBytes(e.getKey_asU8(), () => {
         const bytes = e.getValue_asU8()

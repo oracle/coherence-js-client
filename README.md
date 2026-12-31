@@ -524,6 +524,14 @@ exhaustion confirms success. Use `break` to stop early or abort the signal
 to cancel a pending read. The session request deadline includes connection
 readiness. There is no automatic replay.
 
+Apply `predicate.forKeys(new Set(keys))` last to restrict matches to specific
+keys. The client checks each reported key against the encoded selection before
+decoding the value. A duplicate or unrequested key fails the query. Earlier
+streamed rows remain delivered, and missing or nonmatching keys need no row.
+Restricted value queries read entries so equal values under different keys
+can still produce separate streamed rows. Key sets, partition restrictions
+and association filters cannot serve as entry guards on writes.
+
 ### Closing queries and paging
 
 Unfiltered `keys()`, `entries()` and `values()` return reusable paged collections.

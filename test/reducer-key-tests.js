@@ -7,7 +7,7 @@
 const assert = require('node:assert/strict')
 const { describe, it } = require('mocha')
 const { BytesValue } = require('google-protobuf/google/protobuf/wrappers_pb')
-const { Aggregators: A, Extractors: E, JsonIntegerKey, util } = require('../lib')
+const { Aggregators: A, Extractors: E, Filters, JsonIntegerKey, util } = require('../lib')
 const { PofContext } = require('../lib/pof-context')
 const { PofSerializer } = require('../lib/pof')
 const { fixture } = require('./near/fixture')
@@ -60,6 +60,18 @@ describe('Reducer result key identity', () => {
       await assert.rejects(query(json(text)), error)
       assert.deepEqual(await query(json(map(row('"ok"')))), [{ key: 'ok', value: 42 }])
     }
+  })
+
+  it('checks nested reducer keys against the final key filter in both formats', async () => {
+    const selection = Filters.always().forKeys(new Set(['one']))
+    const { query } = harness(new PofContext())
+    const frame = new PofSerializer().serialize({ type: 'Map', value: [
+      [{ type: 'String', value: 'other' }, { type: 'Integer', value: 7 }]
+    ] })
+    await assert.rejects(query(frame, A.priority(reduce()), selection), /Unexpected reducer/)
+    const custom = Filters.not(Filters.never())
+    custom.toJSON = () => selection.toJSON()
+    await assert.rejects(harness().query(json(map(row('"other"'))), A.priority(reduce()), custom), /Unexpected reducer/)
   })
 
   it('rejects a key handler that drops identity fields while leaving ordinary values unchanged', async () => {
