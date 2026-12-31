@@ -234,6 +234,12 @@ conditional index controls reuse the unchanged Java path fixtures. Independent v
 reads verify stored values, mapped null and same-session reuse. Custom JSON controls,
 optional comparators and nonempty literal property names remain supported.
 
+`composite-result-live-tests.js` checks nested, conditional and priority composite
+results, nullable leaves, omitted bulk rows, independent stored-value observations
+and same-session reuse on both protocols, serializers and stores. Scripted tests
+reject malformed result structures before application decoding and retain mutation
+fences through the terminal reply. Existing Java path fixtures and S2 pins are unchanged.
+
 ### Path fixtures
 
 [PathFixtures.java](PathFixtures.java) generates 31 supplemental controls with

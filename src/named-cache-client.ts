@@ -6,6 +6,7 @@
  */
 
 import { numericResultPlan } from './aggregate-result'
+import { processorResultPlan, type ProcessorResultPlan, validateProcessorJson, validateProcessorPof } from './processor-result'
 
 import {CallOptions, ClientReadableStream, Deadline, Metadata, ServiceError} from '@grpc/grpc-js'
 import { addAbortListener, EventEmitter } from 'events'
@@ -1063,9 +1064,10 @@ export class NamedCacheClient<K = any, V = any>
   async invoke<R = any> (key: K, processor: EntryProcessor<K, V, R>): Promise<R | null> {
     const self = this
     const request = self.requestFactory.invoke(key, processor)
+    const plan = self.prepareProcessorResult(request)
     return this.mutateUnary<R | null>(request, (resolve, reject) => {
       self.client.invoke(request, new Metadata(), this.session.callOptions(), (err, resp) => {
-        self.resolveValue<R | null>(value => resolve(value ?? null), reject, err, () => resp ? self.controlResult<R>(resp.getValue_asU8()) : null)
+        self.resolveValue<R | null>(value => resolve(value ?? null), reject, err, () => self.processorResult<R>(resp?.getValue_asU8() ?? new Uint8Array(), plan))
       })
     })
   }
@@ -1092,14 +1094,15 @@ export class NamedCacheClient<K = any, V = any>
     }
 
     const request = self.requestFactory.invokeAll(keysOrFilter, processor)
+    const plan = self.prepareProcessorResult(request)
     if (!(keysOrFilter instanceof Filter) && request.getKeysList().length === 0) {
       if (!this.active) throw new Error('Cache is inactive')
       return new WireKeyMap<K, R>(this.keySpace)
     }
     return this.mutate(() => request.getKeysList_asU8(), () =>
       this.doInvokeAll<R>(self.client.invokeAll(request, this.session.callOptions()),
-        this.serializer instanceof PofContext ? bytes => this.controlResult<R>(bytes) : undefined,
-        keysOrFilter instanceof Filter ? undefined : request.getKeysList_asU8()))
+        bytes => this.processorResult<R>(bytes, plan),
+        keysOrFilter instanceof Filter ? undefined : request.getKeysList_asU8(), !!plan))
   }
 
   forEach (action: (value: V, key: K, map: NamedMap<K, V>) => void, thisArg?: any): Promise<void>
@@ -2001,6 +2004,23 @@ export class NamedCacheClient<K = any, V = any>
       : this.toValue<R>(bytes) as R
   }
 
+  private prepareProcessorResult (request: { getProcessor_asU8(): Uint8Array, setProcessor(value: Uint8Array): unknown }): ProcessorResultPlan | undefined {
+    // Keep delayed dispatch bound to the same bytes as the captured result plan,
+    // even when a custom serializer retains and later changes its output buffer.
+    const bytes = Buffer.from(request.getProcessor_asU8())
+    request.setProcessor(bytes)
+    return processorResultPlan(this.serializer.format, bytes)
+  }
+
+  private processorResult<R> (bytes: Uint8Array, plan?: ProcessorResultPlan): R {
+    if (this.serializer instanceof PofContext) {
+      return this.serializer.deserializeResult(bytes, undefined, undefined,
+        plan ? node => validateProcessorPof(node, plan) : undefined) as R
+    }
+    if (plan && this.serializer.format === 'json') validateProcessorJson(bytes, plan)
+    return this.toValue<R>(bytes) as R
+  }
+
   /**
    * Helper function for invokeAll calls.
    *
@@ -2010,7 +2030,7 @@ export class NamedCacheClient<K = any, V = any>
    *         performing the invokeAll operation
    */
   protected doInvokeAll<T = any> (call: EventEmitter, decode?: (bytes: Uint8Array) => T,
-                                  requested?: Uint8Array[]): Promise<Map<K, T>> {
+                                  requested?: Uint8Array[], waitForTerminal = false): Promise<Map<K, T>> {
     const serializer = this.getSerializer()
     const result = new WireKeyMap<K, T>(this.keySpace)
     const check = serializer.format === 'json' ? {
@@ -2021,23 +2041,30 @@ export class NamedCacheClient<K = any, V = any>
         const bytes = e.getValue_asU8()
         return decode ? decode(bytes) : serializer.deserialize(bytes)
       }, check)
-    })
+    }, waitForTerminal)
   }
 
   /** Reject the entire read if a streamed row fails to decode. */
-  private collectStream<T, R> (call: EventEmitter & { cancel?(): void }, result: R, add: (row: T) => void): Promise<R> {
+  private collectStream<T, R> (call: EventEmitter & { cancel?(): void }, result: R, add: (row: T) => void,
+                               waitForTerminal = false): Promise<R> {
     return new Promise((resolve, reject) => {
+      let failed = false
+      let failure: unknown
       const onData = (row: T) => {
+        if (failed) return
         try {
           add(row)
         } catch (error) {
+          // A malformed mutation reply is not a remote terminal: drain without
+          // publishing rows and keep near-cache fences until end/error/deadline.
+          if (waitForTerminal) { failed = true; failure = error; return }
           call.removeListener(RequestStateEvent.DATA, onData)
           reject(error)
           call.cancel?.()
         }
       }
       call.on(RequestStateEvent.ERROR, reject)
-      call.on(RequestStateEvent.COMPLETE, () => resolve(result))
+      call.on(RequestStateEvent.COMPLETE, () => failed ? reject(failure) : resolve(result))
       call.on(RequestStateEvent.DATA, onData)
     })
   }

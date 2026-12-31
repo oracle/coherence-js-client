@@ -8,7 +8,7 @@ const assert = require('node:assert/strict')
 const { once } = require('node:events')
 const { afterEach, describe, it } = require('mocha')
 const grpc = require('@grpc/grpc-js')
-const { Session, event, Processors, Extractors, Aggregators, Filters } = require('../lib')
+const { Session, event, Processors, Extractors, Aggregators, Filters, pof } = require('../lib')
 const { bindings, pack, unpack } = require('../lib/v1/protocol')
 
 const ns = 'coherence.cache.v1.'
@@ -92,6 +92,55 @@ describe('CacheService protocol 1', function () {
       const always = format === 'pof' ? codec.serializeControl('filter', Filters.always()) : codec.serialize(Filters.always())
       assert.deepEqual(selections[1].filter, always)
       assert.deepEqual(selections[2].keys.values, [cache.getSerializer().serialize('one')])
+    })
+  }
+
+  for (const format of ['json', 'pof']) {
+    it('validates composite reply structure at a matching terminal on ' + format, async () => {
+      let respond
+      await start(rpc => {
+        if (rpc.type === 'Size') return success(rpc, int(2))
+        assert.equal(rpc.type, 'Invoke')
+        const request = unpack(ns + 'ExecuteRequest', rpc.message)
+        respond(rpc, request.keys)
+      }, { format })
+      const codec = cache.getSerializer()
+      const frame = value => codec.serialize(format === 'pof' && Array.isArray(value) ? new pof.ObjectArray(value) : value)
+      const row = (key, value) => pack('coherence.common.v1.BinaryKeyAndValue', { key, value: frame(value) })
+      const chain = Processors.nop().andThen(Processors.extract())
+      for (const invalid of [null, 7, [], [true], [true, 7, null]]) {
+        respond = (rpc, keys) => success(rpc, row(keys.key, invalid))
+        await assert.rejects(cache.invoke('one', chain), /composite processor result/)
+        assert.equal(await cache.size, 2)
+      }
+      let settled = false
+      const unaryReply = new Promise(resolve => {
+        respond = (rpc, keys) => { send(rpc, row(keys.key, [true, 7])); resolve(rpc) }
+      })
+      const pending = cache.invoke('one', chain).then(value => { settled = true; return value })
+      const held = await unaryReply
+      assert.equal(settled, false)
+      assert.equal(await cache.size, 2)
+      reject(held)
+      await assert.rejects(pending, /denied/)
+      settled = false
+      const bulkReply = new Promise(resolve => {
+        respond = (rpc, keys) => {
+          send(rpc, row(keys.keys.values[0], [true, 7]))
+          send(rpc, row(keys.keys.values[1], [true]))
+          resolve(rpc)
+        }
+      })
+      const rejected = assert.rejects(cache.invokeAll(['one', 'other'], chain), /composite processor result/)
+        .then(() => { settled = true })
+      const heldBulk = await bulkReply
+      assert.equal(await cache.size, 2)
+      assert.equal(settled, false)
+      finish(heldBulk)
+      await rejected
+      respond = (rpc, keys) => success(rpc, row(keys.key, [true, null]))
+      assert.deepEqual(await cache.invoke('one', chain), [true, null])
+      assert.equal(await cache.size, 2)
     })
   }
 

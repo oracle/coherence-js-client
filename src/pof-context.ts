@@ -437,8 +437,9 @@ export class PofContext implements util.Serializer {
   }
 
   /** Control results can include ordered projections outside the application type registry. */
-  deserializeResult (bytes: Uint8Array, numeric?: NumericResultPlan, reducers?: ReducerResultCheck): unknown {
-    return this.decode(bytes, true, numeric, reducers)
+  deserializeResult (bytes: Uint8Array, numeric?: NumericResultPlan, reducers?: ReducerResultCheck,
+                     validate?: (node: PofValue) => void): unknown {
+    return this.decode(bytes, true, numeric, reducers, validate)
   }
 
   /** A request expecting a plan must never invoke a registered application factory. */
@@ -446,16 +447,19 @@ export class PofContext implements util.Serializer {
     return QueryRecord.decode(this.codec.deserialize(bytes), mode)
   }
 
-  private decode (bytes: Uint8Array, result: boolean, numeric?: NumericResultPlan, reducers?: ReducerResultCheck): unknown {
+  private decode (bytes: Uint8Array, result: boolean, numeric?: NumericResultPlan, reducers?: ReducerResultCheck,
+                  validate?: (node: PofValue) => void): unknown {
     // v0 uses an empty byte sequence for absent event values. A POF null is framed.
     if (bytes.length === 0) {
       if (reducers) throw new TypeError('Missing reducer aggregation result')
       numeric?.validate({ type: 'null' })
+      validate?.({ type: 'null' })
       return null
     }
     const plan: ReadPlan = { hasFuture: false, resultKeys: result ? new Map() : undefined, reducers }
     const node = this.codec.deserialize(bytes, undefined, plan.resultKeys)
     numeric?.validate(node)
+    validate?.(node)
     if (reducers) plan.reducerMaps = pofReducerMaps(node, reducers.plan)
     if (result && node.type === 'UserType' && node.typeId === 260) return QueryRecord.decode(node)
     // Validate the complete response before invoking any application factories.
