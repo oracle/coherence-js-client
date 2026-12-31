@@ -27,9 +27,16 @@ function numericOperand (value: unknown): boolean {
   if (typeof value === 'number') return Number.isFinite(value)
   if (!value || typeof value !== 'object') return false
   const tagged = value as Record<string, unknown>
+  const type = tagged['@class']
+  if (typeof type !== 'string' || !type.trim()) return false
+  // Registered application numbers have their own encodings. Only interpret
+  // the built-in tags and exclude known controls from the operand position.
+  if (type !== 'math.BigInt' && type !== 'math.BigDec') {
+    return !roles.has(categoryOf(type.replace(/^util\./, ''), 'processor'))
+  }
   if (typeof tagged.value !== 'string') return false
-  if (tagged['@class'] === 'math.BigInt') return /^[+-]?\d+$/.test(tagged.value)
-  return tagged['@class'] === 'math.BigDec' && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?$/.test(tagged.value)
+  return type === 'math.BigInt' ? /^[+-]?\d+$/.test(tagged.value)
+    : /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?$/.test(tagged.value)
 }
 
 // The Java package prefix alone cannot distinguish an extractor from an
@@ -114,9 +121,9 @@ export function validateJsonControl (kind: ControlKind, bytes: Buffer, query = f
         child('updater', 'updater')
         break
       case 'processor.UpdaterProcessor':
-        // Explicit null replaces the entire value. A disappearing updater
-        // must not accidentally turn a property edit into a replacement.
-        if (node.updater !== null) child('updater', 'updater')
+        // Java omits a null updater for whole-value replacement. Both
+        // children of a supplied CompositeUpdater are still required.
+        if (node.updater != null) child('updater', 'updater')
         break
       case 'processor.NumberIncrementor':
       case 'processor.NumberMultiplier': {
@@ -128,7 +135,7 @@ export function validateJsonControl (kind: ControlKind, bytes: Buffer, query = f
       }
       case 'processor.MethodInvocationProcessor':
         if (typeof node.methodName !== 'string' || !node.methodName.trim() ||
-            ('args' in node && !Array.isArray(node.args))) throw new TypeError('Invalid JSON method invocation')
+            (node.args != null && !Array.isArray(node.args))) throw new TypeError('Invalid JSON method invocation')
         flag('mutator')
         break
       case 'comparator.SafeComparator':

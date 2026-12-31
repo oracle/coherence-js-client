@@ -40,16 +40,17 @@ describe('JSON processor operands', () => {
   })
 
   it('checks updater roles recursively and requires a real method name', () => {
-    for (const invalid of [undefined, { toJSON: () => undefined }, F.always(), E.identity(), new processor.PropertyManipulator('Score'),
+    for (const invalid of [F.always(), E.identity(), new processor.PropertyManipulator('Score'),
       new extractor.UniversalUpdater(''), composite(null, leaf()), composite(leaf(), leaf()),
-      composite(E.identity(), null), composite(E.identity(), composite(E.identity(), E.identity()))]) {
+      composite(E.identity(), null), composite(E.identity(), { toJSON: () => undefined }),
+      composite(E.identity(), composite(E.identity(), E.identity()))]) {
       assert.throws(() => send(P.update(invalid, 0)), /Invalid JSON/)
     }
     for (const create of [P.invokeAccessor, P.invokeMutator]) {
       for (const name of [null, undefined, 42, '', '   ']) assert.throws(() => send(create(name)), /Invalid JSON/)
     }
     const method = P.invokeAccessor('get', 'name')
-    method.args = null
+    method.args = {}
     assert.throws(() => send(method), /Invalid JSON/)
     method.args = []
     method.mutator = 0
@@ -65,6 +66,10 @@ describe('JSON processor operands', () => {
     for (const p of [P.increment(null, 0), P.multiply(null, 5n), P.multiply('a.b', -1.25),
       P.increment(new processor.PropertyManipulator('Child.Score'), 1), P.increment(opaque, 1),
       { '@class': 'processor.NumberIncrementor', increment: { '@class': 'math.BigDec', value: '1.23e-5' } },
+      P.multiply(null, { '@class': 'example.CustomNumber', units: 42 }),
+      { '@class': 'processor.UpdaterProcessor', value: 42 },
+      { '@class': 'processor.MethodInvocationProcessor', methodName: 'size', args: null },
+      { '@class': 'processor.MethodInvocationProcessor', methodName: 'size' },
       P.update(null, null), P.update(' ', 7), P.update('child.n', data), P.update(opaque, false), P.invokeMutator('put', null, data),
       P.invokeAccessor('get', 'name'), opaque]) assert.deepEqual(Buffer.from(send(p)), codec.serialize(p))
   })
