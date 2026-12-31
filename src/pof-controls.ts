@@ -136,7 +136,7 @@ export class PofControls {
           value.validate()
           return this.visit(value, () => control(200, this.predicate(value['filter'], false), this.key(value.hostKey)))
         }
-        return this.predicate(value)
+        return this.predicate(value, true)
       case 'recordFilter': return this.predicate(value, false)
       case 'event': return this.eventFilter(value)
       case 'extractor':
@@ -394,7 +394,7 @@ export class PofControls {
     if (!exact(value, filter.MapEventFilter)) throw new TypeError('Unsupported POF event filter')
     const { mask, filter: predicate } = value
     if (!Number.isInteger(mask) || mask <= 0 || mask > 0x3f) throw new TypeError('Invalid POF event mask')
-    return control(79, { type: 'Integer', value: mask }, predicate == null ? { type: 'null' } : this.predicate(predicate))
+    return control(79, { type: 'Integer', value: mask }, predicate == null ? { type: 'null' } : this.predicate(predicate, true))
   }
 
   private visit (value: object, encode: () => PofValue): PofValue {
@@ -449,14 +449,14 @@ export class PofControls {
     return result
   }
 
-  private predicate (value: unknown, allowKeySet = true): PofValue {
+  private predicate (value: unknown, allowKeySet = false): PofValue {
     if (exact(value, PriorityFilter)) return this.visit(value, () => this.priority(value))
     if (exact(value, PageFilter)) return this.pageFilter(value)
     if (exact(value, ViewPredicate)) return value.pof()
     if (exact(value, filter.AlwaysFilter)) return control(61)
     if (exact(value, filter.NeverFilter)) return control(80)
     if (exact(value, filter.PresentFilter)) return control(84)
-    if (exact(value, filter.NotFilter)) return this.visit(value, () => control(82, this.predicate(value['filter'], allowKeySet)))
+    if (exact(value, filter.NotFilter)) return this.visit(value, () => control(82, this.predicate(value['filter'])))
     if (exact(value, filter.InKeySetFilter)) {
       if (!allowKeySet || !(value.keys instanceof Set) || value.keys.size > this.remaining || value.keys.has(null)) {
         throw new TypeError('Invalid POF key set')
@@ -467,7 +467,7 @@ export class PofControls {
     if (value instanceof filter.ComparisonFilter) return this.comparison(value)
     if (value instanceof filter.ArrayFilter) {
       const id = composites.get(Object.getPrototypeOf(value))
-      if (id) return this.visit(value, () => control(id, this.sequence('Object[]', value['filters'], f => this.predicate(f, allowKeySet))))
+      if (id) return this.visit(value, () => control(id, this.sequence('Object[]', value['filters'], f => this.predicate(f))))
     }
     throw new TypeError('Unsupported POF filter')
   }

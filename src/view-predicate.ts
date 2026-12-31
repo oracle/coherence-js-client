@@ -103,6 +103,17 @@ export class ServerExtraction {
   }
 }
 
+/** @internal A JSON encoder can substitute a key restriction after the
+ * ordinary view predicate checks. Only repair queries add their own key set. */
+export function checkViewSelection (format: string, bytes: Uint8Array): void {
+  if (format === 'json') {
+    const type = JSON.parse(Buffer.from(bytes).toString('utf8', 1))['@class']
+    if (type === 'filter.InKeySetFilter' || type === 'util.filter.InKeySetFilter') {
+      throw new TypeError('Key restrictions cannot define a view')
+    }
+  }
+}
+
 /** @internal Capture the wire representation once, before the first subscription.
  * Nested comparisons may contain mutable operands and registered portable data. */
 export class ViewPredicate extends filter.Filter {
@@ -112,6 +123,7 @@ export class ViewPredicate extends filter.Filter {
     validateViewPredicate(predicate)
     super(predicate['@class'])
     this.bytes = serializer.serializeControl?.('filter', predicate) ?? serializer.serialize(predicate)
+    checkViewSelection(serializer.format, this.bytes)
   }
 
   toJSON (): unknown {

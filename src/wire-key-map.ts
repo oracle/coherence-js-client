@@ -33,7 +33,7 @@ export class WireKeyMap<K, V> implements Map<K, V> {
     return this.store(this.space.fromKey(key), key, value)
   }
 
-  /** A bulk response may omit keys, but must not overwrite an earlier JSON row. */
+  /** A checked bulk response may omit keys, but must not overwrite an earlier row. */
   setFromBytes (bytes: Uint8Array, value: () => V, check?: { expected?: ReadonlySet<KeyIdentity> }): this {
     const [id, key] = this.space.read<K>(bytes)
     if (check) {

@@ -156,7 +156,7 @@ describe('JSON bulk keys', () => {
     assert.equal((await read).get({ tenant: 'east' }), 7)
   })
 
-  for (const mode of ['getAll', 'invokeAll', 'filtered', 'near']) {
+  for (const mode of ['getAll', 'invokeAll', 'filtered', 'restricted', 'near']) {
     it('rejects ambiguous ' + mode + ' replies atomically and leaves the next read usable', async () => {
       const { cache, bytes } = fixture()
       const near = await cache.near()
@@ -170,6 +170,7 @@ describe('JSON bulk keys', () => {
       const read = () => {
         if (mode === 'getAll') return cache.getAll(keys)
         if (mode === 'near') return near.getAll(keys)
+        if (mode === 'restricted') return cache.invokeAll(Filters.always().forKeys(new Set(keys)), extract)
         return cache.invokeAll(mode === 'filtered' ? Filters.always() : keys, extract)
       }
       const data = raw => stream.emit('data', new Entry().setKey(raw).setValue(bytes(42)))

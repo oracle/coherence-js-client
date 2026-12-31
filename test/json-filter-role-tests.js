@@ -17,6 +17,14 @@ const eventOnly = F.event(F.always())
 const rejected = /Listener-only event filter/
 
 describe('JSON filter roles', () => {
+  it('checks encoded key restrictions before freezing a view or pager', () => {
+    const predicate = F.not(F.never())
+    predicate.toJSON = () => F.always().forKeys(new Set([9])).toJSON()
+    assert.throws(() => new ViewPredicate(predicate, codec), /Key restrictions/)
+    assert.throws(() => pager(codec, predicate, 2), /Key restrictions/)
+    assert.throws(() => factory.aggregate(A.groupBy(E.identity(), A.count(), predicate)), /outermost/)
+  })
+
   it('rejects event selectors inside entry predicates and query wrappers', () => {
     for (const predicate of [eventOnly, F.not(eventOnly), F.all(F.always(), eventOnly),
       F.any(eventOnly), F.never().and(eventOnly), F.never().or(eventOnly),

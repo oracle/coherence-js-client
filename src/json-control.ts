@@ -6,7 +6,7 @@
 import type { ControlKind } from './pof-controls'
 
 type Kind = Exclude<ControlKind, 'recordFilter'> | 'transformer'
-type Pending = { value: unknown, kind: Kind, depth: number }
+type Pending = { value: unknown, kind: Kind, depth: number, eventPredicate?: boolean }
 const eventFilters = new Set([
   'filter.MapEventFilter', 'filter.CacheEventFilter', 'filter.ValueChangeEventFilter', 'filter.MapEventTransformerFilter'
 ])
@@ -23,7 +23,7 @@ const withExtractor = new Set([
 ])
 
 /** @internal Validate the encoded control, after handlers, getters and toJSON. */
-export function validateJsonControl (kind: ControlKind, bytes: Buffer): void {
+export function validateJsonControl (kind: ControlKind, bytes: Buffer, query = false): void {
   const value: unknown = JSON.parse(bytes.subarray(1).toString('utf8'))
   // A comparator is optional in index and ordering definitions.
   if (kind === 'comparator' && value === null) return
@@ -121,10 +121,17 @@ export function validateJsonControl (kind: ControlKind, bytes: Buffer): void {
         }
         break
       }
-      case 'filter.NotFilter':
       case 'filter.InKeySetFilter':
+        if (next.depth !== 0 && !next.eventPredicate) throw new TypeError('Key restriction must be outermost')
+        if (!Array.isArray(node.keys)) throw new TypeError('Invalid JSON key set')
+        child('filter', 'filter')
+        break
       case 'filter.KeyAssociatedFilter':
       case 'filter.PartitionedFilter':
+        if (!query || next.depth !== 0) throw new TypeError('Partition restrictions are query-only and must be outermost')
+        child('filter', 'filter')
+        break
+      case 'filter.NotFilter':
       case 'filter.PriorityFilter':
         child('filter', 'filter')
         break
@@ -153,7 +160,7 @@ export function validateJsonControl (kind: ControlKind, bytes: Buffer): void {
         break
       case 'filter.MapEventFilter':
       case 'filter.CacheEventFilter':
-        if (node.filter != null) child('filter', 'filter')
+        if (node.filter != null) pending.push({ value: node.filter, kind: 'filter', depth: next.depth + 1, eventPredicate: true })
         break
       case 'extractor.ConditionalExtractor':
         child('filter', 'filter')
