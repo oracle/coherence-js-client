@@ -1299,6 +1299,13 @@ and comparator definitions. `Processors.extract()` still selects the identity
 extractor, and an index comparator remains optional. Custom controls and ordinary
 application operands retain their existing encoding.
 
+Composite processor replies must contain one result per submitted child, including
+nested composites. JS captures this shape from the encoded request and checks the
+reply before application decoding. Conditional subtrees may return null and bulk
+invocations may omit rows; ordinary leaf results remain nullable. A malformed bulk
+reply rejects the entire result after the request terminates, retaining near-reader
+write fences until then. Errors do not imply rollback, and mutations are never replayed.
+
 `processor.andThen(next)` returns a new chain and leaves the original chain and any
 older wrappers unchanged. Keep the returned value when extending a chain. Earlier
 versions modified an existing composite in place. Each chain owns its step array;
