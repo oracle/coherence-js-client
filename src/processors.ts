@@ -31,7 +31,9 @@ export namespace processor {
     }
 
     /**
-     * Returns a {@link CompositeProcessor} comprised of this and the provided processor.
+     * Returns a new {@link CompositeProcessor} comprised of this and the provided processor.
+     * Keep the returned chain; this processor is not modified. Child processors remain
+     * shared, so configure their options before composing chains.
      *
      * @param processor  the next processor
      *
@@ -128,9 +130,8 @@ export namespace processor {
     /**
      * @inheritDoc
      */
-    andThen (processor: EntryProcessor<K, V>): this {
-      this.processors.push(processor)
-      return this
+    andThen (processor: EntryProcessor<K, V>): CompositeProcessor<K, V> {
+      return new CompositeProcessor(...this.processors, processor)
     }
   }
 

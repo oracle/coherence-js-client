@@ -6,5 +6,5 @@
     "strict": true,
     "noEmit": true
   },
-  "files": ["continuous-aggregation-types.ts", "event-types.ts", "queue-types.ts", "topic-types.ts", "query-stream-types.ts", "near/types.ts", "view/types.ts", "view/example.mts", "pof/vector-types.ts", "pof/value-types.ts", "pof/path-types.ts", "pof/comparator-types.ts", "pof/recorder-types.ts", "pof/numeric-types.ts"]
+  "files": ["processor-types.ts", "continuous-aggregation-types.ts", "event-types.ts", "queue-types.ts", "topic-types.ts", "query-stream-types.ts", "near/types.ts", "view/types.ts", "view/example.mts", "pof/vector-types.ts", "pof/value-types.ts", "pof/path-types.ts", "pof/comparator-types.ts", "pof/recorder-types.ts", "pof/numeric-types.ts"]
 }

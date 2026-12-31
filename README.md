@@ -1268,6 +1268,12 @@ await map.get('0001')
 It does not invoke the processor or invalidate near readers. Use `map.invokeAll(processor)`
 or `Filters.always()` to process all entries; an empty key iterable is not an all-entry selector.
 
+`processor.andThen(next)` returns a new chain and leaves the original chain and any
+older wrappers unchanged. Keep the returned value when extending a chain. Earlier
+versions modified an existing composite in place. Each chain owns its step array;
+the individual processors remain shared, so configure their options before composing.
+Appending another composite preserves its nested result array.
+
 ### Events
 
 Coherence provides the ability to subscribe to notifications pertaining to a particular map/cache.
