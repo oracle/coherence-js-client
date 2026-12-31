@@ -194,6 +194,17 @@ JSON/POF and both stores. The fixture and serialization policies are unchanged.
 | Updater 100 | UniversalUpdater 193 or CompositeUpdater 51 at 0, operand at 1. Numeric processors also accept PropertyManipulator 99. |
 | VersionedPut 101, VersionedPutAll 102 | Registered Versionable or map at 0, optional insert and return flags at 1 and 2. |
 
+`NestedNumericFixtures.java` supplies nine additional JSON/POF pairs in
+`NestedNumericFixtures.tsv` (SHA-256
+`31b1bc1774205b0992f7f7e700e5c9780bd11820298f95bcc270fb49abf7bf14`).
+It independently deserializes and executes every control against a Java entry.
+Nested arithmetic reads through the full chain and updates through a parent
+extractor plus a leaf updater. The controls cover both return modes, deeper
+paths, explicit literal dotted keys, flat properties and whole-value arithmetic.
+The original shared processor controls remain unchanged. The S2 runner
+regenerates these pairs and checks live state with a separate v0 Get client on
+both protocols, serializers and storage formats.
+
 ### Path fixtures
 
 [PathFixtures.java](PathFixtures.java) generates 31 supplemental controls with

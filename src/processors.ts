@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020, 2023, Oracle and/or its affiliates.
+ * Copyright (c) 2020, 2026, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -476,6 +476,16 @@ export namespace processor {
     }
   }
 
+  function numericManipulator (name: string): extractor.ValueManipulator {
+    const parts = name.split('.')
+    if (parts.some(part => !part.trim())) throw new TypeError('Invalid numeric property path')
+    const read = parts.map(part => new extractor.UniversalExtractor(part))
+    const leaf = new extractor.UniversalUpdater(parts[parts.length - 1])
+    if (parts.length === 1) return new extractor.CompositeUpdater(read[0], leaf)
+    const parent = parts.length === 2 ? read[0] : new extractor.ChainedExtractor(read.slice(0, -1))
+    return new extractor.CompositeUpdater(new extractor.ChainedExtractor(read), new extractor.CompositeUpdater(parent, leaf))
+  }
+
   /**
    * The NumberIncrementor entry processor is used to increment a property value
    * of a numeric type.
@@ -491,17 +501,20 @@ export namespace processor {
     protected increment: number | bigint
 
     /**
-     * Whether to return the value before it was multiplied ("post-factor") or
-     * after it is multiplied ("pre-factor").
+     * Whether to return the value before or after incrementing it.
      */
-    protected postIncrement: boolean
+    protected postInc: boolean
+
+    /** Retain the protected option name while using Java's JSON field name. */
+    protected get postIncrement (): boolean { return this.postInc }
+    protected set postIncrement (value: boolean) { this.postInc = value }
 
     /**
      * Construct an NumberIncrementor processor that will increment a property
      * value by a specified amount, returning either the old or the new value
      * as specified.
      *
-     * @param nameOrManipulator  the ValueManipulator or property name
+     * @param nameOrManipulator  the ValueManipulator, dot-delimited property path, or null for the whole value
      * @param increment          the Number representing the magnitude and sign of
      *                           the increment
      * @param postIncrement      pass `true` to return the value as it was before
@@ -511,21 +524,11 @@ export namespace processor {
     constructor (nameOrManipulator: extractor.ValueManipulator | string | null, increment: number | bigint, postIncrement: boolean = false) {
       super(processorName('NumberIncrementor'),
         typeof nameOrManipulator === 'string'
-          ? NumberIncrementor.createCustomManipulator<V>(nameOrManipulator)
+          ? numericManipulator(nameOrManipulator)
           : nameOrManipulator)
 
       this.increment = increment
-      this.postIncrement = postIncrement
-    }
-
-    /**
-     * Create the updater that will perform the manipulation of the value.
-     *
-     * @param name  the property name
-     * @hidden
-     */
-    private static createCustomManipulator<V> (name: string): extractor.ValueManipulator {
-      return new extractor.CompositeUpdater(new extractor.UniversalExtractor(name), new extractor.UniversalUpdater(name))
+      this.postInc = postIncrement
     }
 
     /**
@@ -569,7 +572,7 @@ export namespace processor {
      * value by a specified factor, returning either the old or the new value
      * as specified.
      *
-     * @param nameOrManipulator   the ValueManipulator or the property name
+     * @param nameOrManipulator   the ValueManipulator, dot-delimited property path, or null for the whole value
      * @param multiplier          the Number representing the magnitude and sign of
      *                            the multiplier
      * @param postMultiplication  pass true to return the value as it was before
@@ -579,16 +582,11 @@ export namespace processor {
     constructor (nameOrManipulator: extractor.ValueManipulator | string | null, multiplier: number | bigint, postMultiplication: boolean = false) {
       super(processorName('NumberMultiplier'),
         typeof nameOrManipulator === 'string'
-          ? NumberMultiplier.createCustomManipulator<V>(nameOrManipulator)
+          ? numericManipulator(nameOrManipulator)
           : nameOrManipulator)
 
       this.multiplier = multiplier
       this.postMultiplication = postMultiplication
-    }
-
-    // uses UniversalExtractor and UniversalUpdater respectively.
-    private static createCustomManipulator<V> (name: string): extractor.ValueManipulator {
-      return new extractor.CompositeUpdater(new extractor.UniversalExtractor(name), new extractor.UniversalUpdater(name))
     }
 
     /**
@@ -939,7 +937,7 @@ export class Processors {
    * @typeParam K  the type of the Map entry keys
    * @typeParam V  the type of the Map entry values
    *
-   * @param propertyOrManipulator  the Manipulator or property to manipulate
+   * @param propertyOrManipulator  the Manipulator, dot-delimited property path, or null for the whole value
    * @param value                  the Number representing the magnitude and sign of
    *                               the increment
    * @param returnOldValue         pass `true` to return the value as it was before
@@ -988,7 +986,7 @@ export class Processors {
    * @typeParam K  the type of the Map entry keys
    * @typeParam V  the type of the Map entry values
    *
-   * @param propertyOrManipulator  the Manipulator or property to manipulate
+   * @param propertyOrManipulator  the Manipulator, dot-delimited property path, or null for the whole value
    * @param numFactor              the Number representing the magnitude and sign of
    *                               the multiplier
    * @param returnOldValue         pass `true` to return the value as it was before

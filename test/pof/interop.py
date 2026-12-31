@@ -49,7 +49,7 @@ def compile_fixture(s2, deps, temp, extras):
     """Regenerate the Java fixtures and independently verify edited records on this classpath."""
     suites = ["BetweenFixtures", "KeyIdentityFixtures", "TypeFixtures", "FutureFixtures", "UniformFixtures",
               "AssociationFixtures", "HierarchyFixtures", "RecorderFixtures", "ProjectionFixtures", "ExtendFixtures",
-              "ReferenceFixtures", "OpaqueFixtures", "NumericFixtures", "AggregateResultFixtures"]
+              "ReferenceFixtures", "OpaqueFixtures", "NumericFixtures", "AggregateResultFixtures", "NestedNumericFixtures"]
     sources = [HERE / (name + ".java") for name in suites]
     cp = s2.compile_fixture(deps, temp, [*extras, HERE / "AssociationPeer.java", HERE / "EvolutionFixtures.java",
                                       HERE / "OpaqueEvolution.java", *sources])
@@ -73,7 +73,7 @@ def compile_fixture(s2, deps, temp, extras):
                    check=True, timeout=60, stdout=sys.stderr)
     for name in suites:
         actual = subprocess.check_output(["java", "-cp", cp, "grpc.client.interop." + name], timeout=60)
-        extension = ".tsv" if name == "AggregateResultFixtures" else ".hex"
+        extension = ".tsv" if name in ("AggregateResultFixtures", "NestedNumericFixtures") else ".hex"
         if actual != (HERE / (name + extension)).read_bytes():
             raise ValueError(f"Unexpected Java {name} frames")
         print(f"Verified Java {name}", file=sys.stderr)
@@ -199,6 +199,7 @@ def conformance_tests(core, env, deps):
     files.append("test/pof/conditional-put-live-tests.js")
     files.append("test/pof/processor-chain-live-tests.js")
     files.append("test/pof/json-guard-live-tests.js")
+    files.append("test/pof/nested-numeric-live-tests.js")
     files.append("test/pof/reducer-key-live-tests.js")
     files.append("test/pof/aggregate-values-live-tests.js")
     files.extend(["test/pof/opaque-live-tests.js", "test/pof/numeric-live-tests.js"])
