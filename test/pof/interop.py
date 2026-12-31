@@ -196,6 +196,7 @@ def conformance_tests(core, env, deps):
     files.extend(["test/pof/continuous-aggregation-live-tests.js", "test/pof/cache-v1-live-tests.js"])
     files.append("test/pof/bulk-key-live-tests.js")
     files.append("test/pof/empty-selector-live-tests.js")
+    files.append("test/pof/conditional-put-live-tests.js")
     files.append("test/pof/reducer-key-live-tests.js")
     files.append("test/pof/aggregate-values-live-tests.js")
     files.extend(["test/pof/opaque-live-tests.js", "test/pof/numeric-live-tests.js"])
