@@ -823,6 +823,9 @@ The example shows the defaults. Limits are positive integers.
   unknown processor targets and writes through another format flush the whole
   front. The client also uses whole-front bypass when the first reader joins
   mid-write or tracking another batch could exceed 256 pending write keys.
+  A delayed write acknowledgement never populates the reader with the submitted
+  value. The next read fetches the current mapping, including a newer update
+  or deletion by another session.
 - **Visibility is eventual.** Remote writes become visible as events arrive.
   An overlapping read can still return an earlier value. Invalidation prevents
   a delayed reply from warming the cache. A timed-out write may commit later,
