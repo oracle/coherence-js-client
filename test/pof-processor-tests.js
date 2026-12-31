@@ -72,7 +72,7 @@ describe('POF processor controls', () => {
 
   it('rejects malformed controls, duplicate keys and unsupported routes before dispatch', () => {
     const cyclic = P.nop().andThen(P.extract())
-    cyclic.andThen(cyclic)
+    cyclic.processors.push(cyclic)
     const duplicates = new Map([[new Item(1, 2), false], [new Item(1, 2), true]])
     const routed = Object.assign(new Item(1, 1), { getAssociatedKey: () => 'west' })
     const invalid = [
