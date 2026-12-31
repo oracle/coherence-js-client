@@ -1287,6 +1287,13 @@ literally contains a dot, supply an explicit `extractor.CompositeUpdater` pairin
 The default numeric result is the updated value; `true` or `returnOldValue()`
 requests the previous value on both JSON and POF.
 
+Before dispatch, JS checks encoded JSON increments and multipliers for a
+numeric operand. It checks updater and manipulator types, follows both sides
+of a composite updater, and rejects blank invocation method names. These
+checks apply throughout a processor chain. A null or omitted updater selects
+whole-value replacement. A composite updater requires both children.
+Registered application numbers retain their own encoding.
+
 `map.invokeAll([], processor)` returns an empty map locally after validating the request.
 It does not invoke the processor or invalidate near readers. Use `map.invokeAll(processor)`
 or `Filters.always()` to process all entries; an empty key iterable is not an all-entry selector.
