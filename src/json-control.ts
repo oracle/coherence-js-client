@@ -5,15 +5,29 @@
  */
 import type { ControlKind } from './pof-controls'
 
-type Kind = Exclude<ControlKind, 'recordFilter' | 'event'>
+type Kind = Exclude<ControlKind, 'recordFilter'> | 'transformer'
 type Pending = { value: unknown, kind: Kind, depth: number }
+const eventFilters = new Set([
+  'filter.MapEventFilter', 'filter.CacheEventFilter', 'filter.ValueChangeEventFilter', 'filter.MapEventTransformerFilter'
+])
+// These controls can contain a ConditionalExtractor with its own entry predicate.
+// Do not follow similarly named fields in custom controls or application data.
+const withExtractor = new Set([
+  'filter.EqualsFilter', 'filter.NotEqualsFilter', 'filter.GreaterFilter', 'filter.GreaterEqualsFilter',
+  'filter.LessFilter', 'filter.LessEqualsFilter', 'filter.IsNullFilter', 'filter.IsNotNullFilter',
+  'filter.InFilter', 'filter.ContainsFilter', 'filter.ContainsAllFilter', 'filter.ContainsAnyFilter',
+  'filter.LikeFilter', 'filter.RegexFilter', 'filter.PredicateFilter',
+  'aggregator.BigDecimalSum', 'aggregator.BigDecimalAverage', 'aggregator.BigDecimalMin', 'aggregator.BigDecimalMax',
+  'aggregator.ComparableMin', 'aggregator.ComparableMax', 'aggregator.TopNAggregator', 'aggregator.GroupAggregator',
+  'aggregator.DistinctValues', 'aggregator.ReducerAggregator'
+])
 
 /** @internal Validate the encoded control, after handlers, getters and toJSON. */
 export function validateJsonControl (kind: ControlKind, bytes: Buffer): void {
   const value: unknown = JSON.parse(bytes.subarray(1).toString('utf8'))
   // A comparator is optional in index and ordering definitions.
   if (kind === 'comparator' && value === null) return
-  const pending: Pending[] = [{ value, kind: kind === 'event' || kind === 'recordFilter' ? 'filter' : kind, depth: 0 }]
+  const pending: Pending[] = [{ value, kind: kind === 'recordFilter' ? 'filter' : kind, depth: 0 }]
   let remaining = 100000
   while (pending.length) {
     const next = pending.pop()!
@@ -26,8 +40,12 @@ export function validateJsonControl (kind: ControlKind, bytes: Buffer): void {
       throw new TypeError('Invalid JSON ' + next.kind + ' control')
     }
     const type = node['@class'].replace(/^util\./, '')
+    if (next.kind !== 'event' && eventFilters.has(type)) {
+      throw new TypeError('Listener-only event filter: ' + node['@class'])
+    }
     const category = type === 'NullEntryProcessor' ? 'processor' : type.split('.')[0]
-    if (['filter', 'processor', 'extractor', 'aggregator', 'comparator'].includes(category) && category !== next.kind) {
+    const expected = next.kind === 'event' ? 'filter' : next.kind
+    if (['filter', 'processor', 'extractor', 'aggregator', 'comparator', 'transformer'].includes(category) && category !== expected) {
       throw new TypeError('Invalid JSON ' + next.kind + ' control: ' + node['@class'])
     }
     if (next.kind === 'extractor' && ['extractor.UniversalUpdater', 'extractor.CompositeUpdater', 'extractor.PofUpdater'].includes(type)) {
@@ -44,8 +62,10 @@ export function validateJsonControl (kind: ControlKind, bytes: Buffer): void {
       if (items.length > remaining) throw new RangeError('JSON control limit exceeded')
       for (const value of items) pending.push({ value, kind, depth: next.depth + 1 })
     }
+    if (withExtractor.has(type) && node.extractor != null) child('extractor', 'extractor')
     switch (type) {
       case 'processor.ExtractorProcessor':
+      case 'filter.ValueChangeEventFilter':
       case 'extractor.KeyExtractor':
       case 'comparator.ExtractorComparator':
         child('extractor', 'extractor')
@@ -62,6 +82,9 @@ export function validateJsonControl (kind: ControlKind, bytes: Buffer): void {
         break
       case 'comparator.SafeComparator':
       case 'comparator.InverseComparator':
+      case 'aggregator.ComparableMin':
+      case 'aggregator.ComparableMax':
+      case 'aggregator.TopNAggregator':
         if (node.comparator != null) child('comparator', 'comparator')
         break
       case 'comparator.ChainedComparator':
@@ -101,19 +124,32 @@ export function validateJsonControl (kind: ControlKind, bytes: Buffer): void {
       case 'filter.NotFilter':
       case 'filter.InKeySetFilter':
       case 'filter.KeyAssociatedFilter':
+      case 'filter.PartitionedFilter':
       case 'filter.PriorityFilter':
-      case 'filter.LimitFilter':
-      case 'filter.MapEventTransformerFilter':
         child('filter', 'filter')
+        break
+      case 'filter.LimitFilter':
+        child('filter', 'filter')
+        if (node.comparator != null) child('comparator', 'comparator')
         break
       case 'filter.AllFilter':
       case 'filter.AnyFilter':
         children('filters', 'filter', true)
         break
       case 'filter.AndFilter':
+      case 'filter.BetweenFilter':
       case 'filter.OrFilter':
       case 'filter.XorFilter':
         children('filters', 'filter', false, 2)
+        break
+      case 'filter.MapEventTransformerFilter':
+        // The transformer selects events. The event's own predicate selects entries.
+        child('filter', 'event')
+        child('transformer', 'transformer')
+        break
+      case 'transformer.ExtractorEventTransformer':
+        if (node.extractorOld != null) child('extractorOld', 'extractor')
+        if (node.extractorNew != null) child('extractorNew', 'extractor')
         break
       case 'filter.MapEventFilter':
       case 'filter.CacheEventFilter':
