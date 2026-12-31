@@ -94,7 +94,7 @@ describe('Required extractor controls', () => {
   })
 
   it('bounds traversal and checks missing arrays, sparse children and wrong kinds', () => {
-    for (const value of [null, undefined, {}, [], [null], Array(1), [F.always()]]) {
+    for (const value of [null, undefined, {}, [], [null], new Array(1), [F.always()]]) {
       for (const Constructor of [extractor.MultiExtractor, extractor.ChainedExtractor]) {
         assert.throws(() => factory.invoke('one', extract(new Constructor(value))), /JSON/)
       }
@@ -110,7 +110,7 @@ describe('Required extractor controls', () => {
     let value = E.identity()
     for (let i = 0; i < 65; i++) value = new extractor.ChainedExtractor([value])
     assert.throws(() => factory.addIndex(value), /JSON.*limit/)
-    assert.throws(() => factory.removeIndex(new extractor.MultiExtractor(Array(100001).fill(E.identity()))), /JSON.*limit/)
+    assert.throws(() => factory.removeIndex(new extractor.MultiExtractor(new Array(100001).fill(E.identity()))), /JSON.*limit/)
   })
 
   it('rejects before readiness, RPC or warm near-reader invalidation', async () => {
