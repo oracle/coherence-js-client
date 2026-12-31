@@ -1413,6 +1413,12 @@ acknowledgement is still in flight. Keep keys and filters stable until removal.
 Subscriptions with identical serialized selectors share one server registration.
 Lite listeners can receive values while a full listener is present.
 
+When a single notification matches multiple subscriptions on the same
+`MapListener`, its handlers run once for that notification. You can remove each
+subscription independently. Separate notifications still reach the listener,
+even when they have identical keys and values. Distinct listeners that share a
+callback each invoke it.
+
 Each `MapEvent` exposes the server's `synthetic` and `priming` flags even when
 a lite listener receives no values. On v1, `change.expired` is the server's
 boolean expiry flag. On v0 it is `undefined`. A synthetic deletion alone

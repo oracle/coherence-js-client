@@ -420,7 +420,12 @@ export namespace event {
       if (change.getTransformationstate() !== MapEventResponse.TransformationState.TRANSFORMED) {
         targets.add('key:' + Buffer.from(change.getKey_asU8()).toString('base64'))
       }
-      const listeners = [...targets].flatMap(target => Array.from(this.routes.get(target)?.listeners.keys() ?? []))
+      // Snapshot recipients before callbacks. One listener may match several
+      // routes, including a subscription still awaiting acknowledgement.
+      const listeners = new Set<MapListener<K, V>>()
+      for (const target of targets) {
+        for (const listener of this.routes.get(target)?.listeners.keys() ?? []) listeners.add(listener)
+      }
       this.deliver(listeners, type, () => new MapEvent(this.namedMap, change, this.serializer))
     }
 
