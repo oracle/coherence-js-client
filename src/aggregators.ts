@@ -5,6 +5,7 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
+import { copyControlArray } from './control-array'
 import { extractor, Extractors } from './extractors'
 import { filter } from './filters'
 import { validateValueComparator } from './comparators'
@@ -193,7 +194,7 @@ export namespace aggregator {
       super(aggregatorName('CompositeAggregator'))
 
       if (aggregators) {
-        this.aggregators = aggregators
+        this.aggregators = copyControlArray(aggregators)
       } else {
         throw new Error('no aggregators provided')
       }
@@ -628,7 +629,7 @@ export namespace aggregator {
       }
       this.language = language
       this.name = name
-      this.args = args ? args : new Array<any>()
+      this.args = args ? copyControlArray(args) : []
       this.characteristics = 0
     }
   }

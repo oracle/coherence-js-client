@@ -5,6 +5,7 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
+import { copyControlArray } from './control-array'
 import { extractor } from './extractors'
 import { filter } from './filters'
 
@@ -451,7 +452,7 @@ export namespace processor {
       super(processorName('MethodInvocationProcessor'))
       this.methodName = methodName
       this.mutator = mutator
-      this.args = args
+      this.args = copyControlArray(args)
     }
   }
 
@@ -667,7 +668,7 @@ export namespace processor {
       super(processorName('ScriptProcessor'))
       this.language = language
       this.name = name
-      this.args = args ? args : new Array<any>()
+      this.args = args ? copyControlArray(args) : []
     }
   }
 
