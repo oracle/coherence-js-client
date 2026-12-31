@@ -61,7 +61,12 @@ for (const cacheProtocol of ['v0', 'v1']) for (const format of ['json', 'pof']) 
       for (const value of [undefined, null, '']) assert.equal(await cache.invoke('one', P.extract(value)), 7)
       assert.equal(await cache.invoke('one', new PriorityProcessor(P.extract(E.identity()))), 7)
       assert.equal(await cache.invoke('one', P.extract(new extractor.ChainedExtractor([E.identity(), E.identity()]))), 7)
-      assert.deepEqual(await cache.invoke('one', P.extract(new extractor.MultiExtractor([E.identity(), E.identity()]))), [7, 7])
+      // Inspect both results before crossing formats: old JSON serializers cannot encode
+      // the ImmutableArrayList.ListView restored from a POF multi-extractor result.
+      const multi = new extractor.MultiExtractor([E.identity(), E.identity()])
+      assert.equal(await cache.invoke('one', P.extract(new extractor.ChainedExtractor([
+        multi, new extractor.UniversalExtractor('toString()')
+      ]))), '[7, 7]')
       assert.equal(await cache.invoke('one', P.extract(E.key())), 'one')
       for (const value of [E.identity(), new extractor.ChainedExtractor([E.identity(), E.identity()]),
         new extractor.MultiExtractor([E.identity(), E.identity()]), new ConditionalExtractor(F.greater(E.identity(), 0), E.identity())]) {
