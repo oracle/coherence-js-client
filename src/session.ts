@@ -465,6 +465,14 @@ export class TlsOptions {
   }
 }
 
+function checkGrpcOptions (options?: object): void {
+  if (!options || typeof options !== 'object') return
+  if ('transport' in options && options.transport !== undefined && options.transport !== 'grpc') {
+    throw new TypeError('Use Session.connect for Extend. Expected transport grpc in the Session constructor')
+  }
+  if ('plaintext' in options) throw new TypeError('plaintext is an Extend-only option')
+}
+
 /**
  * Session represents a logical connection to an endpoint. It also
  * acts as a factory for creating caches.
@@ -585,12 +593,7 @@ export class Session
   constructor (sessionOptions?: Options | object) {
     super()
 
-    if (sessionOptions && typeof sessionOptions === 'object') {
-      if ('transport' in sessionOptions && sessionOptions.transport !== 'grpc') {
-        throw new TypeError('Use Session.connect for Extend. Expected transport grpc in the Session constructor')
-      }
-      if ('plaintext' in sessionOptions) throw new TypeError('plaintext is an Extend-only option')
-    }
+    checkGrpcOptions(sessionOptions)
     registerResolver("coherence", CoherenceResolver)
 
     if (sessionOptions) {

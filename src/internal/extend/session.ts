@@ -45,18 +45,10 @@ function validate (options: ExtendSessionOptions) {
 /** Experimental, dedicated loopback Extend connection. Use Session.connect. */
 export class ExtendSession extends EventEmitter {
   private readonly handles = new Map<string, Handle<unknown, unknown>>()
-  private readonly ended: Promise<boolean>
 
   private constructor (readonly options: Readonly<Omit<ExtendSessionOptions, 'signal'>>,
                        private readonly codec: PofContext, private readonly connection: Connection) {
     super()
-    connection.stopped.addEventListener('abort', () => {
-      for (const handle of this.handles.values()) handle.retire()
-    }, { once: true })
-    this.ended = connection.whenClosed.then(() => {
-      notify(this, event.SessionLifecycleEvent.CLOSED)
-      return true
-    })
   }
 
   /** @internal */
@@ -64,7 +56,12 @@ export class ExtendSession extends EventEmitter {
     const { config, codec, port, signal } = validate(options)
     const connection = await Connection.open(port, codec, signal, config.requestTimeoutInMillis)
     connection.stopped.throwIfAborted()
-    return new ExtendSession(config, codec, connection)
+    const session = new ExtendSession(config, codec, connection)
+    connection.stopped.addEventListener('abort', () => {
+      for (const handle of session.handles.values()) handle.retire()
+    }, { once: true })
+    void connection.whenClosed.then(() => notify(session, event.SessionLifecycleEvent.CLOSED))
+    return session
   }
 
   get transport (): 'extend' { return 'extend' }
@@ -104,18 +101,18 @@ export class ExtendSession extends EventEmitter {
     return this.getCache<K, V>(name, format)
   }
 
-  async getTopic<V> (_name: string, _options?: TopicOptions): Promise<NamedTopic<V>> {
-    throw new UnsupportedOperationError('getTopic')
+  getTopic<V> (_name: string, _options?: TopicOptions): Promise<NamedTopic<V>> {
+    return Promise.reject(new UnsupportedOperationError('getTopic'))
   }
 
   getQueue<V> (name: string, type: QueueType.Deque, options?: QueueOptions): Promise<NamedDeque<V>>
   getQueue<V> (name: string, type?: QueueType, options?: QueueOptions): Promise<NamedQueue<V>>
-  async getQueue<V> (_name: string, _type?: QueueType, _options?: QueueOptions): Promise<NamedQueue<V>> {
-    throw new UnsupportedOperationError('getQueue')
+  getQueue<V> (_name: string, _type?: QueueType, _options?: QueueOptions): Promise<NamedQueue<V>> {
+    return Promise.reject(new UnsupportedOperationError('getQueue'))
   }
 
-  async getDeque<V> (_name: string, _options?: QueueOptions): Promise<NamedDeque<V>> {
-    throw new UnsupportedOperationError('getDeque')
+  getDeque<V> (_name: string, _options?: QueueOptions): Promise<NamedDeque<V>> {
+    return Promise.reject(new UnsupportedOperationError('getDeque'))
   }
 
   async close (): Promise<void> {
@@ -123,5 +120,8 @@ export class ExtendSession extends EventEmitter {
     await this.waitUntilClosed()
   }
 
-  waitUntilClosed (): Promise<boolean> { return this.ended }
+  async waitUntilClosed (): Promise<boolean> {
+    await this.connection.whenClosed
+    return true
+  }
 }

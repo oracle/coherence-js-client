@@ -261,8 +261,9 @@ test('capabilities report local support and negotiated versions, never readiness
   assert.deepEqual(session.activeCacheNames, new Set(['test', 'other']))
   const released = []
   session.on(event.MapLifecycleEvent.RELEASED, n => released.push(n))
+  session.on(event.SessionLifecycleEvent.CLOSED, () => released.push('closed'))
   await Promise.all([session.close(), session.close()])
-  assert.deepEqual(released, ['test', 'other'])
+  assert.deepEqual(released, ['test', 'other', 'closed'])
   assert.equal(await session.waitUntilClosed(), true)
   assert.equal(session.activeCacheCount, 0)
   assert.ok(cache.released && other.released && !other.destroyed)

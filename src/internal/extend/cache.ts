@@ -17,7 +17,7 @@ function unsupported (operation: TransportOperation) {
   return (): never => { throw new UnsupportedOperationError(operation) }
 }
 function reject (operation: TransportOperation) {
-  return async (): Promise<never> => { throw new UnsupportedOperationError(operation) }
+  return (): Promise<never> => Promise.reject(new UnsupportedOperationError(operation))
 }
 
 export interface Handle<K, V> {

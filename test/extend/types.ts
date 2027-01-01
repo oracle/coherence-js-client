@@ -10,6 +10,8 @@ import {
 
 const direct = { transport: 'extend', address: '127.0.0.1:18845', plaintext: true, format: 'pof' } as const
 
+declare function expectPlaintext (enabled: true): void
+
 async function example (options: SessionOptions) {
   const legacy: Session = new Session({ cacheProtocol: 'v1' })
   const defaults: Session = await Session.connect()
@@ -25,9 +27,9 @@ async function example (options: SessionOptions) {
   const sessions: TransportSession[] = [legacy, defaults, grpc, old, extend, selected]
   if (selected.transport === 'grpc') selected.channel.getConnectivityState(false)
   if (selected.transport === 'extend') {
-    const plaintext: true = selected.options.plaintext
+    expectPlaintext(selected.options.plaintext)
     // @ts-expect-error No gRPC channel on Extend.
-    selected.channel
+    selected.channel.getConnectivityState(false)
   }
   // @ts-expect-error Capabilities are read-only.
   selected.capabilities.operations.push('set')
