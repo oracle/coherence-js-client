@@ -11,6 +11,7 @@ import { extractor } from './extractors'
 import { filter } from './filters'
 import { checkNumber, JsonIntegerKey, reviveKeyNumber } from './json-key'
 import { deserializeKey, serializeKey, validateJsonKey } from './key-identity'
+import { JsonBulkTargets } from './json-bulk-targets'
 import { validateJsonControl } from './json-control'
 import { isDeepStrictEqual } from 'node:util'
 import { BinaryQuantIndex } from './vectors'
@@ -1104,13 +1105,21 @@ export namespace util {
       const request = new PutAllRequest()
       this.initRequest(request)
       const encode = batchKeyEncoder(this._serializer)
-      map.forEach((value, key) => {
+      const add = (key: Buffer, value: V) => {
         const e = new Entry()
-        e.setKey(encode(key))
+        e.setKey(key)
         const data = this.encodePutValue(value)
         if (data !== undefined) e.setValue(data)
         request.addEntry(e)
-      })
+      }
+      if (this._serializer.format === 'json') {
+        // A value's toJSON can mutate the input map or a later key. Bind
+        // each value to its original key bytes before encoding any values.
+        const targets = Array.from(map, ([key, value]) => [encode(key), value] as const)
+        for (const [key, value] of targets) add(key, value)
+      } else {
+        map.forEach((value, key) => add(encode(key), value))
+      }
 
       return request
     }
@@ -1496,19 +1505,21 @@ export namespace util {
 
     /** @internal Validate embedded keys too, even in a nested filter or processor. */
     serializeControl (kind: ControlKind, control: unknown, query = false): Buffer {
-      const bytes = this.encode(control, (name, value) => {
+      const targets = kind === 'processor' ? new JsonBulkTargets(this, control) : undefined
+      const serializer = this
+      const bytes = this.encode(control, function (this: object, name, value) {
         // InKeySetFilter.toJSON has already converted the Set to an array.
         const type = value?.['@class']
         if (type === 'filter.InKeySetFilter' || type === 'util.filter.InKeySetFilter') {
-          const encode = batchKeyEncoder(this)
+          const encode = batchKeyEncoder(serializer)
           for (const key of value.keys) encode(key)
-        } else if (type === 'processor.ConditionalPutAll' || type === 'processor.VersionedPutAll') {
-          const encode = batchKeyEncoder(this)
-          for (const { key } of value.entries.entries) encode(key)
         }
-        return this._replace(name, value)
+        const replaced = serializer._replace(name, value)
+        targets?.observe(this, name, replaced)
+        return replaced
       })
-      validateJsonControl(kind, bytes, query)
+      const maps = validateJsonControl(kind, bytes, query)
+      targets?.verify(bytes, maps)
       return bytes
     }
 

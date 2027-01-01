@@ -87,8 +87,10 @@ can differ. The keys `true`, `1`, `'1'` and `1n` remain distinct.
 
 `getAll` coalesces repeated JSON keys, including on a near reader.
 `setAll`, explicit key lists for processors and aggregators, and key sets
-in filters reject duplicate serialized keys before dispatch. The client can
-only check entries still present in the supplied JavaScript collection.
+in filters reject duplicate serialized keys before dispatch. JSON `setAll`
+captures the ordered key bytes and value references before encoding values.
+An encoder that edits the input map cannot redirect a later write. The client
+can only check entries still present in the collection when the call starts.
 Duplicate, unrequested or lossy rows reject a bulk result. A failed reply
 does not populate the near cache. Rejecting a response cannot undo a
 processor that ran on the server.
@@ -1313,6 +1315,11 @@ An empty map passed to `Processors.conditionalPutAll` or `Processors.versionedPu
 is the processor's update operand. It leaves selected entries unchanged, while other
 steps in a composite processor still execute. It does not replace the invocation's
 key or filter selector.
+
+For JSON, the client checks each embedded map against its original ordered keys
+when encoding the request. A value encoder or `toJSON` method that changes,
+drops or duplicates a target causes the invocation to fail before dispatch or
+near-cache invalidation. Separate processors can update the same key.
 
 JSON versioned writes reject missing or null proposals before dispatch, including
 values omitted or replaced with null by a getter, type handler or `toJSON`.
