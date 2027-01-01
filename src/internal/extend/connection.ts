@@ -16,17 +16,28 @@ export { UncertainMutationError } from './peer'
 
 export type Command<T> = (channel: number, id: bigint) => protocol.Request<T>
 export type Send = <T>(command: Command<T>, mutation?: boolean) => Promise<T>
+export type Prime = (request: Command<void>, key: Buffer) => Promise<protocol.Change>
 export interface CacheChannel {
+  readonly timeout: number
+  entry?: (change: protocol.Change) => void
+  restore?: (send: Send, prime: Prime) => Promise<void>
+  fence?: (keys?: Buffer[]) => () => void
+  fail (reason: unknown): void
   keys: Keys
   check (): void
   lifecycle?: (kind: 'closed' | 'truncate' | 'destroy') => void
-  execute<T> (action: (send: Send, limit: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T>
+  execute<T> (action: (send: Send, limit: AbortSignal, prime: Prime) => Promise<T>, signal?: AbortSignal): Promise<T>
   destroy (signal?: AbortSignal): Promise<void>
   /** Absence is undefined. A stored null is a complete POF frame. */
   lookup (key: unknown, signal?: AbortSignal): Promise<PofFrame | undefined>
   put (key: unknown, value: () => PofFrame, signal?: AbortSignal, ttl?: number): Promise<PofFrame | null>
   remove (key: unknown, signal?: AbortSignal): Promise<PofFrame | null>
   release (signal?: AbortSignal): Promise<void>
+}
+
+export async function fenced<T> (channel: CacheChannel, keys: Buffer[] | undefined, run: () => Promise<T>) {
+  const finish = channel.fence?.(keys)
+  try { return await run() } finally { finish?.() }
 }
 
 function deadline (millis: number, signal?: AbortSignal) {
@@ -154,6 +165,34 @@ export class Connection {
     }
   }
 
+  // A priming registration changes Java's persistent old-value behavior.
+  // Keep the ordinary channel subscribed and close this temporary peer after
+  // both the initial event and the registration ACK, in either order.
+  private async prime (name: string, request: Command<void>, key: Buffer, limit: AbortSignal) {
+    const peer = await Peer.connect(this.#route, limit, this.track)
+    try {
+      const initial = Promise.withResolvers<protocol.Change>()
+      let received = false
+      const id = await peer.acquire(name, limit, notice => {
+        if (notice.kind !== 'entry') throw new Error('Extend priming channel retired')
+        const change = notice.change
+        if (!change.priming) return
+        protocol.requireWire(!received && change.synthetic && !change.transformed &&
+          change.id === 2 && key.equals(change.key))
+        received = true
+        initial.resolve(change)
+      }, this.#route.identity)
+      await peer.call(id, request, limit, false)
+      const stop = AbortSignal.any([limit, peer.stopped])
+      stop.throwIfAborted()
+      const cancel = () => initial.reject(stop.reason)
+      stop.addEventListener('abort', cancel, { once: true })
+      try { return await initial.promise } finally { stop.removeEventListener('abort', cancel) }
+    } finally {
+      peer.stop()
+    }
+  }
+
   // The session owns one of these per local handle. Ensure and accept are
   // deferred until the first supported operation, inside the same queue slot.
   channel (name: string): CacheChannel {
@@ -166,27 +205,42 @@ export class Connection {
     const keys = new Keys(this.codec, this.#route.keyAssociation)
     // A full transfer owns a single queue slot, deadline and peer. A cookie
     // never crosses a channel boundary, even if a later generation reuses IDs.
-    const execute = <T>(action: (send: Send, limit: AbortSignal) => Promise<T>, signal?: AbortSignal) =>
+    const execute = <T>(action: (send: Send, limit: AbortSignal, prime: Prime) => Promise<T>, signal?: AbortSignal) =>
       this.run(signal, async limit => {
         check()
         const peer = await this.connect(limit)
         if (binding?.generation !== this.generation) {
           const generation = this.generation
-          const id = await peer.acquire(name, limit, kind => {
+          const id = await peer.acquire(name, limit, notice => {
             if (this.current !== peer || released) return
-            if (kind === 'closed') released = true
-            handle.lifecycle?.(kind)
+            if (notice.kind === 'entry') {
+              if (!handle.entry) throw new Error('Unexpected Extend entry')
+              handle.entry(notice.change)
+              return
+            }
+            if (notice.kind === 'no-storage') throw new Error('Extend storage coverage lost')
+            if (notice.kind === 'closed') released = true
+            handle.lifecycle?.(notice.kind)
           }, this.#route.identity)
           binding = { generation, id }
         }
         const { id } = binding
-        return action((build, mutation = false) => {
+        const send: Send = (build, mutation = false) => {
           check()
           return peer.call(id, build, limit, mutation)
-        }, limit)
+        }
+        const prime: Prime = (request, key) => this.prime(name, request, key, limit)
+        check()
+        if (handle.restore) await handle.restore(send, prime)
+        check()
+        limit.throwIfAborted()
+        return action(send, limit, prime)
       })
     const handle: CacheChannel = {
-      keys, execute, check,
+      keys, execute, check, timeout: this.timeout,
+      fail: reason => {
+        if (!released && binding?.generation === this.generation) this.current?.stop(reason)
+      },
       lookup: async (key, signal) => {
         check()
         signal?.throwIfAborted()
@@ -198,13 +252,15 @@ export class Connection {
         signal?.throwIfAborted()
         const target = keys.freeze(key)
         const bytes = PofFrame.prototype.toBuffer.call(value())
-        return execute(send => send((ch, seq) => protocol.put(ch, seq, target.routed, bytes, ttl), true), signal)
+        const command = (ch: number, seq: bigint) => protocol.put(ch, seq, target.routed, bytes, ttl)
+        return fenced(handle, [target.frame], () => execute(send => send(command, true), signal))
       },
       remove: async (key, signal) => {
         check()
         signal?.throwIfAborted()
         const target = keys.freeze(key)
-        return execute(send => send((ch, seq) => protocol.remove(ch, seq, target.routed), true), signal)
+        const command = (ch: number, seq: bigint) => protocol.remove(ch, seq, target.routed)
+        return fenced(handle, [target.frame], () => execute(send => send(command, true), signal))
       },
       destroy: signal => this.run(signal, async limit => {
         check()

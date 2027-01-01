@@ -236,7 +236,9 @@ a detected loss clears the negotiated capabilities and triggers
 new endpoint and open a new connection. Successful negotiation triggers
 `SessionLifecycleEvent.RECONNECTED`. Unreleased handles acquire fresh cache
 channels on first use. Old requests and queued operations from the lost
-connection fail without replay. No background reconnect loop runs.
+connection fail without replay. With active listeners or views, restoring
+subscriptions can initiate that next connection even while the application
+is idle. Other handles remain lazy.
 
 **Capabilities.** Inspect `session.capabilities.operations` for the adapter's
 local operation names. On gRPC, `configuredCacheProtocol` describes the selected
@@ -266,6 +268,9 @@ extractor and aggregator. Protocol negotiation alone cannot establish this.
 | `invoke`, `invokeAll`, `aggregate` | Supported [POF controls](test/pof/README.md#supported-controls). Processor result maps can omit keys. Use `bigint` for Long operands. |
 | `addIndex`, `removeIndex` | Remote indexes with supported POF extractors and optional ordered index comparator. |
 | `entries`, `keys`, `values`, `forEach`, `streamEntries`, `streamKeys`, `streamValues` | Bounded entry queries. Each iterator over an unfiltered collection starts a fresh transfer. Filtered collections materialize once. |
+| `addMapListener`, `removeMapListener`, `listenProjected` | Key, all-entry, filtered and server-transformed events. A priming owner requests a current value for one key. |
+| `near`, `encoded().near` | Independent bounded readers. Choose all-entry invalidation or present-key subscriptions. |
+| `view`, `keyView`, `projectedView`, `extractedView`, `writableView` | Local continuous views with filtered repair reads. Writable views require a key-only predicate. |
 | `clear`, `truncate`, `destroy` | Clear and truncate keep the handle usable. An acknowledged destroy retires it. A peer channel closure retires the affected handle as released. |
 | `on`, `release`, `close` | Cache lifecycle notifications. Release retires all aliases and sends a one-way channel close if acquired. Reacquisition preserves data. Session close leaves other sessions usable. |
 
@@ -298,8 +303,25 @@ data fields. Strings use UTF-16 order. Equal ranks use ascending POF key bytes
 in either direction. Key sets are unordered. Transfer cookies provide no
 snapshot, durable cursor, offset or restart guarantee.
 
-`ready`, numbered pagers, entry listeners, near caches, views, continuous
-aggregation, queues and topics remain unsupported on Extend and fail locally.
+**Native subscriptions.** The map and cache aliases share registrations.
+Use the same listener and an equivalent POF selector to remove a registration.
+Full and lite owners can share a full event. An owner matching both a key and
+a filter receives one callback for the original event. A server projection
+uses a separate filter route. A single-key `new event.MapListener({ priming: true })`
+uses a temporary connection with the same security policy for its initial
+value. This preserves ordinary old values on the long-lived channel. A
+prime is a refresh and can race concurrent writes.
+
+Wait for the registration promise before depending on delivery. On a gap,
+`ListenerLifecycleEvent.RESET` signals lost coverage. With reconnect enabled,
+`ListenerLifecycleEvent.READY` follows acknowledgment of the surviving
+registrations on that cache. Session `RECONNECTED` indicates only a new
+physical connection. [Local readers and views](VIEWS.md) discard untrusted
+state. Use `await view.whenReady()` for a rebuilt image. Neither missed
+events nor uncertain writes are replayed.
+
+`ready`, numbered pagers, continuous aggregation, queues and topics remain
+unsupported on Extend and fail locally.
 A lost or malformed reply retires the connection. A dispatched mutation
 without confirmation rejects with `UncertainMutationError`, even when
 canceled locally. Earlier fragments can already have changed storage. Check

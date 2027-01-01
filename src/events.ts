@@ -30,6 +30,18 @@ export function notify (listener: EventEmitter, type: string, ...values: unknown
   }
 }
 
+/** @internal A detached event, independent of the transport envelope. */
+export interface EntryChange {
+  id: number
+  key: Uint8Array
+  newValue?: Uint8Array
+  oldValue?: Uint8Array
+  transformed: boolean
+  priming: boolean
+  synthetic: boolean
+  expired: boolean
+}
+
 export namespace event {
 
   import Filter = filter.Filter
@@ -120,13 +132,24 @@ export namespace event {
      * Constructs a new `MapEvent`
      *
      * @param source             the event source
-     * @param mapEventResponse   the `gRPC` `MapEventResponse` from the server
+     * @param mapEventResponse   the server event
      * @param serializer         the {@link util.Serializer} to use to deserialize in-bound `MapEvents`.
      */
-    constructor (source: NamedCache<K, V>, mapEventResponse: MapEventResponse & { expired?: boolean }, serializer: util.Serializer) {
+    constructor (source: NamedCache<K, V>, mapEventResponse: (MapEventResponse & { expired?: boolean }) | EntryChange, serializer: util.Serializer) {
       this._name = source.name
       this._source = () => source
       this.serializer = serializer
+      if (!('getId' in mapEventResponse)) {
+        this._id = mapEventResponse.id
+        this.transformed = mapEventResponse.transformed
+        this._synthetic = mapEventResponse.synthetic
+        this._priming = mapEventResponse.priming
+        this.expired = mapEventResponse.expired
+        this.keyBytes = Buffer.from(mapEventResponse.key)
+        this.newValueBytes = mapEventResponse.newValue && Buffer.from(mapEventResponse.newValue)
+        this.oldValueBytes = mapEventResponse.oldValue && Buffer.from(mapEventResponse.oldValue)
+        return
+      }
       this._id = mapEventResponse.getId()
       this.transformed = mapEventResponse.getTransformationstate() === MapEventResponse.TransformationState.TRANSFORMED
       this._synthetic = mapEventResponse.getSynthetic()
@@ -149,7 +172,7 @@ export namespace event {
     /** Whether the event supplies an initial value for a subscription. */
     get priming (): boolean { return this._priming }
 
-    /** Server expiry indication on v1. The v0 protocol carries no expiry flag. */
+    /** Server expiry indication on v1 and native Extend. The v0 protocol carries no expiry flag. */
     readonly expired: boolean | undefined
 
     /**

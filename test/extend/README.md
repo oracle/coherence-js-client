@@ -52,7 +52,7 @@ A second JS session observes its edit before Java verifies storage.
 
 ## Protocol and lifetime
 
-* Each session owns one connection. It offers Messaging 3, CacheService 1
+* Each session owns one foreground connection. It offers Messaging 3, CacheService 1
   and NamedCache 10. Channel zero can use the server's initial v4 factory.
   Open the service channel, ensure the cache, then accept its exact channel
   before using it. The raw POF message codec never uses application bindings.
@@ -115,6 +115,33 @@ JSON support would require a compatible proxy, explicit payload selection
 and separate type, null and key identity qualification. The current adapter
 rejects JSON before connecting.
 
+## Native subscriptions and local state
+
+[JS #343](https://github.com/oracle/coherence-js-client/issues/343) runs
+[events.cjs](events.cjs) inside the same stock exchange. A second session
+writes while the first observes entry events, server projections, expiry,
+typed and encoded readers and continuous views. The operations fixture also
+matches an associated key by its full POF value. These cases align with
+[Go #469](https://github.com/oracle/coherence-go-client/pull/469) and
+[Python #586](https://github.com/oracle/coherence-py-client/pull/586).
+
+On NamedCache 10 the native client uses ListenerKey 11, ListenerFilter 12
+and MapEvent 13. Request priming starts at v6, the event priming flag at v7
+and expiry at v9. The client negotiates v10 only. A zero filter ID is a
+placeholder. Only registered positive IDs route to filters. Dedicated
+short-lived priming connections preserve full old values and send a refresh
+only to the requesting owner. Entry events never substitute for a truncate
+marker. NoStorageMembers 56 breaks coverage and retires the connection.
+
+The native reader processes invalidations before application callbacks.
+It bounds outstanding event deliveries at 4096 events and 32 MiB of payload.
+Overflow causes a gap. Listener changes queue separately with a maximum of
+4096 pending changes per cache. Present-key reads wait for their subscription
+ACK. Both view filters must be acknowledged on the foreground cache channel
+before bootstrap. Reconciliation uses that same channel. After lost coverage
+the client withdraws the image and rebuilds from current data. There is no
+snapshot or durable event history.
+
 ## Secure proxy discovery and recovery
 
 With the same JDK and JAR settings, run `node test/extend/connectivity.cjs`.
@@ -136,4 +163,7 @@ The second proxy shuts down gracefully, then a replacement on a third port
 undergoes an intentional abrupt stop. Both times the surviving handles must
 bind the original proxy in generation 2. The original independent connection
 must remain in generation 1. The script checks two normal exits and one
-planned SIGKILL. CI runs both Java scripts on every supported Node line.
+planned SIGKILL. A separate client with active subscriptions must withdraw
+its view and clear the front on disconnect, refresh only the remaining
+priming owner, rebuild the view and observe a subsequent independent write.
+CI runs both Java scripts on every supported Node line.

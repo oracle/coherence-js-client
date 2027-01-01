@@ -46,7 +46,7 @@ interface ExtendOptions {
   keyAssociation?: (key: unknown) => unknown
   proxy?: string
   scope?: string
-  /** Reconnect on a subsequent call only. Defaults to false. */
+  /** Allow subsequent calls and active subscriptions to reconnect. Defaults to false. */
   reconnect?: boolean
   format: 'pof'
   pofTypes?: readonly PofType[]
@@ -104,7 +104,9 @@ export const extendOperations: readonly TransportOperation[] = Object.freeze([
   ...basicOperations, 'size', 'empty', 'hasEntry', 'hasValue', 'clear', 'truncate', 'destroy',
   'getAll', 'setAll', 'encoded.getAll', 'encoded.setAll', 'setWithExpiry', 'setIfAbsent',
   'replace', 'replaceMapping', 'removeMapping', 'invoke', 'invokeAll', 'aggregate', 'addIndex', 'removeIndex',
-  'entries', 'keys', 'values', 'forEach', 'streamEntries', 'streamKeys', 'streamValues'
+  'entries', 'keys', 'values', 'forEach', 'streamEntries', 'streamKeys', 'streamValues',
+  'addMapListener', 'removeMapListener', 'listenProjected', 'near', 'encoded.near',
+  'view', 'keyView', 'projectedView', 'extractedView', 'writableView'
 ])
 
 export const grpcOperations: readonly TransportOperation[] = Object.freeze([

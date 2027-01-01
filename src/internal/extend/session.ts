@@ -50,8 +50,10 @@ export class ExtendSession extends EventEmitter {
     const connection = await Connection.establish(target, codec, signal, config.requestTimeoutInMillis)
     connection.stopped.throwIfAborted()
     const session = new ExtendSession(config, codec, connection)
-    connection.onConnectivity = connected => notify(session,
-      connected ? event.SessionLifecycleEvent.RECONNECTED : event.SessionLifecycleEvent.DISCONNECTED)
+    connection.onConnectivity = connected => {
+      if (!connected) for (const handle of session.handles.values()) handle.gap()
+      notify(session, connected ? event.SessionLifecycleEvent.RECONNECTED : event.SessionLifecycleEvent.DISCONNECTED)
+    }
     connection.stopped.addEventListener('abort', () => {
       for (const handle of session.handles.values()) handle.retire()
     }, { once: true })

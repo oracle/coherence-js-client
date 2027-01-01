@@ -6,6 +6,7 @@
  */
 
 import { canonical } from './keys'
+import type { EntryChange } from '../../events'
 import { randomBytes } from 'node:crypto'
 import { PofSerializer, PofValue } from '../../pof'
 import type { Endpoint, Route } from './route'
@@ -274,19 +275,75 @@ export function destroy (channel: number, id: bigint, name: string) {
   return request(channel, service, 2, id, [[1, str(name)]], value => requireWire(value.type === 'Boolean' && value.value))
 }
 
-/** No entry subscriptions. Only deactivation and truncate are unsolicited. */
-export function lifecycle (body: Buffer) {
+export interface Change extends EntryChange {
+  filters: bigint[]
+}
+
+export type Notification = { id: number } & (
+  { kind: 'entry', change: Change } | { kind: 'closed' | 'truncate' | 'no-storage' }
+)
+
+function numberField (v: PofValue | undefined): number {
+  if (!v) return 0
+  requireWire(v.type === 'Integer' || v.type === 'Compact')
+  requireWire(typeof v.value === 'number')
+  return v.value
+}
+
+function eventBytes (v?: PofValue): Buffer | undefined {
+  if (!v || v.type === 'null') return undefined
+  requireWire(v.type === 'Binary')
+  return Buffer.from(v.value)
+}
+
+// NamedCache 10. Truncate is a lifecycle marker, never a keyless update.
+// Request priming requires v6. Event priming and expiry require v7 and v9.
+function mapEvent (channel: number, entries: Fields): Notification {
+  const fields = new Map(entries)
+  const bit = (i: number) => {
+    const field = fields.get(i)
+    if (!field) return false
+    requireWire(field.type === 'Compact' && field.value === true)
+    return true
+  }
+  requireWire(entries.every(([index]) => index <= 9))
+  const ids = fields.get(1)
+  requireWire(!ids || ids.type === 'null' || ids.type === 'long[]')
+  // Java reserves a slot for each matched filter, even on another proxy.
+  const filters = ids?.type === 'long[]' ? ids.value.filter(n => n !== BigInt(0)) : []
+  requireWire(filters.every(n => n > BigInt(0)))
+  let id = numberField(fields.get(0))
+  const state = numberField(fields.get(6))
+  requireWire(state === 0 || state === 1 || state === 2)
+  const key = eventBytes(fields.get(2))
+  const next = eventBytes(fields.get(3))
+  const old = eventBytes(fields.get(4))
+  const synthetic = bit(5)
+  const priming = bit(8)
+  const expired = bit(9)
+  if (bit(7)) {
+    requireWire(id === 0 && !key && !next && !old && !filters.length && !priming && !expired && state !== 2)
+    return { id: channel, kind: 'truncate' }
+  }
+  if (id === (2 | 8 | 64) && priming && synthetic) id = 2
+  requireWire(!!key && (id === 1 || id === 2 || id === 3))
+  const checked = (bytes?: Buffer) => bytes && new PofFrame(bytes).toBuffer()
+  return { id: channel, kind: 'entry', change: {
+    id, key: new PofFrame(canonical(key)).toBuffer(), filters, synthetic, priming, expired,
+    transformed: state === 2, newValue: checked(next), oldValue: checked(old)
+  } }
+}
+
+export function lifecycle (body: Buffer): Notification | undefined {
   const ch = prefix(body)
   requireWire(!!ch)
   const type = body[ch[1]]
-  if (ch[0] && type === 13) {
+  if (ch[0] && (type === 13 || type === 56)) {
     const message = wire.deserializeRaw(body.subarray(ch[1]))
     requireWire(message.type === 'UserType' && message.version === cache)
-    const [id, key, oldValue, newValue, truncate] = message.fields
-    requireWire(message.fields.length === 5 && id[0] === 0 && id[1].type === 'Integer' && id[1].value === 0 &&
-      key[0] === 2 && key[1].type === 'null' && oldValue[0] === 3 && oldValue[1].type === 'null' &&
-      newValue[0] === 4 && newValue[1].type === 'null' && flag(truncate, 7))
-    return { id: ch[0], kind: 'truncate' as const }
+    if (type === 13) return mapEvent(ch[0], message.fields)
+    requireWire(message.fields.length === 0)
+    return { id: ch[0], kind: 'no-storage' }
   }
   if (!ch[0] && type === 20) {
     const message = handshake.deserializeRaw(body.subarray(ch[1]))

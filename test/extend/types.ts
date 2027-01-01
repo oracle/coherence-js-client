@@ -4,7 +4,7 @@
  * https://oss.oracle.com/licenses/upl.
  */
 import {
-  Aggregators, Extractors, Processors, Session, Options, NamedCache, NamedMap, SessionOptions, ExtendSession,
+  Aggregators, Extractors, Processors, Filters, event, Session, Options, NamedCache, NamedMap, SessionOptions, ExtendSession,
   TransportSession, UnsupportedOperationError, UncertainMutationError, PofFrame
 } from '../../lib'
 
@@ -26,6 +26,16 @@ async function example (options: SessionOptions) {
   await handle.get('key', cancel.signal)
   await handle.set('key', 1n, undefined, cancel.signal)
   await handle.encoded().get('key', cancel.signal)
+  const owner = new event.MapListener<string, bigint>({ priming: true })
+  await handle.addMapListener(owner, 'key', false, cancel.signal)
+  await handle.removeMapListener(owner, 'key')
+  const front = await handle.near({ mode: 'present' })
+  const resident: bigint | null = await front.get('key')
+  const image = await handle.view(Filters.always())
+  const matchValue: bigint | null | undefined = image.get('key')
+  const derived = await handle.projectedView(Filters.always(), n => String(n))
+  const label: string | null | undefined = derived.get('key')
+  await Promise.all([front.close(), image.close(), derived.close()])
   await Session.connect({ ...direct, keyAssociation: key => key instanceof Uint8Array ? key[0] : null })
   // @ts-expect-error Extended key routing does not apply to gRPC.
   Session.connect({ transport: 'grpc', keyAssociation: () => 'tenant' })

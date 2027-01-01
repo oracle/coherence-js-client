@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -13,6 +13,10 @@ import type { LiveView } from './live-view'
 import type { NamedCacheClient } from './named-cache-client'
 import type { ViewChange, ViewChangeOptions, ViewKeyChange, ViewSubscription } from './view-changes'
 import type { ViewIndex, ViewIndexOptions } from './view-index'
+
+/** @internal Operations required from either cache transport. */
+export type ViewOwner<K, V> = Pick<NamedCacheClient<K, V>,
+  'invoke' | 'createView'>
 
 /** Limits are positive integers. Each view has its own lifetime and budget. */
 export interface ViewOptions {
@@ -150,7 +154,7 @@ async function ready<K, V, R, T> (live: LiveView<K, V, R>, view: T): Promise<T> 
 }
 
 /** @internal */
-export async function openView<K, V> (cache: NamedCacheClient<K, V>, predicate: filter.Filter,
+export async function openView<K, V> (cache: ViewOwner<K, V>, predicate: filter.Filter,
                                       options?: ViewOptions): Promise<ContinuousQueryCache<K, V>> {
   const live = cache.createView(predicate, options)
   return ready(live, valueView(live))
@@ -158,7 +162,7 @@ export async function openView<K, V> (cache: NamedCacheClient<K, V>, predicate: 
 
 /** @internal */
 export async function openProjectedView<K, V, R> (
-  cache: NamedCacheClient<K, V>, predicate: filter.Filter, project: ViewProjection<V, R>, options?: ViewOptions
+  cache: ViewOwner<K, V>, predicate: filter.Filter, project: ViewProjection<V, R>, options?: ViewOptions
 ): Promise<ProjectedView<K, R>> {
   if (typeof project !== 'function') throw new TypeError('Expected a view projection function')
   const live = cache.createView<R>(predicate, options, project)
@@ -166,7 +170,7 @@ export async function openProjectedView<K, V, R> (
 }
 
 export async function openExtractedView<K, V, R> (
-  cache: NamedCacheClient<K, V>, predicate: filter.Filter, property: extractor.ValueExtractor, options?: ViewOptions
+  cache: ViewOwner<K, V>, predicate: filter.Filter, property: extractor.ValueExtractor, options?: ViewOptions
 ): Promise<ProjectedView<K, R>> {
   return indexed(cache.createView<R>(predicate, options, new ServerExtraction(property)))
 }
@@ -188,7 +192,7 @@ function valueView<K, V, R> (live: LiveView<K, V, R>): ContinuousQueryCache<K, R
 }
 
 /** @internal */
-export async function openKeyView<K, V> (cache: NamedCacheClient<K, V>, predicate: filter.Filter,
+export async function openKeyView<K, V> (cache: ViewOwner<K, V>, predicate: filter.Filter,
                                          options?: ViewOptions): Promise<ContinuousKeySet<K>> {
   const live = cache.createView(predicate, options, 'keys')
   const keys = () => iterate(live.current.keys())
@@ -214,7 +218,7 @@ function select<T> (rows: Iterable<T>, match?: (item: T) => boolean): readonly T
   return Object.freeze(result)
 }
 
-export async function openWritableView<K, V> (cache: NamedCacheClient<K, V>, predicate: filter.Filter,
+export async function openWritableView<K, V> (cache: ViewOwner<K, V>, predicate: filter.Filter,
                                               options?: ViewOptions): Promise<WritableView<K, V>> {
   requireKeyPredicate(predicate)
   const live = cache.createView(predicate, options)

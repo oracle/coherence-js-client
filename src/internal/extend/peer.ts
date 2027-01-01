@@ -63,7 +63,7 @@ async function dial (target: Endpoint, tls: Route['tls'], limit: AbortSignal, tr
 export class Peer {
   private next = BigInt(0)
   private service = 0
-  private readonly channels = new Map<number, (kind: 'closed' | 'truncate') => void>()
+  private readonly channels = new Map<number, (event: protocol.Notification) => void>()
   private readonly closed = new AbortController()
   // A close or truncate can trail release or an acknowledged destroy.
   // Keep only recent channel IDs on this peer, never handles or callbacks.
@@ -101,7 +101,7 @@ export class Peer {
     if (!handler && this.retired.has(event.id)) return true
     if (!handler) throw new Error('Unknown Extend lifecycle channel')
     if (event.kind === 'closed') this.retire(event.id)
-    handler(event.kind)
+    handler(event)
     return true
   }
 
@@ -203,7 +203,7 @@ export class Peer {
     }
   }
 
-  async acquire (name: string, limit: AbortSignal, event: (kind: 'closed' | 'truncate') => void, token?: Buffer): Promise<number> {
+  async acquire (name: string, limit: AbortSignal, event: (notice: protocol.Notification) => void, token?: Buffer): Promise<number> {
     const id = await this.exchange(protocol.ensureCache(this.service, ++this.next, name), limit)
     try {
       if (id === this.service || this.channels.has(id)) throw new Error('Duplicate Extend channel')

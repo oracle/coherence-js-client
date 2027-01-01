@@ -17,15 +17,14 @@ import type { util } from '../../util'
 import { Requests } from './requests'
 import { Queries, type QueryRow } from './query'
 import { clear, contains, expiry, size } from './operations'
-import type { CacheChannel } from './connection'
+import { fenced, type CacheChannel } from './connection'
+import { Listeners } from './listeners'
+import { Local } from './local'
+import { openView, openKeyView, openExtractedView, openProjectedView, openWritableView } from '../../continuous-query-cache'
 
 function unsupported (operation: TransportOperation) {
   return (): never => { throw new UnsupportedOperationError(operation) }
 }
-function reject (operation: TransportOperation) {
-  return (): Promise<never> => Promise.reject(new UnsupportedOperationError(operation))
-}
-
 export interface ExtendEncodedMap<K> extends EncodedPofMap<K> {
   get (key: K, signal?: AbortSignal): Promise<PofFrame | null>
   getAll (keys: Iterable<K>, signal?: AbortSignal): Promise<Map<K, PofFrame>>
@@ -60,6 +59,7 @@ export interface ExtendCache<K, V> extends NamedCache<K, V> {
 export interface Handle<K, V> {
   cache: ExtendCache<K, V>
   retire (): void
+  gap (): void
 }
 
 /** Implement the existing map surface explicitly. Never create gRPC stubs or
@@ -67,6 +67,8 @@ export interface Handle<K, V> {
 export function createCache<K, V> (name: string, channel: CacheChannel, pof: PofContext,
                                     lifecycle: (type: event.MapLifecycleEvent) => void): Handle<K, V> {
   const events = new EventEmitter()
+  const internal = new EventEmitter().setMaxListeners(0)
+  const listeners = new Listeners<K, V>(channel, pof, () => cache)
   let released = false
   let destroyed = false
   const active = () => !released && !destroyed
@@ -74,6 +76,8 @@ export function createCache<K, V> (name: string, channel: CacheChannel, pof: Pof
     if (!active()) return
     released = type === event.MapLifecycleEvent.RELEASED
     destroyed = type === event.MapLifecycleEvent.DESTROYED
+    if (!active()) listeners.close()
+    internal.emit(type, name)
     lifecycle(type)
     notify(events, type, name, 'pof')
   }
@@ -83,6 +87,7 @@ export function createCache<K, V> (name: string, channel: CacheChannel, pof: Pof
     else change(kind === 'truncate' ? event.MapLifecycleEvent.TRUNCATED : event.MapLifecycleEvent.DESTROYED)
   }
   const requests = new Requests<K, V>(channel, pof)
+  const local = new Local(channel, requests, listeners, internal, active)
   const query = new Queries(requests, active)
   const entry = ({ key, value }: QueryRow<K, V>): MapEntry<K, V> => ({ key, value })
   const keyOf = (row: QueryRow<K, V>) => row.key
@@ -113,7 +118,7 @@ export function createCache<K, V> (name: string, channel: CacheChannel, pof: Pof
       set: (key, frame, ttl, signal) => put(key, () => frame, ttl, signal),
       getAll: (keys, signal) => requests.getAll(keys, frame => frame, signal),
       setAll: (map, ttl, signal) => requests.setAll(map, v => PofFrame.prototype.toBuffer.call(v), ttl, signal),
-      near: reject('encoded.near')
+      near: options => local.near(options, frame => frame, true)
     }),
     on (type, listener) {
       if (!Object.values(event.MapLifecycleEvent).includes(type)) throw new UnsupportedOperationError(type)
@@ -125,7 +130,7 @@ export function createCache<K, V> (name: string, channel: CacheChannel, pof: Pof
       retire()
     },
 
-    get ready () { return reject('ready')() },
+    get ready () { return Promise.reject(new UnsupportedOperationError('ready')) },
     get size () { return requests.call(size) },
     get empty () { return requests.call(size).then(count => count === 0) },
     readBundler: unsupported('readBundler'),
@@ -146,7 +151,7 @@ export function createCache<K, V> (name: string, channel: CacheChannel, pof: Pof
     async hasValue (value, signal) { return requests.call(contains(pof.serialize(value)), false, signal) },
     clear: signal => requests.call(clear(false), true, signal),
     truncate: signal => requests.call(clear(true), true, signal),
-    destroy: signal => channel.destroy(signal),
+    destroy: signal => fenced(channel, undefined, () => channel.destroy(signal)),
     keys: (f?: filter.Filter) => query.collection(keyOf, sameKey, f, undefined, true),
     entries: (f?: filter.Filter, order?: util.Comparator) => query.collection(entry,
       (row, e) => sameKey(row, e.key) && sameValue(row, e.value), f, order),
@@ -169,15 +174,19 @@ export function createCache<K, V> (name: string, channel: CacheChannel, pof: Pof
     },
     addIndex: (extractor, ordered, order) => requests.index(true, extractor, ordered, order),
     removeIndex: extractor => requests.index(false, extractor),
-    addMapListener: reject('addMapListener'),
-    removeMapListener: reject('removeMapListener'),
-    listenProjected: reject('listenProjected'),
-    near: reject('near'),
-    view: reject('view'),
-    keyView: reject('keyView'),
-    projectedView: reject('projectedView'),
-    extractedView: reject('extractedView'),
-    writableView: reject('writableView')
+    addMapListener (listener: event.MapListener<K, V>, selector?: K | filter.Filter | null | boolean, lite: boolean = false, signal?: AbortSignal) {
+      return arguments.length === 2 && typeof selector === 'boolean'
+        ? listeners.change(listener, null, selector)
+        : listeners.change(listener, selector as K | filter.Filter | null, lite, signal)
+    },
+    removeMapListener: (listener, selector, signal) => listeners.change(listener, selector, undefined, signal),
+    listenProjected: (predicate, property, callback, signal) => listeners.project(predicate, property, callback, signal),
+    near: options => local.near(options, frame => decode(frame) as V),
+    view: (predicate, options) => openView(local, predicate, options),
+    keyView: (predicate, options) => openKeyView(local, predicate, options),
+    projectedView: (predicate, project, options) => openProjectedView(local, predicate, project, options),
+    extractedView: (predicate, property, options) => openExtractedView(local, predicate, property, options),
+    writableView: (predicate, options) => openWritableView(local, predicate, options)
   }
-  return { cache: Object.freeze(cache), retire }
+  return { cache: Object.freeze(cache), retire, gap: () => listeners.gap() }
 }
