@@ -87,7 +87,7 @@ jobs:
       env:
         EXTEND_COHERENCE_JAR: ${{ runner.temp }}/coherence-26.10.jar
       run: |
-        export PATH="$JAVA_HOME_21_X64/bin:$PATH"
+        export JAVA_HOME="$JAVA_HOME_21_X64"
         node --test --test-timeout=12000 test/extend/*.test.cjs
         curl --fail --silent --show-error --retry 3 --max-time 60 --proto '=https' \
           https://repo.maven.apache.org/maven2/com/oracle/coherence/ce/coherence/26.10/coherence-26.10.jar \

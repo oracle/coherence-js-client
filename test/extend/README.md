@@ -16,7 +16,7 @@ npm run compile
 node --test --test-timeout=12000 test/extend/*.test.cjs
 ```
 
-For a live exchange put JDK 21 on PATH and supply the
+For a live exchange set `JAVA_HOME` to the JDK 21 installation and supply the
 [stock Maven Central CE 26.10 core JAR](https://repo.maven.apache.org/maven2/com/oracle/coherence/ce/coherence/26.10/coherence-26.10.jar).
 The test checks the JAR's SHA-256 before invoking any Java tools.
 
@@ -38,8 +38,8 @@ The Java model, configuration, peer and recorded protocol responses follow
 the [Go proof at 88b1e9f](https://github.com/oracle/coherence-go-client/tree/88b1e9fbf9c0253f89db0c7ad96d08bdc6838313/coherence/internal/extend).
 The peer here checks the JS client's own null entry. For an optional
 three-language exchange, build the classic .NET peer using that proof's
-instructions. With .NET 10 on PATH, supply absolute paths for the Go fixture
-directory and the resulting assembly.
+instructions. Set `DOTNET_ROOT` to the .NET 10 installation. Supply absolute
+paths for the Go fixture directory and the resulting assembly.
 
 ```sh
 EXTEND_CLASSIC_HOME="$GO_CLIENT/coherence/internal/extend" \

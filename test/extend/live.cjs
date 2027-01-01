@@ -9,19 +9,28 @@ const assert = require('node:assert/strict')
 const { createHash, randomUUID } = require('node:crypto')
 const { execFileSync, spawn } = require('node:child_process')
 const { once } = require('node:events')
-const { mkdtempSync, readdirSync, readFileSync, rmSync } = require('node:fs')
+const { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } = require('node:fs')
 const { ports } = require('./ports.cjs')
 const { tmpdir } = require('node:os')
-const { delimiter, join, resolve } = require('node:path')
+const { delimiter, isAbsolute, join, resolve } = require('node:path')
 const { createInterface } = require('node:readline')
 const { ExtendSession } = require('../../lib/internal/extend/session')
 const { PofContext } = require('../../lib/pof-context')
 const { PofFrame } = require('../../lib/pof-frame')
 const { dataVersion, withChanges } = require('../../lib/pof-hierarchy')
 
-class Key {}
-class Asset {}
-class Parcel extends Asset {}
+class Key {
+  tenant
+  id
+}
+class Asset {
+  number
+  name
+}
+class Parcel extends Asset {
+  insured
+  weight
+}
 const codec = new PofContext([
   { typeId: 10001, version: 0, ctor: Key, properties: [
     { index: 0, name: 'tenant', type: 'String' }, { index: 1, name: 'id', type: 'Long' }
@@ -34,6 +43,12 @@ const codec = new PofContext([
   ] }
 ])
 const frame = value => new PofFrame(codec.serialize(value))
+
+function executable (home, name) {
+  const dir = process.env[home]
+  assert.ok(dir && isAbsolute(dir), 'Set ' + home + ' to an absolute installation directory')
+  return realpathSync(join(dir, process.platform === 'win32' ? name + '.exe' : name))
+}
 
 async function exercise (port) {
   const first = await ExtendSession.open(port, codec)
@@ -78,7 +93,8 @@ async function exercise (port) {
     // relative POF config and the very same cache on this proxy.
     if (process.env.EXTEND_CLASSIC_PEER) {
       assert.ok(process.env.EXTEND_CLASSIC_HOME)
-      execFileSync('dotnet', [process.env.EXTEND_CLASSIC_PEER, String(port)],
+      assert.ok(isAbsolute(process.env.EXTEND_CLASSIC_PEER))
+      execFileSync(executable('DOTNET_ROOT', 'dotnet'), [process.env.EXTEND_CLASSIC_PEER, String(port)],
         { cwd: process.env.EXTEND_CLASSIC_HOME, timeout: 30000, stdio: 'inherit' })
       const changed = codec.deserialize((await b.lookup(key)).toBuffer())
       assert.equal(changed.name, 'classic')
@@ -99,10 +115,11 @@ async function run (classes) {
   const fixtures = join(__dirname, 'java')
   const sources = readdirSync(fixtures).filter(n => n.endsWith('.java')).map(n => join(fixtures, n))
   const options = { stdio: 'inherit', timeout: 30000 }
-  execFileSync('javac', ['-proc:none', '-encoding', 'UTF-8', '-cp', jar, '-d', classes, ...sources], options)
-  execFileSync('java', ['-cp', jar, 'com.tangosol.io.pof.generator.PortableTypeGenerator', classes], options)
+  const java = executable('JAVA_HOME', 'bin/java')
+  execFileSync(executable('JAVA_HOME', 'bin/javac'), ['-proc:none', '-encoding', 'UTF-8', '-cp', jar, '-d', classes, ...sources], options)
+  execFileSync(java, ['-cp', jar, 'com.tangosol.io.pof.generator.PortableTypeGenerator', classes], options)
   const [proxy, cluster] = await ports()
-  const peer = spawn('java', [
+  const peer = spawn(java, [
     '-Xmx384m', '-Djava.net.preferIPv4Stack=true', '-Dcoherence.localhost=127.0.0.1',
     '-Dcoherence.wka=127.0.0.1', '-Dcoherence.cluster=js-extend-' + randomUUID(),
     '-Dcoherence.clusterport=' + cluster, '-Dcoherence.cacheconfig=server.xml',

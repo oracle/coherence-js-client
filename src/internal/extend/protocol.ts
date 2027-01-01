@@ -87,7 +87,7 @@ function request<T> (channel: number, version: number, type: number, id: bigint,
     bytes: frame(channel, type, version, [[0, long(id)], ...fields]),
     read (body) {
       const ch = prefix(body)
-      requireWire(ch !== undefined && ch[0] === channel)
+      requireWire(ch?.[0] === channel)
       const record = wire.deserializeRaw(body.subarray(ch[1]))
       // Channel zero's factory can predate negotiation and reply with v4.
       requireWire(record.type === 'UserType' && record.typeId === responseType &&
@@ -140,7 +140,7 @@ export const openService = (id: bigint) => request(0, messaging, 11, id,
 export const ensureCache = (channel: number, id: bigint, name: string) =>
   request(channel, service, 1, id, [[1, str(name)]], value => {
     requireWire(value.type === 'String')
-    const match = /^channel:([1-9][0-9]{0,9})#NamedCacheProtocol$/.exec(value.value)
+    const match = /^channel:([1-9]\d{0,9})#NamedCacheProtocol$/.exec(value.value)
     requireWire(match !== null && Number(match[1]) <= 0x7fffffff)
     return Number(match[1])
   })
