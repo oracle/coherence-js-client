@@ -190,3 +190,26 @@ cache access on the original generation and require normal Java exits.
 The scripted suite covers service refusal, malformed results, ownership loss
 on live TCP, backpressure, ambiguous commit and shutdown. No test requires
 the gRPC Topics service.
+
+## Simple queues and deques
+
+Run `node test/extend/queues.cjs` with the same JDK and CE 26.10 JAR.
+[QueuePeer](queues/QueuePeer.java) and [server.xml](queues/server.xml)
+adapt the exchanges from [Go #471](https://github.com/oracle/coherence-go-client/pull/471)
+and [Python #588](https://github.com/oracle/coherence-py-client/pull/588).
+The test shares the Java Key registration with the cache exchange.
+
+Each declared queue uses a separate NamedCache 10 channel. Invoke 53 runs
+MaybePagedQueueProcessor 792 and Peek 846 before use. Only framed false and
+a valid peek qualify the name. Verify ordinary and paged caches remain
+untouched. QueueKey 840 routes on the boxed Integer hash of the UTF-8 name.
+Java verifies storage partitions and signed IDs for both insertion ends.
+Offer 845 and Poll 844 return framed system results 841 and 842.
+
+The bounded cache uses 4096 binary units. Both writers observe oversized
+offer refusal, then Java polls the surviving entries in order. Java waits
+for the actual backing key to expire before either peer checks the next
+head. A transparent relay withholds offer and poll replies until Java sees
+the effects. Cancel both requests and check the remaining record after
+fresh acquisition. Scripted peers additionally control the order of close
+notifications and service replies during destroy.

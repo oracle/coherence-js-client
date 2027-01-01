@@ -10,7 +10,7 @@ const { execFileSync, spawn } = require('node:child_process')
 const { createHash, randomUUID } = require('node:crypto')
 const { once } = require('node:events')
 const { mkdtempSync, readFileSync, rmSync } = require('node:fs')
-const { createServer, connect } = require('node:net')
+const { relay } = require('./relay.cjs')
 const { tmpdir } = require('node:os')
 const { delimiter, join, resolve } = require('node:path')
 const { createInterface } = require('node:readline')
@@ -21,43 +21,6 @@ const { Session, UncertainMutationError } = require('../../lib')
 async function until (ready) {
   const signal = AbortSignal.timeout(10000)
   while (!await ready()) await delay(25, undefined, { signal })
-}
-
-// Connections are established sequentially. The most recent pair belongs
-// to the child just created. Never inspect or change its payload.
-async function relay (port) {
-  const sockets = new Set()
-  let latest
-  const server = createServer(client => {
-    const target = connect(port, '127.0.0.1')
-    latest = target
-    for (const socket of [client, target]) {
-      sockets.add(socket)
-      socket.on('error', () => socket.destroy())
-      socket.on('close', () => {
-        sockets.delete(socket)
-        client.destroy()
-        target.destroy()
-      })
-    }
-    client.pipe(target).pipe(client)
-  })
-  server.listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  return {
-    port: server.address().port,
-    interrupt () { latest.destroy() },
-    hold () {
-      const target = latest
-      target.unpipe()
-      target.pause()
-      return once(target, 'readable', { signal: AbortSignal.timeout(5000) })
-    },
-    async close () {
-      for (const socket of sockets) socket.destroy()
-      await new Promise(resolve => server.close(resolve))
-    }
-  }
 }
 
 async function input (session, proxy) {

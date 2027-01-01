@@ -5,6 +5,7 @@
  */
 import {
   Aggregators, Extractors, Processors, Filters, event, Session, Options, NamedCache, NamedMap, SessionOptions, ExtendSession,
+  VerifiedExtendQueue, QueueType, ExtendQueue, ExtendDeque,
   NamedTopic, Publisher, Subscriber, TransportSession, UnsupportedOperationError, UncertainMutationError, PofFrame
 } from '../../lib'
 
@@ -22,6 +23,25 @@ async function example (options: SessionOptions) {
     tls: { serverName: 'proxy.example.com' }, proxy: 'SecureProxy', scope: 'tenant', reconnect: true } as const
   const routed = await Session.connect(secure)
   const cancel = new AbortController()
+  const verifiedQueues: readonly VerifiedExtendQueue[] = [
+    { name: 'jobs', type: QueueType.FIFO }, { name: 'urgent', type: QueueType.Deque, expiry: true }
+  ]
+  const queues = await Session.connect({ ...direct, verifiedQueues })
+  const jobs: ExtendQueue<bigint> = await queues.getQueue<bigint>('jobs')
+  const urgent: ExtendDeque<string> = await queues.getQueue<string>('urgent', QueueType.Deque)
+  await urgent.offerHeadWithExpiry('today', 60000, { signal: cancel.signal })
+  await jobs.offerTail(0n)
+  // @ts-expect-error A FIFO queue has no head insertion.
+  jobs.offerHead(42n)
+  // @ts-expect-error Preserve the element type.
+  urgent.offerTailWithExpiry(3n, 1000)
+  const remoteJobs = await grpc.getQueue<string>('urgent')
+  // @ts-expect-error Native expiry is separate from gRPC QueueService.
+  remoteJobs.offerTailWithExpiry('today', 1000)
+  // @ts-expect-error Only Extend sessions can reserve backing caches.
+  Session.connect({ transport: 'grpc', verifiedQueues })
+  // @ts-expect-error Paged queues cannot be declared as simple queues.
+  Session.connect({ ...direct, verifiedQueues: [{ name: 'paged', type: QueueType.Paged }] })
   const topic: NamedTopic<bigint> = await extend.getTopic('orders', { signal: cancel.signal })
   const negotiated: number | undefined = extend.capabilities.negotiatedTopics?.topicService
   await topic.ensureSubscriberGroup('workers')

@@ -5,7 +5,7 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
-import type { TopicOptions } from '../../named-topic'
+import { Serial } from './serial'
 import { PofSerializer, type PofValue } from '../../pof'
 import type { Connection } from './connection'
 import type { Peer } from './peer'
@@ -13,48 +13,6 @@ import { type Fields, lifecycle, prefix, request, requireWire, yes } from './pro
 import { channels, ensure, enumName, integer, type Kind, type Opened, opened, str } from './topic-wire'
 
 const events = new PofSerializer({ maxDepth: 8, maxElements: 131080 })
-const maxPending = 256
-
-export function budget (timeout: number, options: TopicOptions = {}) {
-  const { signal, deadline } = options
-  signal?.throwIfAborted()
-  const ms = deadline === undefined ? timeout : Math.min(timeout, Number(deadline) - Date.now())
-  if (!(ms > 0)) throw new DOMException('Topic deadline exceeded', 'TimeoutError')
-  const timer = AbortSignal.timeout(Math.ceil(ms))
-  return signal ? AbortSignal.any([signal, timer]) : timer
-}
-
-/** Waiting cancellation is local. Only an in-flight exchange can retire a peer. */
-export class Serial {
-  private readonly queue = new Set<() => void>()
-  private busy = false
-
-  async run<T> (limit: AbortSignal, action: () => Promise<T>): Promise<T> {
-    limit.throwIfAborted()
-    if (this.busy) {
-      if (this.queue.size >= maxPending) throw new RangeError('Too many pending topic calls')
-      const turn = Promise.withResolvers<void>()
-      const cancel = () => {
-        if (this.queue.delete(turn.resolve)) turn.reject(limit.reason)
-      }
-      this.queue.add(turn.resolve)
-      limit.addEventListener('abort', cancel, { once: true })
-      try { await turn.promise } finally { limit.removeEventListener('abort', cancel) }
-    }
-    this.busy = true
-    try {
-      limit.throwIfAborted()
-      return await action()
-    } finally {
-      const next = this.queue.values().next().value
-      if (next) {
-        this.queue.delete(next)
-        next()
-      } else this.busy = false
-    }
-  }
-}
-
 type Decode<T> = (value: PofValue) => T
 export type Send = <T>(op: number, fields: Fields, read: Decode<T>, mutation?: boolean, service?: boolean) => Promise<T>
 

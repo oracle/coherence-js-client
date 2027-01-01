@@ -8,17 +8,18 @@
 import { EventEmitter } from 'node:events'
 import { event, notify } from '../../events'
 import type { NamedCache } from '../../named-cache-client'
-import type { NamedQueue, NamedDeque, QueueOptions, QueueType } from '../../named-queue'
+import { type QueueOptions, QueueType } from '../../named-queue'
 import type { NamedTopic, TopicOptions } from '../../named-topic'
 import { PofContext } from '../../pof-context'
-import { extendOperations, ExtendSessionOptions, TransportCapabilities, UnsupportedOperationError } from '../../transport'
+import { extendOperations, ExtendSessionOptions, TransportCapabilities, TransportOperation, UnsupportedOperationError } from '../../transport'
 import { createCache, Handle, ExtendCache } from './cache'
+import { declarations, NativeQueues, type ExtendQueue, type ExtendDeque } from './queues'
 import { NativeTopics } from './topics'
 import { Connection } from './connection'
 import { plainOptions, route } from './route'
 
 const allowed = ['transport', 'address', 'format', 'plaintext', 'pofTypes', 'requestTimeoutInMillis', 'signal',
-  'proxy', 'scope', 'subport', 'tls', 'identityToken', 'reconnect', 'keyAssociation']
+  'proxy', 'scope', 'subport', 'tls', 'identityToken', 'reconnect', 'keyAssociation', 'verifiedQueues']
 
 function validate (options: ExtendSessionOptions) {
   plainOptions(options, allowed)
@@ -32,18 +33,25 @@ function validate (options: ExtendSessionOptions) {
   const codec = new PofContext(pofTypes)
   const config = Object.freeze({ transport, address, format, plaintext: !target.tls, pofTypes: codec.types,
     requestTimeoutInMillis, reconnect: target.reconnect, scope: options.scope ?? '', proxy: target.service,
-    serverName: target.tls?.serverName, subport: options.subport })
+    serverName: target.tls?.serverName, subport: options.subport, verifiedQueues: declarations(options.verifiedQueues) })
   return { config, codec, target, signal }
 }
 
 /** Experimental native Extend connection. Use Session.connect. */
 export class ExtendSession extends EventEmitter {
+  private readonly queues: NativeQueues
+  private readonly operations: readonly TransportOperation[]
   private readonly topics: NativeTopics
   private readonly handles = new Map<string, Handle<unknown, unknown>>()
 
   private constructor (readonly options: ReturnType<typeof validate>['config'],
                        private readonly codec: PofContext, private readonly connection: Connection) {
     super()
+    this.queues = new NativeQueues(connection, codec, options.requestTimeoutInMillis, options.verifiedQueues)
+    const operations = [...extendOperations]
+    if (options.verifiedQueues.length) operations.push('getQueue')
+    if (options.verifiedQueues.some(q => q.type === QueueType.Deque)) operations.push('getDeque')
+    this.operations = Object.freeze(operations)
     this.topics = new NativeTopics(connection, codec, options.requestTimeoutInMillis)
   }
 
@@ -64,6 +72,7 @@ export class ExtendSession extends EventEmitter {
       notify(session, connected ? event.SessionLifecycleEvent.RECONNECTED : event.SessionLifecycleEvent.DISCONNECTED)
     }
     connection.stopped.addEventListener('abort', () => {
+      session.queues.close()
       session.topics.close()
       for (const handle of session.handles.values()) handle.retire()
     }, { once: true })
@@ -82,7 +91,7 @@ export class ExtendSession extends EventEmitter {
   get capabilities (): TransportCapabilities {
     return Object.freeze({
       transport: this.transport,
-      operations: this.closed ? Object.freeze([]) : extendOperations,
+      operations: this.closed ? Object.freeze([]) : this.operations,
       ...this.connection.profile,
       negotiatedTopics: this.topics.negotiated,
       deployment: 'unknown'
@@ -93,6 +102,7 @@ export class ExtendSession extends EventEmitter {
     if (this.closed) throw new Error('Session has been closed')
     if (format !== 'pof') throw new UnsupportedOperationError('getCache format')
     if (typeof name !== 'string' || !name.trim() || /[\ud800-\udfff]/u.test(name)) throw new TypeError('Invalid cache name')
+    if (this.queues.has(name)) throw new UnsupportedOperationError('cache access to a reserved queue')
     let handle = this.handles.get(name)
     if (!handle) {
       handle = createCache(name, this.connection.channel(name), this.codec, type => {
@@ -113,14 +123,14 @@ export class ExtendSession extends EventEmitter {
     return this.topics.get(name, options)
   }
 
-  getQueue<V> (name: string, type: QueueType.Deque, options?: QueueOptions): Promise<NamedDeque<V>>
-  getQueue<V> (name: string, type?: QueueType, options?: QueueOptions): Promise<NamedQueue<V>>
-  getQueue<V> (_name: string, _type?: QueueType, _options?: QueueOptions): Promise<NamedQueue<V>> {
-    return Promise.reject(new UnsupportedOperationError('getQueue'))
+  getQueue<V> (name: string, type: QueueType.Deque, options?: QueueOptions): Promise<ExtendDeque<V>>
+  getQueue<V> (name: string, type?: QueueType, options?: QueueOptions): Promise<ExtendQueue<V>>
+  getQueue<V> (name: string, type = QueueType.FIFO, options?: QueueOptions): Promise<ExtendQueue<V>> {
+    return this.queues.get<V>(name, type, options)
   }
 
-  getDeque<V> (_name: string, _options?: QueueOptions): Promise<NamedDeque<V>> {
-    return Promise.reject(new UnsupportedOperationError('getDeque'))
+  getDeque<V> (name: string, options?: QueueOptions): Promise<ExtendDeque<V>> {
+    return this.getQueue<V>(name, QueueType.Deque, options)
   }
 
   async close (): Promise<void> {

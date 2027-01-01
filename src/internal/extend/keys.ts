@@ -25,12 +25,16 @@ export class Keys {
   fromFrame (frame: Buffer) {
     // Never hand an association callback the caller's mutable key.
     const host = this.association?.(this.codec.deserialize(frame))
-    const partition = ~crc32(host == null ? frame : serializeKey(this.codec, host)) || 17
-    if (partition === reserved) throw new RangeError('Reserved Extend partition decoration')
-    const hint = wire.serializeRaw({ type: 'Integer', value: partition })
-    hint[0] = decoration
-    return { frame, routed: Buffer.concat([hint, frame]) }
+    return decorate(frame, host == null ? frame : serializeKey(this.codec, host))
   }
+}
+
+export function decorate (frame: Buffer, associated: Buffer) {
+  const partition = ~crc32(associated) || 17
+  if (partition === reserved) throw new RangeError('Reserved Extend partition decoration')
+  const hint = wire.serializeRaw({ type: 'Integer', value: partition })
+  hint[0] = decoration
+  return { frame, routed: Buffer.concat([hint, frame]) }
 }
 
 export type Key = ReturnType<Keys['freeze']>

@@ -10,7 +10,8 @@ import type { Publisher, PublishOptions, TopicOptions } from '../../named-topic'
 import type { CommitResult, Subscriber, TopicElement } from '../../topic-subscriber'
 import type { MessageCodec } from '../../v1/message-codec'
 import { binary, maxFrame } from './protocol'
-import { budget, Serial, TopicChannel } from './topic-channel'
+import { budget, Serial } from './serial'
+import { TopicChannel } from './topic-channel'
 import { committed, commitFields, empty, int, maxBatch, owned, published, received } from './topic-wire'
 
 export function checkChannel (channel: number, count = 0x7fffffff) {
