@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -18,6 +18,10 @@ import type { util } from './util'
 import { EventProjection } from './event-projection'
 import { ServerExtraction, ViewPredicate } from './view-predicate'
 import type { ViewObservers } from './view-changes'
+
+/** @internal Operations required from either cache transport. */
+export type ViewSource<K, V> = Pick<NamedCacheClient<K, V>,
+  'keySpace' | 'streamViewKeys' | 'streamViewEntries' | 'streamViewExtraction' | 'addMapListener' | 'detachView'>
 
 const { DESTROYED, RELEASED, TRUNCATED } = event.MapLifecycleEvent
 const { RESET } = event.ListenerLifecycleEvent
@@ -101,7 +105,7 @@ export class ViewGeneration<K, V, R = V> {
   private cleanup?: Promise<void>
   private readonly abort?: Disposable
 
-  constructor (private readonly cache: NamedCacheClient<K, V>, private readonly serializer: util.Serializer,
+  constructor (private readonly cache: ViewSource<K, V>, private readonly serializer: util.Serializer,
                private readonly lifecycle: EventEmitter, predicate: filter.Filter, options: ViewOptions = {},
                private readonly mode: ViewMode<V, R> = 'entries') {
     this.timeout = limit(options.timeoutMillis ?? 30000)

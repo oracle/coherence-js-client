@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -10,11 +10,10 @@ import { setTimeout as delay } from 'node:timers/promises'
 import type { ViewMetrics, ViewOptions, ViewState } from './continuous-query-cache'
 import { event, notify } from './events'
 import type { filter } from './filters'
-import type { NamedCacheClient } from './named-cache-client'
 import type { util } from './util'
 import {
   defaultViewBytes, defaultViewEntries, limit, ViewCapacityError, ViewGeneration,
-  ViewInvalidation, type ViewMode, ViewOverloadError, ViewProjectionError
+  ViewInvalidation, type ViewMode, type ViewSource, ViewOverloadError, ViewProjectionError
 } from './view-generation'
 import { ViewPredicate } from './view-predicate'
 import { ViewObservers } from './view-changes'
@@ -50,7 +49,7 @@ export class LiveView<K, V, R = V> {
   private failures = 0
   private publishedAt = 0
 
-  static start<K, V, R = V> (cache: NamedCacheClient<K, V>, serializer: util.Serializer, lifecycle: EventEmitter,
+  static start<K, V, R = V> (cache: ViewSource<K, V>, serializer: util.Serializer, lifecycle: EventEmitter,
                              predicate: filter.Filter, options: ViewOptions = {}, mode: ViewMode<V, R> = 'entries'): LiveView<K, V, R> {
     const view = new LiveView<K, V, R>(cache, serializer, lifecycle, predicate, options, mode)
     view.armDeadline()
@@ -58,7 +57,7 @@ export class LiveView<K, V, R = V> {
     return view
   }
 
-  private constructor (private readonly cache: NamedCacheClient<K, V>, private readonly serializer: util.Serializer,
+  private constructor (private readonly cache: ViewSource<K, V>, private readonly serializer: util.Serializer,
                        private readonly lifecycle: EventEmitter, predicate: filter.Filter, options: ViewOptions,
                        private readonly mode: ViewMode<V, R>) {
     const { signal, verifyIntervalMillis, ...limits } = options

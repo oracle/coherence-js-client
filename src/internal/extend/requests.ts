@@ -17,7 +17,7 @@ import { pofAggregatePlan } from '../../aggregate-result'
 import { processorResultPlan } from '../../processor-result'
 import { aggregateReader, processorResult } from '../../pof-operation-result'
 import { querySelection } from '../../query-selection'
-import type { CacheChannel, Command } from './connection'
+import { fenced, type CacheChannel, type Command } from './connection'
 import type { Key } from './keys'
 import { binary } from './protocol'
 import * as op from './operations'
@@ -29,8 +29,9 @@ export class Requests<K, V> {
     this.space = new KeySpace(codec)
   }
 
-  call<T> (request: Command<T>, mutation = false, signal?: AbortSignal) {
-    return this.channel.execute(send => send(request, mutation), signal)
+  call<T> (request: Command<T>, mutation = false, signal?: AbortSignal, keys?: Buffer[]) {
+    const run = () => this.channel.execute(send => send(request, mutation), signal)
+    return mutation ? fenced(this.channel, keys, run) : run()
   }
 
   private batch (items: Iterable<K>) {
@@ -59,12 +60,19 @@ export class Requests<K, V> {
     return { keys: false, expected, selector: op.inline(bytes) }
   }
 
-  async rows (selection: op.Selection, agent?: PofValue, signal?: AbortSignal, noRows = false) {
+  async rows (selection: op.Selection, agent?: PofValue, signal?: AbortSignal, noRows = false, view = false) {
     signal?.throwIfAborted()
     this.channel.check()
     if (selection.expected?.size === 0) return []
     const transfer = new op.Transfer(this.space, selection, agent, noRows)
-    return this.channel.execute((send, limit) => transfer.run(send, limit), signal)
+    // Retiring a view must not cancel a shared socket mid-reply. Drain the
+    // current bounded response, checking cancellation before each new page.
+    const run = () => this.channel.execute((send, limit) =>
+      transfer.run(send, signal && view ? AbortSignal.any([signal, limit]) : limit), view ? undefined : signal)
+    if (!agent || view) return run()
+    const keys = selection.keys && selection.expected
+      ? Array.from(selection.expected, id => this.space.bytes(id)) : undefined
+    return fenced(this.channel, keys, run)
   }
 
   private map<R> (rows: op.Row[], read: (frame: PofFrame) => R) {
@@ -92,7 +100,7 @@ export class Requests<K, V> {
       const key = batch.keys[i]
       return delay ? [op.inline(key.frame), op.inline(value)] : [binary(key.routed), binary(value)]
     })
-    if (!delay) return this.call(op.putAll(fields), true, signal)
+    if (!delay) return this.call(op.putAll(fields), true, signal, batch.keys.map(k => k.frame))
     // CacheProcessors.PutAllWithExpiry deliberately returns no result rows.
     const processor = op.record(493, { type: 'Map', value: fields }, op.millis(delay))
     await this.rows(batch.target, processor, signal, true)
@@ -111,7 +119,7 @@ export class Requests<K, V> {
     signal?.throwIfAborted()
     const target = this.channel.keys.freeze(key)
     const agent = op.putIfAbsent(op.inline(this.codec.serialize(value)), delay)
-    const bytes = await this.call(op.invoke(target.routed, agent, b => delay ? op.previousExpiring(b) : b), true, signal)
+    const bytes = await this.call(op.invoke(target.routed, agent, b => delay ? op.previousExpiring(b) : b), true, signal, [target.frame])
     return this.codec.deserialize(bytes) as V | null
   }
 
@@ -120,7 +128,7 @@ export class Requests<K, V> {
     signal?.throwIfAborted()
     const target = this.channel.keys.freeze(key)
     const agent = op.record(479, op.inline(this.codec.serialize(value)))
-    const bytes = await this.call(op.invoke(target.routed, agent, b => b), true, signal)
+    const bytes = await this.call(op.invoke(target.routed, agent, b => b), true, signal, [target.frame])
     return this.codec.deserialize(bytes) as V | null
   }
 
@@ -133,7 +141,7 @@ export class Requests<K, V> {
     const agent = replacement.length
       ? op.record(480, before, op.inline(this.codec.serialize(replacement[0])))
       : op.record(91, op.record(84), op.record(478, before))
-    return this.call(op.invoke(target.routed, agent, b => op.conditional(b, !replacement.length)), true, signal)
+    return this.call(op.invoke(target.routed, agent, b => op.conditional(b, !replacement.length)), true, signal, [target.frame])
   }
 
   async invoke<R> (key: K, processor: unknown, signal?: AbortSignal) {
@@ -142,7 +150,7 @@ export class Requests<K, V> {
     const target = this.channel.keys.freeze(key)
     const bytes = this.codec.serializeControl('processor', processor)
     const plan = processorResultPlan('pof', bytes)
-    const result = await this.call(op.invoke(target.routed, op.inline(bytes), b => b), true, signal)
+    const result = await this.call(op.invoke(target.routed, op.inline(bytes), b => b), true, signal, [target.frame])
     return processorResult<R | null>(this.codec, result, plan)
   }
 

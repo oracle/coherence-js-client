@@ -19,7 +19,10 @@ export class Keys {
   constructor (private readonly codec: PofContext, private readonly association?: (key: unknown) => unknown) {}
 
   freeze (key: unknown) {
-    const frame = serializeKey(this.codec, key)
+    return this.fromFrame(serializeKey(this.codec, key))
+  }
+
+  fromFrame (frame: Buffer) {
     // Never hand an association callback the caller's mutable key.
     const host = this.association?.(this.codec.deserialize(frame))
     const partition = ~crc32(host == null ? frame : serializeKey(this.codec, host)) || 17

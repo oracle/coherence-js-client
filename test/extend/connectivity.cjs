@@ -15,7 +15,7 @@ const { resolve, join, delimiter } = require('node:path')
 const { createInterface } = require('node:readline')
 const { createServer, connect } = require('node:net')
 const { setTimeout: delay } = require('node:timers/promises')
-const { Session, ExtendProxyNotFoundError, UncertainMutationError } = require('../../lib')
+const { Session, event, Filters, ExtendProxyNotFoundError, UncertainMutationError } = require('../../lib')
 const { ports } = require('./ports.cjs')
 const jar = resolve(process.env.EXTEND_COHERENCE_JAR)
 const java = name => join(process.env.JAVA_HOME, 'bin', name)
@@ -138,6 +138,58 @@ function check (s, port, generation) {
   assert.equal(s.capabilities.deployment, 'unknown')
 }
 
+async function observeRecovery (session, observer, port) {
+  const key = 'recovery-' + port
+  const cache = session.getCache('routes')
+  const current = new event.MapListener({ priming: true })
+  const removed = new event.MapListener({ priming: true })
+  const updates = []
+  const retired = []
+  const states = []
+  current.on('update', e => updates.push([e.priming, e.newValue]))
+  removed.on('update', e => retired.push(e.newValue))
+  current.on(event.ListenerLifecycleEvent.RESET, () => states.push('reset'))
+  current.on(event.ListenerLifecycleEvent.READY, () => states.push('ready'))
+  await observer.set(key, 1)
+  await cache.addMapListener(current, key)
+  await cache.addMapListener(removed, key)
+  const near = await cache.near()
+  const view = await cache.view(Filters.always())
+  assert.equal(await near.get(key), 1)
+  assert.equal(view.get(key), 1)
+  assert.deepEqual(updates, [[true, 1]])
+  assert.deepEqual(retired, [1])
+  await cache.removeMapListener(removed, key)
+  const gap = Promise.withResolvers()
+  session.once(event.SessionLifecycleEvent.DISCONNECTED, () => {
+    gap.resolve([near.stats.residentEntries, view.ready])
+  })
+  return async () => {
+    assert.deepEqual(await bounded(gap.promise, 'withdrawal on disconnect', 15000), [0, false])
+    const signal = AbortSignal.timeout(15000)
+    // The write can race subscription recovery. Verify eventual convergence
+    // independently of which value the recovery prime observed.
+    await observer.set(key, 2)
+    while (!view.ready || view.get(key) !== 2 || !states.includes('ready') ||
+      updates.filter(([prime]) => prime).length < 2) await delay(20, null, { signal })
+    assert.equal(session.getMap('routes'), cache)
+    assert.equal(await near.get(key), 2)
+    await observer.set(key, 3)
+    while (!view.ready || view.get(key) !== 3 || updates.at(-1)[1] !== 3 ||
+      near.stats.residentEntries) await delay(20, null, { signal })
+    assert.deepEqual(updates.at(-1), [false, 3])
+    assert.deepEqual(retired, [1])
+    assert.equal(states[0], 'reset')
+    assert.equal(states.at(-1), 'ready')
+    assert.ok(view.metrics.resyncCount >= 1)
+    assert.equal(await near.get(key), 3)
+    await cache.removeMapListener(current, key)
+    await view.close()
+    await near.close()
+    console.log('PASS Extend active-only priming, ACK, front and view recovery from', port)
+  }
+}
+
 async function run (cwd, cleanup) {
   const tls = prepare(cwd)
   const [ns, a, b, c] = await ports(0, 4)
@@ -180,6 +232,11 @@ async function run (cwd, cleanup) {
     check(redirected, port, 1)
     check(client, port, 1)
     assert.equal(await handle.get('key'), 42)
+    // Keep the original, lazy foreground reconnect assertions independent
+    // of subscription recovery, which can itself open the next connection.
+    const listening = await open(discovery)
+    check(listening, port, 1)
+    const verify = await observeRecovery(listening, observer, port)
     const original = Buffer.from(tls.ca)
     tls.ca.fill(0)
     await second.stop(abrupt)
@@ -194,6 +251,9 @@ async function run (cwd, cleanup) {
     check(redirected, a, 2)
     check(direct, a, 1)
     assert.equal(await observer.get('key'), 42)
+    await verify()
+    assert.equal(listening.capabilities.endpoint, direct.capabilities.endpoint)
+    await listening.close()
     original.copy(tls.ca)
     await client.close()
     await redirected.close()

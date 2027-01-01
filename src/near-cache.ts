@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -12,6 +12,10 @@ import type { KeyIdentity, KeySpace } from './key-identity'
 import type { NamedCacheClient } from './named-cache-client'
 import { NearLoader, NearStore } from './near-store'
 import { WireKeyMap } from './wire-key-map'
+
+/** @internal Operations required from either cache transport. */
+export type NearSource<K, V> = Pick<NamedCacheClient<K, V>,
+  'active' | 'keySpace' | 'watchNearKey' | 'detachView' | 'addMapListener'>
 
 /** All limits are independent, positive integers. */
 export interface NearCacheOptions {
@@ -61,7 +65,7 @@ const MAX_PENDING_KEYS = 256
 type InvalidationTarget = Pick<NearStore<unknown>, 'invalidate' | 'reset'>
 
 /** @internal Shared by the formats of one cache during one session lifetime.
- * The outgoing protobuf owns the exact keys. Never iterate caller input twice
+ * The outgoing request owns the exact keys. Never iterate caller input twice
  * or infer a different serializer's identity from those bytes. */
 export class NearCacheGroup {
   private readonly stores = new Map<InvalidationTarget, KeySpace>()
@@ -120,7 +124,7 @@ export class NearCacheGroup {
 
 /** @internal The cache owns the event stream. This handle owns one listener. */
 export async function openNear<K, V, T> (
-  cache: NamedCacheClient<K, V>, lifecycle: EventEmitter, group: NearCacheGroup,
+  cache: NearSource<K, V>, lifecycle: EventEmitter, group: NearCacheGroup,
   load: NearLoader<T>, options: NearCacheOptions = {}
 ): Promise<NearCache<K, T>> {
   const signal = options.signal

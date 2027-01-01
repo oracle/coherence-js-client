@@ -157,6 +157,7 @@ async function run (classes) {
     assert.equal((await lines.next()).value, 'READY')
     const expected = await exercise(proxy)
     await require('./operations.cjs')(proxy)
+    await require('./events.cjs')(proxy)
     peer.stdin.end(expected + '\n')
     assert.equal((await lines.next()).value, 'VERIFIED')
     assert.deepEqual(await closed, [0, null])

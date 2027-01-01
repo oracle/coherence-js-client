@@ -293,14 +293,15 @@ test('unsupported paths, formats and lossy targets fail before cache acquisition
     'entryPager', 'keyPager', 'valuePager']) {
     assert.throws(() => cache[method](), e => e instanceof unsupported && e.operation === method)
   }
-  for (const [target, methods] of [
-    [session, ['getTopic', 'getQueue', 'getDeque']],
-    [cache, ['near', 'view', 'keyView', 'extractedView', 'projectedView', 'writableView',
-      'listenProjected', 'addMapListener', 'removeMapListener']],
-    [encoded, ['near']]
-  ]) {
-    for (const method of methods) await assert.rejects(target[method](), unsupported)
+  for (const method of ['getTopic', 'getQueue', 'getDeque']) await assert.rejects(session[method](), unsupported)
+  for (const method of ['near', 'encoded.near', 'view', 'keyView', 'extractedView', 'projectedView',
+    'writableView', 'listenProjected', 'addMapListener', 'removeMapListener']) {
+    assert.ok(session.capabilities.operations.includes(method))
   }
+  await assert.rejects(cache.near({ mode: 'unknown' }), TypeError)
+  await assert.rejects(encoded.near({ maxEntries: 0 }), RangeError)
+  await assert.rejects(cache.addMapListener(new event.MapListener({ priming: true })), /single key/)
+  await assert.rejects(cache.removeMapListener({}), TypeError)
   await assert.rejects(cache.ready, unsupported)
   for (const ttl of [-2, 1.5, 2147483648, NaN]) {
     await assert.rejects(cache.set('k', 3, ttl), RangeError)
@@ -533,4 +534,171 @@ test('a second reply in one chunk cannot complete an operation successfully', as
   send(missing, missing)
   await pending
   assert.equal(session.stopped.aborted, true)
+})
+
+const subscribeKey = '070b0a004205014c080d95b81d154e016b026140'
+const firstAck = '07000a004205036440'
+const updateKey = '070d0a004102024c04154e016b034c03154101044c0315410040'
+const row = '07000a004206035b014c04154e016b4c0315410140'
+
+test('subscribe ACK and the first entry may share a TCP chunk', async t => {
+  const script = await connect(t)
+  const cache = script.session.getCache('test')
+  const listener = new event.MapListener()
+  const result = once(listener, 'update', { signal: AbortSignal.timeout(1500) })
+  const adding = cache.addMapListener(listener, 'k')
+  await accept(script)
+  assert.equal(await script.request(), subscribeKey)
+  script.send(firstAck, updateKey)
+  await adding
+  const [entry] = await result
+  assert.equal(entry.source, cache)
+  assert.deepEqual([entry.key, entry.oldValue, entry.newValue], ['k', 0, 1])
+  const removing = cache.removeMapListener(listener, 'k')
+  assert.equal(await script.request(), '070b0a004206014c080d95b81d154e016b40')
+  script.send('07000a004206036440')
+  await removing
+})
+
+test('present fill waits for its ACK and an event beside the reply fences admission', async t => {
+  const script = await connect(t)
+  const near = await script.session.getCache('test').near({ mode: 'present' })
+  const pending = near.get('k')
+  await accept(script)
+  assert.equal(await script.request(), subscribeKey.replace('026140', '0261036140'))
+  assert.equal(near.stats.residentEntries, 0)
+  script.send(firstAck)
+  assert.match(await script.request(), /^07150a004206/)
+  script.send(row, updateKey)
+  assert.equal(await pending, 1)
+  assert.equal(near.stats.residentEntries, 0)
+  assert.match(await script.request(), /^070b0a004207/)
+  script.send('07000a004207036440')
+  await near.close()
+})
+
+test('a gap revokes near hits before disconnect callbacks and suppresses retired owners', async t => {
+  const script = await connect(t, port => Session.connect({ ...options(port), reconnect: true }))
+  const { session, request, send } = script
+  const cache = session.getCache('test')
+  const opening = cache.near()
+  await accept(script)
+  assert.match(await request(), /^070c0a004205/)
+  send(firstAck)
+  const near = await opening
+  const fill = near.get('k')
+  assert.match(await request(), /^07150a004206/)
+  send(row)
+  assert.equal(await fill, 1)
+  assert.equal(near.stats.residentEntries, 1)
+  const listener = new event.MapListener()
+  const events = []
+  listener.on('update', () => events.push('stale'))
+  const added = cache.addMapListener(listener, 'k')
+  assert.equal(await request(), subscribeKey.replace('4205', '4207'))
+  send('07000a004207036440')
+  await added
+  const lost = once(session, event.SessionLifecycleEvent.DISCONNECTED)
+  session.once(event.SessionLifecycleEvent.DISCONNECTED, () => events.push(near.stats.residentEntries))
+  // NoStorageMembers has no positive restore notice on NamedCache 10.
+  send(updateKey, '07380a40')
+  await lost
+  await cache.removeMapListener(listener, 'k')
+  await near.close()
+  assert.deepEqual(events, [0])
+  assert.equal(session.closed, false)
+  assert.equal(cache.active, true)
+})
+
+test('close alongside a reply withdraws the front without admitting an old response', async t => {
+  const script = await connect(t)
+  const { session, request, send } = script
+  const cache = session.getCache('test')
+  const opening = cache.near()
+  await accept(script)
+  await request()
+  send(firstAck)
+  const near = await opening
+  const pending = assert.rejects(near.get('k'), /closed/)
+  await request()
+  send(row, closeSeven)
+  await pending
+  assert.equal(near.closed, true)
+  assert.equal(near.stats.residentEntries, 0)
+  assert.equal(cache.released, true)
+  assert.equal(session.closed, false)
+})
+
+test('abort during a front registration drains the ACK without retiring the session', async t => {
+  const script = await connect(t)
+  const { session, request, send } = script
+  const cache = session.getCache('test')
+  const abort = new AbortController()
+  const opening = assert.rejects(cache.near({ signal: abort.signal }), { name: 'AbortError' })
+  await accept(script)
+  assert.match(await request(), /^070c0a004205/)
+  abort.abort()
+  await opening
+  send(firstAck)
+  assert.match(await request(), /^070c0a004206/)
+  send('07000a004206036440')
+  const result = cache.has('k')
+  assert.equal(await request(), read.replace('4206', '4207'))
+  send(missing.replace('4206', '4207'))
+  assert.equal(await result, false)
+})
+
+test('cancel a queued listener and keep the acknowledged owner alone', async t => {
+  const script = await connect(t)
+  const { session, request, send } = script
+  const cache = session.getCache('test')
+  const listener = new event.MapListener()
+  const initial = cache.addMapListener(listener, 'k')
+  await accept(script)
+  assert.equal(await request(), subscribeKey)
+  const abort = new AbortController()
+  const adding = cache.addMapListener(new event.MapListener(), 'k', false, abort.signal)
+  abort.abort()
+  await assert.rejects(adding, { name: 'AbortError' })
+  send(firstAck)
+  await initial
+  const removal = cache.removeMapListener(listener, 'k')
+  assert.equal(await request(), '070b0a004206014c080d95b81d154e016b40')
+  send('07000a004206036440')
+  await removal
+})
+
+test('a reset callback cannot see stale hits on another cache in the same session', async t => {
+  const script = await connect(t, port => Session.connect({ ...options(port), reconnect: true }))
+  const { session, request, send } = script
+  const first = session.getCache('test')
+  const listener = new event.MapListener()
+  const adding = first.addMapListener(listener, 'k')
+  await accept(script)
+  assert.equal(await request(), subscribeKey)
+  send(firstAck)
+  await adding
+  const other = session.getCache('other')
+  const opening = other.near()
+  assert.match(await request(), /^090101004206/)
+  const uri = Buffer.from('channel:8#NamedCacheProtocol')
+  send('090001004206034e' + uri.length.toString(16) + uri.toString('hex') + '40')
+  assert.equal(await request(), '000d0300420701410840')
+  send('000e0400420703410840')
+  assert.match(await request(), /^080c0a004208/)
+  send('08000a004208036440')
+  const front = await opening
+  const fill = front.get('k')
+  assert.match(await request(), /^08150a004209/)
+  send(row.replace('07000a004206', '08000a004209'))
+  assert.equal(await fill, 1)
+  assert.equal(front.stats.residentEntries, 1)
+  const observations = []
+  listener.once(event.ListenerLifecycleEvent.RESET, () => observations.push(front.stats.residentEntries))
+  const lost = once(session, event.SessionLifecycleEvent.DISCONNECTED)
+  send('07380a40')
+  await lost
+  await first.removeMapListener(listener, 'k')
+  await front.close()
+  assert.deepEqual(observations, [0])
 })
