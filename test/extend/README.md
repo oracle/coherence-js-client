@@ -166,4 +166,27 @@ must remain in generation 1. The script checks two normal exits and one
 planned SIGKILL. A separate client with active subscriptions must withdraw
 its view and clear the front on disconnect, refresh only the remaining
 priming owner, rebuild the view and observe a subsequent independent write.
-CI runs both Java scripts on every supported Node line.
+CI runs the Java scripts on every supported Node line.
+
+## Topics
+
+Run `node test/extend/topics.cjs` with the same CE 26.10 JAR and JDK.
+The [Java peer](topics/TopicPeer.java) and [three-channel configuration](topics/server.xml)
+follow [Go #470](https://github.com/oracle/coherence-go-client/pull/470)
+and [Python #587](https://github.com/oracle/coherence-py-client/pull/587).
+Each run uses two isolated loopback clusters in sequence.
+
+1. Exchange wide Java Long values in both directions. Drop the subscriber
+   socket, rejoin the durable group, compare the exact redelivery and commit.
+   Exercise channel order, anonymous delivery, reassignment, old receipts
+   after ownership returns, and cross-session destruction.
+2. Hold a publisher response at a relay until Java confirms one stored
+   message. Cancel the call, open a new publisher and send a distinct
+   successor. Java checks the count, order, commits and empty backlog.
+
+Keeping the two network losses separate avoids depending on overlapping
+disconnect behavior in a single CE 26.10 process. Both runs also check live
+cache access on the original generation and require normal Java exits.
+The scripted suite covers service refusal, malformed results, ownership loss
+on live TCP, backpressure, ambiguous commit and shutdown. No test requires
+the gRPC Topics service.

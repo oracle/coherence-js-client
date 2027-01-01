@@ -5,7 +5,7 @@
  */
 import {
   Aggregators, Extractors, Processors, Filters, event, Session, Options, NamedCache, NamedMap, SessionOptions, ExtendSession,
-  TransportSession, UnsupportedOperationError, UncertainMutationError, PofFrame
+  NamedTopic, Publisher, Subscriber, TransportSession, UnsupportedOperationError, UncertainMutationError, PofFrame
 } from '../../lib'
 
 const direct = { transport: 'extend', address: '127.0.0.1:18845', plaintext: true, format: 'pof' } as const
@@ -22,6 +22,17 @@ async function example (options: SessionOptions) {
     tls: { serverName: 'proxy.example.com' }, proxy: 'SecureProxy', scope: 'tenant', reconnect: true } as const
   const routed = await Session.connect(secure)
   const cancel = new AbortController()
+  const topic: NamedTopic<bigint> = await extend.getTopic('orders', { signal: cancel.signal })
+  const negotiated: number | undefined = extend.capabilities.negotiatedTopics?.topicService
+  await topic.ensureSubscriberGroup('workers')
+  const writer: Publisher<bigint> = await topic.createPublisher({ channel: 1 })
+  const reader: Subscriber<bigint> = await topic.createSubscriber({ group: 'workers' })
+  await writer.publish(9007199254740995n)
+  // @ts-expect-error Payloads must match the topic's value type.
+  await writer.publish('wrong type')
+  const item = await reader.receive({ deadline: Date.now() + 1000 })
+  if (item) await reader.commit(item)
+  await topic.release()
   const handle = routed.getMap<string, bigint>('values')
   await handle.get('key', cancel.signal)
   await handle.set('key', 1n, undefined, cancel.signal)
@@ -90,5 +101,5 @@ async function example (options: SessionOptions) {
   Session.connect({ address: direct.address, plaintext: true, format: 'pof' })
   // @ts-expect-error Typed map keys keep their type.
   map.get(0)
-  return { sessions, resident, matchValue, label, sum, match, generation, endpoint, prior, current, raw, UnsupportedOperationError, UncertainMutationError }
+  return { sessions, negotiated, resident, matchValue, label, sum, match, generation, endpoint, prior, current, raw, UnsupportedOperationError, UncertainMutationError }
 }
