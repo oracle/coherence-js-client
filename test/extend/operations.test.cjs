@@ -5,7 +5,6 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
-
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { Aggregators, Extractors, Filters, InverseComparator, Processors, SafeComparator,

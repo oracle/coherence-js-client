@@ -22,7 +22,7 @@ export interface Route {
   service?: string
   tls?: { serverName: string, context: SecureContext }
   identity?: Buffer
-  keyAssociation?: ExtendSessionOptions['keyAssociation']
+  keyAssociation?: NonNullable<ExtendSessionOptions['keyAssociation']>
   reconnect: boolean
 }
 

@@ -128,8 +128,8 @@ export class Queries<K, V> {
     return {
       get size () { return local ? Promise.resolve(local.length) : read().then(rows => rows.length) },
       async has (value) { return (local ?? await read()).some(row => matches(row, value)) },
-      async clear () { return false },
-      async delete () { return false },
+      clear: () => Promise.resolve(false),
+      delete: () => Promise.resolve(false),
       * [Symbol.iterator] () {
         if (!local) throw new TypeError('Use async iteration for unfiltered Extend collections')
         for (const row of local) yield project(row)

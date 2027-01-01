@@ -80,13 +80,7 @@ export class Peer {
           const { body, used } = reader.read(data)
           data = data.subarray(used)
           if (!body) break
-          const event = protocol.lifecycle(body)
-          if (event) {
-            const handler = this.channels.get(event.id)
-            if (!handler) throw new Error('Unknown Extend lifecycle channel')
-            if (event.kind === 'closed') this.channels.delete(event.id)
-            handler(event.kind)
-          } else {
+          if (!this.dispatchLifecycle(body)) {
             if (!this.receive || answer) throw new Error('Unexpected Extend message')
             answer = body
           }
@@ -95,6 +89,16 @@ export class Peer {
       } catch (err) { this.stop(err) }
     })
     if (socket.destroyed) this.stop()
+  }
+
+  private dispatchLifecycle (body: Buffer): boolean {
+    const event = protocol.lifecycle(body)
+    if (!event) return false
+    const handler = this.channels.get(event.id)
+    if (!handler) throw new Error('Unknown Extend lifecycle channel')
+    if (event.kind === 'closed') this.channels.delete(event.id)
+    handler(event.kind)
+    return true
   }
 
   get stopped (): AbortSignal { return this.closed.signal }

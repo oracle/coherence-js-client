@@ -5,15 +5,15 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
-
 const assert = require('node:assert/strict')
 const { Session, event, pof, Extractors, Filters, Processors, Aggregators, InverseComparator,
   UncertainMutationError } = require('../../lib')
 const { Transfer } = require('../../lib/internal/extend/operations')
 
 class Associated {
+  tenant = 'north'
+
   constructor (id) {
-    this.tenant = 'north'
     this.id = id
   }
 }
@@ -95,10 +95,13 @@ async function operations (session, observer) {
     const predicate = Filters.greater(identity, 1)
     assert.equal(await numbers.aggregate(predicate, Aggregators.count()), 3)
     const restricted = predicate.forKeys(new Set(['a', 'b', 'd']))
-    assert.deepEqual(Array.from(await numbers.keys(restricted)).sort(), ['a', 'b'])
+    const selected = Array.from(await numbers.keys(restricted))
+    assert.equal(selected.length, 2)
+    assert.deepEqual(new Set(selected), new Set(['a', 'b']))
     const matches = []
     await numbers.forEach((v, k) => matches.push(k), restricted)
-    assert.deepEqual(matches.sort(), ['a', 'b'])
+    assert.equal(matches.length, 2)
+    assert.deepEqual(new Set(matches), new Set(['a', 'b']))
     assert.equal((await numbers.invokeAll(restricted, Processors.extract(identity))).size, 2)
     assert.equal(await numbers.aggregate(restricted, Aggregators.count()), 2)
     const entries = await numbers.entries(predicate, new InverseComparator())
@@ -180,7 +183,7 @@ async function pages (cache) {
   }
 }
 
-module.exports = async function (port) {
+module.exports = async function exerciseNativeOperations (port) {
   const session = await Session.connect({
     transport: 'extend', plaintext: true, address: '127.0.0.1:' + port, format: 'pof',
     keyAssociation: key => key instanceof Associated ? key.tenant : null,
