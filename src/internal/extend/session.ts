@@ -13,6 +13,7 @@ import type { NamedTopic, TopicOptions } from '../../named-topic'
 import { PofContext } from '../../pof-context'
 import { extendOperations, ExtendSessionOptions, TransportCapabilities, UnsupportedOperationError } from '../../transport'
 import { createCache, Handle, ExtendCache } from './cache'
+import { NativeTopics } from './topics'
 import { Connection } from './connection'
 import { plainOptions, route } from './route'
 
@@ -37,11 +38,13 @@ function validate (options: ExtendSessionOptions) {
 
 /** Experimental native Extend connection. Use Session.connect. */
 export class ExtendSession extends EventEmitter {
+  private readonly topics: NativeTopics
   private readonly handles = new Map<string, Handle<unknown, unknown>>()
 
   private constructor (readonly options: ReturnType<typeof validate>['config'],
                        private readonly codec: PofContext, private readonly connection: Connection) {
     super()
+    this.topics = new NativeTopics(connection, codec, options.requestTimeoutInMillis)
   }
 
   /** @internal */
@@ -61,6 +64,7 @@ export class ExtendSession extends EventEmitter {
       notify(session, connected ? event.SessionLifecycleEvent.RECONNECTED : event.SessionLifecycleEvent.DISCONNECTED)
     }
     connection.stopped.addEventListener('abort', () => {
+      session.topics.close()
       for (const handle of session.handles.values()) handle.retire()
     }, { once: true })
     void connection.whenClosed.then(() => notify(session, event.SessionLifecycleEvent.CLOSED))
@@ -80,6 +84,7 @@ export class ExtendSession extends EventEmitter {
       transport: this.transport,
       operations: this.closed ? Object.freeze([]) : extendOperations,
       ...this.connection.profile,
+      negotiatedTopics: this.topics.negotiated,
       deployment: 'unknown'
     })
   }
@@ -104,8 +109,8 @@ export class ExtendSession extends EventEmitter {
     return this.getCache<K, V>(name, format)
   }
 
-  getTopic<V> (_name: string, _options?: TopicOptions): Promise<NamedTopic<V>> {
-    return Promise.reject(new UnsupportedOperationError('getTopic'))
+  getTopic<V> (name: string, options?: TopicOptions): Promise<NamedTopic<V>> {
+    return this.topics.get(name, options)
   }
 
   getQueue<V> (name: string, type: QueueType.Deque, options?: QueueOptions): Promise<NamedDeque<V>>

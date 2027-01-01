@@ -36,7 +36,7 @@ export function requireWire (valid: boolean): asserts valid {
 
 // Both the length and channel ID are nonnegative packed Int32s. A prefix
 // may straddle TCP chunks. Reject a sign bit, overflow and nonminimal forms.
-function prefix (bytes: Buffer): [number, number] | undefined {
+export function prefix (bytes: Buffer): [number, number] | undefined {
   let n = 0
   for (let i = 0; i < bytes.length; ++i) {
     const b = bytes[i]
@@ -116,9 +116,11 @@ export function flag (field: Fields[number] | undefined, index: number) {
   return field?.[0] === index && field[1].type === 'Compact' && field[1].value === true
 }
 
+export class Rejected extends Error {}
+
 export function rejection (): never {
   // Never surface the remote exception message, stack or identity.
-  throw new Error('Extend peer rejected the request')
+  throw new Rejected('Extend peer rejected the request')
 }
 
 export function request<T> (channel: number, version: number, type: number, id: bigint, fields: Fields,
@@ -141,7 +143,7 @@ function uuid (): PofValue {
   return { type: 'UserType', typeId: 14, version: 0, fields }
 }
 
-function checkUUID (v: PofValue) {
+export function checkUUID (v: PofValue) {
   requireWire(v.type === 'UserType' && v.typeId === 14 && v.version === 0)
   // Zero-valued words can be omitted by the Java writer.
   requireWire(v.fields[0]?.[0] === 0 && v.fields[0][1].type === 'Long')
@@ -178,12 +180,14 @@ function redirect (fields: Fields): Endpoint[] {
   return list.value.map(endpoint)
 }
 
-export function openConnection (id: bigint, route?: Route, discovery = false, redirected = false):
+export type Profile = 'cache' | 'topic'
+export function openConnection (id: bigint, route?: Route, discovery = false, redirected = false, profile: Profile = 'cache'):
 Request<Endpoint[] | undefined> {
   const range = (name: string, v: number): [PofValue, PofValue] =>
     [str(name + 'Protocol'), { type: 'int[]', value: [v, v] }]
   const protocols: PofValue = { type: 'Map', value: [range('Messaging', messaging)] }
   if (discovery) protocols.value.push(range('NameService', 1))
+  else if (profile === 'topic') protocols.value.push(range('TopicService', 1), range('NamedTopic', 1))
   else protocols.value.push(range('CacheService', service), range('NamedCache', cache))
   const fields: Fields = [[0, long(id)], [1, uuid()], [2, int(5)], [3, protocols]]
   if (!discovery) fields.push(...identity(4, route?.identity))
@@ -215,8 +219,11 @@ function channelId (value: PofValue): number {
   return value.value
 }
 
-export const openService = (id: bigint, token?: Buffer) => request(0, messaging, 11, id,
-  [[1, str('CacheServiceProtocol')], [2, str('CacheServiceProxy')], ...identity(3, token)], channelId, 12)
+export function openService (id: bigint, token?: Buffer, profile: Profile = 'cache') {
+  const service = profile === 'topic' ? 'TopicService' : 'CacheService'
+  return request(0, messaging, 11, id,
+    [[1, str(service + 'Protocol')], [2, str(service + 'Proxy')], ...identity(3, token)], channelId, 12)
+}
 
 export const openDirectory = (id: bigint) => request(0, messaging, 11, id,
   [[1, str('NameServiceProtocol')], [2, str('NameService')]], channelId, 12)

@@ -68,6 +68,7 @@ export class Peer {
   // A close or truncate can trail release or an acknowledged destroy.
   // Keep only recent channel IDs on this peer, never handles or callbacks.
   private readonly retired = new Set<number>()
+  private topicNotice?: (body: Buffer) => boolean
   private receive?: (data: Buffer) => () => void
   readonly endpoint: string
 
@@ -95,6 +96,7 @@ export class Peer {
   }
 
   private dispatchLifecycle (body: Buffer): boolean {
+    if (this.topicNotice) return this.topicNotice(body)
     const event = protocol.lifecycle(body)
     if (!event) return false
     const handler = this.channels.get(event.id)
@@ -119,9 +121,10 @@ export class Peer {
     this.socket.destroy()
   }
 
-  static async connect (route: Route, limit: AbortSignal, track: Track): Promise<Peer> {
+  static async connect (route: Route, limit: AbortSignal, track: Track,
+                        profile: protocol.Profile = 'cache'): Promise<Peer> {
     const target = route.cluster ? await Peer.discover(route, limit, track) : route.address
-    const result = await Peer.open(route, target, false, limit, track)
+    const result = await Peer.open(route, target, false, limit, track, profile)
     if (result instanceof Peer) return result
     // Validate the entire list before dialing. Only a TCP dial failure can
     // advance the list, never a second redirect or TLS/protocol refusal.
@@ -133,7 +136,7 @@ export class Peer {
     }
     for (const candidate of result) {
       try {
-        const peer = await Peer.open(route, candidate, true, limit, track)
+        const peer = await Peer.open(route, candidate, true, limit, track, profile)
         if (peer instanceof Peer) return peer
         throw new Error('Recursive Extend redirect')
       } catch (err) {
@@ -154,16 +157,17 @@ export class Peer {
     }
   }
 
-  private static async open (route: Route, target: Endpoint, redirected: boolean, limit: AbortSignal, track: Track) {
+  private static async open (route: Route, target: Endpoint, redirected: boolean,
+                             limit: AbortSignal, track: Track, profile: protocol.Profile) {
     checked(target, !!route.tls)
     const peer = new Peer(await dial(target, route.tls, limit, track), target.subport)
     try {
-      const redirect = await peer.exchange(protocol.openConnection(++peer.next, route, false, redirected), limit)
+      const redirect = await peer.exchange(protocol.openConnection(++peer.next, route, false, redirected, profile), limit)
       if (redirect) {
         peer.stop()
         return redirect
       }
-      peer.service = await peer.exchange(protocol.openService(++peer.next, route.identity), limit)
+      peer.service = await peer.exchange(protocol.openService(++peer.next, route.identity, profile), limit)
       return peer
     } catch (err) {
       peer.stop(err)
@@ -201,6 +205,26 @@ export class Peer {
       this.receive = undefined
       limit.removeEventListener('abort', cancel)
     }
+  }
+
+  // A Topics peer owns one dedicated channel in addition to its service.
+  // Install the handler inside the ACK parser, before the next frame.
+  async acquireTopic<T extends { id: number }> (
+    ensure: (ch: number, id: bigint) => protocol.Request<T>,
+    notify: (channel: number, body: Buffer) => boolean, limit: AbortSignal, token?: Buffer
+  ) {
+    const info = await this.call(this.service, ensure, limit, false)
+    protocol.requireWire(info.id !== this.service)
+    const accept = protocol.acceptChannel(++this.next, info.id, token)
+    await this.exchange({
+      bytes: accept.bytes,
+      read: body => {
+        accept.read(body)
+        this.topicNotice = frame => notify(info.id, frame)
+      }
+    }, limit)
+    this.stopped.throwIfAborted()
+    return { info, service: this.service }
   }
 
   async acquire (name: string, limit: AbortSignal, event: (notice: protocol.Notification) => void, token?: Buffer): Promise<number> {

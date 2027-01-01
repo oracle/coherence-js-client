@@ -6,6 +6,7 @@
  */
 
 import type { Socket } from 'node:net'
+import { UnsupportedOperationError } from '../../transport'
 import { Peer } from './peer'
 import { checked, type Route } from './route'
 import { Keys } from './keys'
@@ -109,6 +110,25 @@ export class Connection {
     this.current?.stop(cause)
     for (const socket of this.sockets) socket.destroy()
     this.settle()
+  }
+
+  // Discovery, trust and identity policy are shared. Protocols, pending
+  // requests, socket lifetime and failures are independent of the cache peer.
+  async topic<T extends { id: number }> (ensure: Command<T>, notify: (channel: number, body: Buffer) => boolean,
+                                        signal: AbortSignal) {
+    const limit = AbortSignal.any([this.stopped, signal])
+    const peer = await Peer.connect(this.#route, limit, this.track, 'topic').catch(error => {
+      if (error instanceof protocol.Rejected) throw new UnsupportedOperationError('getTopic on this proxy')
+      throw error
+    })
+    try {
+      const accepted = await peer.acquireTopic(ensure, notify, limit, this.#route.identity)
+      limit.throwIfAborted()
+      return { peer, ...accepted }
+    } catch (error) {
+      peer.stop(error)
+      throw error
+    }
   }
 
   private async connect (limit: AbortSignal) {

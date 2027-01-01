@@ -293,7 +293,10 @@ test('unsupported paths, formats and lossy targets fail before cache acquisition
     'entryPager', 'keyPager', 'valuePager']) {
     assert.throws(() => cache[method](), e => e instanceof unsupported && e.operation === method)
   }
-  for (const method of ['getTopic', 'getQueue', 'getDeque']) await assert.rejects(session[method](), unsupported)
+  assert.ok(session.capabilities.operations.includes('getTopic'))
+  assert.equal(session.capabilities.negotiatedTopics, undefined)
+  await assert.rejects(session.getTopic(''), TypeError)
+  for (const method of ['getQueue', 'getDeque']) await assert.rejects(session[method](), unsupported)
   for (const method of ['near', 'encoded.near', 'view', 'keyView', 'extractedView', 'projectedView',
     'writableView', 'listenProjected', 'addMapListener', 'removeMapListener']) {
     assert.ok(session.capabilities.operations.includes(method))

@@ -85,6 +85,8 @@ export interface TransportCapabilities {
   /** Present only for a live native connection. */
   readonly generation?: number
   readonly endpoint?: string
+  /** Available only while a separately negotiated native topic is live. */
+  readonly negotiatedTopics?: Readonly<{ messaging: number, topicService: number, namedTopic: number }>
   readonly negotiated?: Readonly<{ messaging: number, cacheService: number, namedCache: number }>
 }
 
@@ -101,7 +103,7 @@ export const basicOperations: readonly TransportOperation[] = Object.freeze([
 ])
 
 export const extendOperations: readonly TransportOperation[] = Object.freeze([
-  ...basicOperations, 'size', 'empty', 'hasEntry', 'hasValue', 'clear', 'truncate', 'destroy',
+  ...basicOperations, 'getTopic', 'size', 'empty', 'hasEntry', 'hasValue', 'clear', 'truncate', 'destroy',
   'getAll', 'setAll', 'encoded.getAll', 'encoded.setAll', 'setWithExpiry', 'setIfAbsent',
   'replace', 'replaceMapping', 'removeMapping', 'invoke', 'invokeAll', 'aggregate', 'addIndex', 'removeIndex',
   'entries', 'keys', 'values', 'forEach', 'streamEntries', 'streamKeys', 'streamValues',

@@ -2,12 +2,13 @@
 
 The JavaScript Client for Oracle Coherence lets Node applications access
 caches, queues and topics in a Coherence cluster over gRPC. This source tree
-also includes an [experimental native Extend cache connection](#choosing-a-session-transport)
+also includes an [experimental native Extend connection for caches and topics](#choosing-a-session-transport)
 for a POF proxy over TLS or an explicit loopback connection.
 
 ### Features
 * Familiar `Map`-like interface for manipulating entries
 * [FIFO and paged queues](#queues), [deques](#double-ended-queues) and [topics](#topic-publishers) over gRPC v1 with JSON or [POF](#pof-messaging)
+* [Native Extend Topics](#native-extend-topics) with POF, publisher channels, durable groups and manual commits
 * [Near caches](#near-caches) for repeated single-key and bulk reads
 * [Read-only Continuous Query Caches](#continuous-query-caches) for local reads of a filtered result
 * Cluster-side querying, aggregation and [continuous aggregation](#continuous-aggregation) of map entries
@@ -230,7 +231,7 @@ only. Native point reads, writes and invocations accept a final optional `AbortS
 `cache.set(key, value, undefined, signal)` and `cache.encoded().get(key, signal)`.
 Closing the session cancels pending work and retires all handles.
 
-By default, losing a connection closes the session. With `reconnect: true`,
+By default, losing the cache connection closes the session. With `reconnect: true`,
 a detected loss clears the negotiated capabilities and triggers
 `SessionLifecycleEvent.DISCONNECTED`. A subsequent operation can discover a
 new endpoint and open a new connection. Successful negotiation triggers
@@ -320,7 +321,7 @@ physical connection. [Local readers and views](VIEWS.md) discard untrusted
 state. Use `await view.whenReady()` for a rebuilt image. Neither missed
 events nor uncertain writes are replayed.
 
-`ready`, numbered pagers, continuous aggregation, queues and topics remain
+`ready`, numbered pagers, continuous aggregation and queues remain
 unsupported on Extend and fail locally.
 A lost or malformed reply retires the connection. A dispatched mutation
 without confirmation rejects with `UncertainMutationError`, even when
@@ -538,9 +539,72 @@ applied on the server. Check the outcome before issuing another mutation.
 use `getDeque` again for a new handle. A peer destroy moves new acquisitions
 to a fresh stream and leaves other active queues on their original stream.
 
+### Native Extend Topics
+
+On an explicit Extend session, use the same `NamedTopic`, `Publisher` and
+`Subscriber` interfaces with POF. The following example assumes a local
+POF proxy with Topics enabled and a new durable group.
+
+```js
+import { Session } from '@oracle/coherence'
+
+const session = await Session.connect({
+  transport: 'extend', format: 'pof', address: '127.0.0.1:10001', plaintext: true
+})
+try {
+  const topic = await session.getTopic('orders')
+  await topic.ensureSubscriberGroup('dispatch')
+  const publisher = await topic.createPublisher({ channel: 0 })
+  const result = await publisher.publish(9007199254740993n)
+  if (!result.successful) throw new Error('Check publication outcome')
+  await publisher.close()
+  const reader = await topic.createSubscriber({ group: 'dispatch' })
+  const row = await reader.receive({ signal: AbortSignal.timeout(5000) })
+  if (row) {
+    console.log(row.value, row.channel, row.position)
+    const commit = await reader.commit(row)
+    if (!commit.successful) throw new Error(commit.status)
+  }
+  await topic.release()
+} finally {
+  await session.close()
+}
+```
+
+- The [stock CE 26.10 test](test/extend/README.md#topics) negotiates
+  Messaging 3, TopicService 1 and NamedTopic 1 on a separate connection
+  per topic, publisher and subscriber. Each uses the session's route and
+  security settings. A proxy can reject Topics while caches remain usable.
+  `session.capabilities.negotiatedTopics` reports these versions while the
+  session owns a live topic. No provider or format fallback occurs.
+- Choose a channel at creation or per publish. Confirmed positions are
+  channel-specific. A full or retry response can leave an unreported
+  suffix. An invalid result, including a missing or inconsistent position,
+  cannot confirm a batch. The client never splits or resends it.
+  Send at most 65,536 non-null values, within the publisher's
+  `maxBatchSize` and the 16 MiB frame limit.
+- Create durable groups before publishing. Omit `group` for an anonymous
+  subscriber. Use `completeOnEmpty: true` for a single poll. Otherwise
+  the client polls again only after a confirmed empty reply. Request up
+  to 65,536 values per receive. The session request timeout bounds each
+  operation, including queueing and empty polls. A signal or absolute
+  deadline can shorten that budget.
+- Commit the original element on the subscriber that received it. Losing
+  ownership or a connector disconnect revokes earlier receipts even if the
+  same channel returns on the same socket. Process in channel order and
+  expect redelivery of uncommitted messages. The simple subscriber supports
+  explicit heartbeats and assignment checks. Seek, peek, head and tail
+  queries, filters and transforms are outside this profile.
+- Reopen a lost child explicitly on a live topic. If the topic itself is
+  retired, call `getTopic` again. Cache reconnect never transfers topic
+  calls or receipts. A dispatched publish or commit with no reliable
+  confirmation raises `UncertainMutationError`. Reconcile before taking
+  further action. `release()` closes the local topic and all its children.
+  A destroy notification can arrive before the destroy request finishes.
+
 ### Topic publishers
 
-Use `session.getTopic(name)` with a proxy that supports gRPC v1 TopicService.
+For gRPC, use `session.getTopic(name)` with a proxy that supports gRPC v1 TopicService.
 The Java interoperability tests cover CE 15.1.1-0-6, 26.1, 26.10 and
 27.01-SNAPSHOT. CE 14.1.2-0-10 rejects topic negotiation with
 `FAILED_PRECONDITION`. Caches and queues remain usable on that session.
@@ -587,7 +651,7 @@ try {
   suffix. `acceptedCount` is the server's count, which can include error slots.
   `confirmedCount` counts positions. `topicFull` and `remainingCapacity`
   report backpressure. An unreported value has no confirmed outcome.
-- Send 1 to 65,536 non-null values per batch. The publisher admits up
+- Send 1 to 65,536 non-null values per batch. The gRPC publisher admits up
   to 256 outstanding calls and 16 MiB of encoded payloads, subject to
   transport limits. `maxBatchSize` is the server's byte-size hint.
   The client never splits or retries a batch. Cancellation, a deadline,
@@ -638,7 +702,7 @@ try {
 ```
 
 - `receive()` waits for one element. `receiveBatch(maxMessages)` waits for up
-  to a positive signed 32-bit count and can return a smaller batch spanning
+  to a positive signed 32-bit count on gRPC and can return a smaller batch spanning
   channels. Set `completeOnEmpty: true` when creating the subscriber to poll.
   Empty polls return `null` or `[]`. Blocking reads recheck confirmed emptiness
   under one deadline. Values such as `false`, `0` and `''` are deliveries.
