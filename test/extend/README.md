@@ -105,7 +105,10 @@ The test also exercises expiry, mapping comparisons, selected and associated
 filters, nested aggregators, local tie ordering and ordered indexes. Two
 sessions witness the truncate marker. A subsequent destroy returns true to
 the initiator and closes the sibling cache channel. The sibling session
-must still read another cache.
+must still read another cache. Each connection remembers its most recent
+1024 retired channel IDs to isolate delayed lifecycle notifications. A new
+acceptance of the same ID takes effect at the acknowledgement, even when
+the next notification shares that TCP packet. Unknown channels still fail.
 
 The native profile requires POF for both message and application data.
 JSON support would require a compatible proxy, explicit payload selection

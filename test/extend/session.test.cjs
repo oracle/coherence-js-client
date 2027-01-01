@@ -34,19 +34,26 @@ async function connect (t, open = port => Session.connect(options(port))) {
   const opening = open(server.address().port)
   const [peer] = await incoming
   const stream = peer[Symbol.asyncIterator]()
+  const reader = new FrameReader()
+  let pending = Buffer.alloc(0)
   const request = async () => {
-    const reader = new FrameReader()
     for (;;) {
-      const { value, done } = await stream.next()
-      assert.equal(done, false)
-      const body = reader.push(value)
+      if (!pending.length) {
+        const { value, done } = await stream.next()
+        assert.equal(done, false)
+        pending = value
+      }
+      const { body, used } = reader.read(pending)
+      pending = pending.subarray(used)
       if (body) return body.toString('hex')
     }
   }
-  const send = data => {
-    const body = Buffer.from(data, 'hex')
-    assert.ok(body.length < 64)
-    peer.write(Buffer.concat([Buffer.of(body.length), body]))
+  const send = (...frames) => {
+    peer.write(Buffer.concat(frames.map(data => {
+      const body = Buffer.from(data, 'hex')
+      assert.ok(body.length < 64)
+      return Buffer.concat([Buffer.of(body.length), body])
+    })))
   }
   let session
   t.after(async () => {
@@ -466,4 +473,64 @@ test('the public request timeout covers a held response and settles all handles'
   await Promise.all([pending, queued, ended])
   assert.ok(cache.released)
   assert.equal(await session.waitUntilClosed(), true)
+})
+
+const closeSeven = '001404004107016440'
+const truncateSeven = '070d0a004100026403640464076140'
+
+for (const action of ['release', 'destroy']) {
+  test('late notification after ' + action + ' stays on its retired channel until reuse', async t => {
+    const script = await connect(t)
+    const { session, request, send } = script
+    const old = session.getCache('test')
+    const initial = old.get('k')
+    await accept(script)
+    assert.equal(await request(), '07150a0042050157014c080d95b81d154e016b40')
+    send('07000a004205035b0040')
+    await initial
+    const retiring = old[action]()
+    assert.equal(await request(), '00140300410740')
+    const destroy = action === 'destroy'
+    if (destroy) {
+      assert.equal(await request(), '090201004206014e047465737440')
+      send('090001004206034a0140')
+    }
+    await retiring
+    assert.equal(old.destroyed, destroy)
+    const fresh = session.getCache('next')
+    const notices = []
+    fresh.on(event.MapLifecycleEvent.TRUNCATED, name => notices.push(name))
+    const result = fresh.has('k')
+    const sequence = destroy ? 7 : 6
+    assert.equal(await request(), '09010100420' + sequence + '014e046e65787440')
+    send(destroy ? closeSeven : truncateSeven,
+      '09000100420' + sequence + '034e1c' + Buffer.from('channel:7#NamedCacheProtocol').toString('hex') + '40')
+    assert.equal(await request(), '000d0300420' + (sequence + 1) + '01410740')
+    // A fresh notification can follow the acceptance in the same TCP chunk.
+    send('000e0400420' + (sequence + 1) + '03410740', truncateSeven)
+    assert.equal(await request(), '07150a00420' + (sequence + 2) + '0157014c080d95b81d154e016b40')
+    send('07000a00420' + (sequence + 2) + '035b0040')
+    assert.equal(await result, false)
+    assert.deepEqual(notices, ['next'])
+    assert.equal(fresh.active, true)
+    assert.equal(session.closed, false)
+  })
+}
+
+test('a close on a never-issued channel still fails the pending request', async t => {
+  const { session, request, send } = await connect(t)
+  const pending = assert.rejects(session.getCache('test').has('k'), /Unknown Extend lifecycle channel/)
+  await request()
+  send(closeSeven)
+  await pending
+  assert.equal(session.closed, true)
+})
+
+test('a second reply in one chunk cannot complete an operation successfully', async t => {
+  const { session, handle, request, send } = await setup(t)
+  const pending = assert.rejects(handle.lookup('k'), /Unexpected Extend message/)
+  assert.equal(await request(), read)
+  send(missing, missing)
+  await pending
+  assert.equal(session.stopped.aborted, true)
 })
