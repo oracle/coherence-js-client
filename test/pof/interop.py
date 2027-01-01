@@ -210,6 +210,7 @@ def conformance_tests(core, env, deps):
     files.append("test/pof/nested-numeric-live-tests.js")
     files.append("test/pof/empty-processor-map-live-tests.js")
     files.append("test/pof/versioned-values-live-tests.js")
+    files.append("test/pof/json-target-live-tests.js")
     files.append("test/pof/required-extractor-live-tests.js")
     files.append("test/pof/reducer-key-live-tests.js")
     files.append("test/pof/aggregate-values-live-tests.js")

@@ -1314,6 +1314,11 @@ is the processor's update operand. It leaves selected entries unchanged, while o
 steps in a composite processor still execute. It does not replace the invocation's
 key or filter selector.
 
+For JSON, the client checks each embedded map against its original ordered keys
+when encoding the request. A value encoder or `toJSON` method that changes,
+drops or duplicates a target causes the invocation to fail before dispatch or
+near-cache invalidation. Separate processors can update the same key.
+
 JSON versioned writes reject missing or null proposals before dispatch, including
 values omitted or replaced with null by a getter, type handler or `toJSON`.
 Every proposal in `versionedPutAll` is checked, including nested processors.

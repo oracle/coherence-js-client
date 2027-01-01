@@ -52,11 +52,12 @@ function categoryOf (type: string, role: Kind): string {
   }
 }
 
-/** @internal Validate the encoded control, after handlers, getters and toJSON. */
-export function validateJsonControl (kind: ControlKind, bytes: Buffer, query = false): void {
+/** @internal Validate the encoded control, after handlers, getters and toJSON. Return the number of embedded write maps. */
+export function validateJsonControl (kind: ControlKind, bytes: Buffer, query = false): number {
   const value: unknown = JSON.parse(bytes.subarray(1).toString('utf8'))
   // A comparator is optional in index and ordering definitions.
-  if (kind === 'comparator' && value === null) return
+  if (kind === 'comparator' && value === null) return 0
+  let maps = 0
   const pending: Pending[] = [{ value, kind: kind === 'recordFilter' ? 'filter' : kind, depth: 0 }]
   let remaining = 100000
   while (pending.length) {
@@ -149,7 +150,6 @@ export function validateJsonControl (kind: ControlKind, bytes: Buffer, query = f
         children('comparators', 'comparator', false)
         break
       case 'processor.ConditionalPut':
-      case 'processor.ConditionalPutAll':
       case 'processor.ConditionalRemove':
         child('filter', 'filter')
         break
@@ -166,15 +166,19 @@ export function validateJsonControl (kind: ControlKind, bytes: Buffer, query = f
       case 'processor.VersionedPut':
         if (node.value == null) throw new TypeError('Missing JSON versioned-write proposal')
         break
+      case 'processor.ConditionalPutAll':
       case 'processor.VersionedPutAll': {
+        maps++
+        const versioned = type === 'processor.VersionedPutAll'
+        if (!versioned) child('filter', 'filter')
         const holder = node.entries as { entries?: unknown } | null | undefined
         const rows = holder?.entries
-        if (!Array.isArray(rows)) throw new TypeError('Invalid JSON versioned-write map')
+        if (!Array.isArray(rows)) throw new TypeError(versioned ? 'Invalid JSON versioned-write map' : 'Invalid JSON bulk target map')
         if (rows.length > remaining) throw new RangeError('JSON control limit exceeded')
         remaining -= rows.length
         for (const row of rows) {
-          if (!row || typeof row !== 'object' || Array.isArray(row) || row.value == null) {
-            throw new TypeError('Missing JSON versioned-write proposal')
+          if (!row || typeof row !== 'object' || Array.isArray(row) || (versioned && row.value == null)) {
+            throw new TypeError(versioned ? 'Missing JSON versioned-write proposal' : 'Invalid JSON bulk target')
           }
         }
         break
@@ -238,4 +242,5 @@ export function validateJsonControl (kind: ControlKind, bytes: Buffer, query = f
     // Custom controls remain opaque. Application operands are never traversed
     // as controls, even when a stored value happens to contain an @class field.
   }
+  return maps
 }

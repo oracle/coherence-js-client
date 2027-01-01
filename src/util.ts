@@ -11,6 +11,7 @@ import { extractor } from './extractors'
 import { filter } from './filters'
 import { checkNumber, JsonIntegerKey, reviveKeyNumber } from './json-key'
 import { deserializeKey, serializeKey, validateJsonKey } from './key-identity'
+import { JsonBulkTargets } from './json-bulk-targets'
 import { validateJsonControl } from './json-control'
 import { isDeepStrictEqual } from 'node:util'
 import { BinaryQuantIndex } from './vectors'
@@ -1496,19 +1497,21 @@ export namespace util {
 
     /** @internal Validate embedded keys too, even in a nested filter or processor. */
     serializeControl (kind: ControlKind, control: unknown, query = false): Buffer {
-      const bytes = this.encode(control, (name, value) => {
+      const targets = kind === 'processor' ? new JsonBulkTargets(this, control) : undefined
+      const serializer = this
+      const bytes = this.encode(control, function (this: object, name, value) {
         // InKeySetFilter.toJSON has already converted the Set to an array.
         const type = value?.['@class']
         if (type === 'filter.InKeySetFilter' || type === 'util.filter.InKeySetFilter') {
-          const encode = batchKeyEncoder(this)
+          const encode = batchKeyEncoder(serializer)
           for (const key of value.keys) encode(key)
-        } else if (type === 'processor.ConditionalPutAll' || type === 'processor.VersionedPutAll') {
-          const encode = batchKeyEncoder(this)
-          for (const { key } of value.entries.entries) encode(key)
         }
-        return this._replace(name, value)
+        const replaced = serializer._replace(name, value)
+        targets?.observe(this, name, replaced)
+        return replaced
       })
-      validateJsonControl(kind, bytes, query)
+      const maps = validateJsonControl(kind, bytes, query)
+      targets?.verify(bytes, maps)
       return bytes
     }
 
