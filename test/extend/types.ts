@@ -4,7 +4,7 @@
  * https://oss.oracle.com/licenses/upl.
  */
 import {
-  Session, Options, NamedCache, NamedMap, SessionOptions, ExtendSession,
+  Aggregators, Extractors, Processors, Session, Options, NamedCache, NamedMap, SessionOptions, ExtendSession,
   TransportSession, UnsupportedOperationError, UncertainMutationError, PofFrame
 } from '../../lib'
 
@@ -26,6 +26,18 @@ async function example (options: SessionOptions) {
   await handle.get('key', cancel.signal)
   await handle.set('key', 1n, undefined, cancel.signal)
   await handle.encoded().get('key', cancel.signal)
+  await Session.connect({ ...direct, keyAssociation: key => key instanceof Uint8Array ? key[0] : null })
+  // @ts-expect-error Extended key routing does not apply to gRPC.
+  Session.connect({ transport: 'grpc', keyAssociation: () => 'tenant' })
+  const batch: Map<string, bigint> = await handle.getAll(['a'], cancel.signal)
+  await handle.setAll(batch, 1000, cancel.signal)
+  const frames: Map<string, PofFrame> = await handle.encoded().getAll(['a'], cancel.signal)
+  await handle.encoded().setAll(frames, -1, cancel.signal)
+  const sum: bigint | null = await handle.aggregate(Aggregators.longSum(Extractors.identity()))
+  const match: boolean = await handle.replaceMapping('a', 1n, 2n, cancel.signal)
+  await handle.invokeAll(['a'], Processors.extract(), cancel.signal)
+  // @ts-expect-error Bulk operations preserve the cache key type.
+  await handle.setAll(new Map([[3, 5n]]))
   const generation: number | undefined = routed.capabilities.generation
   const endpoint: string | undefined = routed.capabilities.endpoint
   // @ts-expect-error Opaque identities require TLS.
@@ -68,5 +80,5 @@ async function example (options: SessionOptions) {
   Session.connect({ address: direct.address, plaintext: true, format: 'pof' })
   // @ts-expect-error Typed map keys keep their type.
   map.get(0)
-  return { sessions, generation, endpoint, prior, current, raw, UnsupportedOperationError, UncertainMutationError }
+  return { sessions, sum, match, generation, endpoint, prior, current, raw, UnsupportedOperationError, UncertainMutationError }
 }

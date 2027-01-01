@@ -68,8 +68,8 @@ async function exercise (port) {
     assert.equal(await raw.get('missing'), null)
     assert.deepEqual((await raw.get('nullable')).toBuffer(), pof.encode(null).toBuffer())
     assert.deepEqual((await raw.get('zero')).toBuffer(), pof.encode(0).toBuffer())
-    await assert.rejects(a.set('zero', 7, 1), UnsupportedOperationError)
-    await assert.rejects(a.destroy(), UnsupportedOperationError)
+    await assert.rejects(a.set('zero', 7, -2), RangeError)
+    await assert.rejects(a.ready, UnsupportedOperationError)
     assert.equal(await a.get('zero'), 0)
     assert.equal(await a.set('temp', false), null)
     assert.equal(await a.set('temp', ''), false)
@@ -156,6 +156,7 @@ async function run (classes) {
   try {
     assert.equal((await lines.next()).value, 'READY')
     const expected = await exercise(proxy)
+    await require('./operations.cjs')(proxy)
     peer.stdin.end(expected + '\n')
     assert.equal((await lines.next()).value, 'VERIFIED')
     assert.deepEqual(await closed, [0, null])

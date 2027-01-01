@@ -8,16 +8,23 @@
 import type { Socket } from 'node:net'
 import { Peer } from './peer'
 import { checked, type Route } from './route'
-import { serializeKey } from '../../key-identity'
+import { Keys } from './keys'
 import { PofContext } from '../../pof-context'
 import { PofFrame } from '../../pof-frame'
 import * as protocol from './protocol'
 export { UncertainMutationError } from './peer'
 
+export type Command<T> = (channel: number, id: bigint) => protocol.Request<T>
+export type Send = <T>(command: Command<T>, mutation?: boolean) => Promise<T>
 export interface CacheChannel {
+  keys: Keys
+  check (): void
+  lifecycle?: (kind: 'closed' | 'truncate' | 'destroy') => void
+  execute<T> (action: (send: Send, limit: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T>
+  destroy (signal?: AbortSignal): Promise<void>
   /** Absence is undefined. A stored null is a complete POF frame. */
   lookup (key: unknown, signal?: AbortSignal): Promise<PofFrame | undefined>
-  put (key: unknown, value: () => PofFrame, signal?: AbortSignal): Promise<PofFrame | null>
+  put (key: unknown, value: () => PofFrame, signal?: AbortSignal, ttl?: number): Promise<PofFrame | null>
   remove (key: unknown, signal?: AbortSignal): Promise<PofFrame | null>
   release (signal?: AbortSignal): Promise<void>
 }
@@ -156,31 +163,58 @@ export class Connection {
       this.closed.signal.throwIfAborted()
       if (released) throw new Error('Extend cache released')
     }
-    const call = async <T>(key: unknown, signal: AbortSignal | undefined, mutation: boolean,
-                           prepare: (bytes: Buffer) => (channel: number, seq: bigint) => protocol.Request<T>) => {
-      check()
-      signal?.throwIfAborted()
-      // Capture the target before running value encoders or waiting for I/O.
-      const build = prepare(serializeKey(this.codec, key))
-      return this.run(signal, async limit => {
+    const keys = new Keys(this.codec, this.#route.keyAssociation)
+    // A full transfer owns a single queue slot, deadline and peer. A cookie
+    // never crosses a channel boundary, even if a later generation reuses IDs.
+    const execute = <T>(action: (send: Send, limit: AbortSignal) => Promise<T>, signal?: AbortSignal) =>
+      this.run(signal, async limit => {
         check()
         const peer = await this.connect(limit)
         if (binding?.generation !== this.generation) {
-          const id = await peer.acquire(name, limit, this.#route.identity)
-          binding = { generation: this.generation, id }
+          const generation = this.generation
+          const id = await peer.acquire(name, limit, kind => {
+            if (this.current !== peer || released) return
+            if (kind === 'closed') released = true
+            handle.lifecycle?.(kind)
+          }, this.#route.identity)
+          binding = { generation, id }
         }
-        return peer.call(binding.id, build, limit, mutation)
+        const { id } = binding
+        return action((build, mutation = false) => {
+          check()
+          return peer.call(id, build, limit, mutation)
+        }, limit)
       })
-    }
     const handle: CacheChannel = {
-      lookup: (key, signal) => call(key, signal, false, k => (ch, seq) => protocol.lookup(ch, seq, k)),
-      put: (key, value, signal) => call(key, signal, true, k => {
-        const frame = value()
-        if (!(frame instanceof PofFrame)) throw new TypeError('Expected a POF frame')
-        const bytes = frame.toBuffer()
-        return (ch, seq) => protocol.put(ch, seq, k, bytes)
+      keys, execute, check,
+      lookup: async (key, signal) => {
+        check()
+        signal?.throwIfAborted()
+        const target = keys.freeze(key)
+        return execute(send => send((ch, seq) => protocol.lookup(ch, seq, target.routed)), signal)
+      },
+      put: async (key, value, signal, ttl) => {
+        check()
+        signal?.throwIfAborted()
+        const target = keys.freeze(key)
+        const bytes = PofFrame.prototype.toBuffer.call(value())
+        return execute(send => send((ch, seq) => protocol.put(ch, seq, target.routed, bytes, ttl), true), signal)
+      },
+      remove: async (key, signal) => {
+        check()
+        signal?.throwIfAborted()
+        const target = keys.freeze(key)
+        return execute(send => send((ch, seq) => protocol.remove(ch, seq, target.routed), true), signal)
+      },
+      destroy: signal => this.run(signal, async limit => {
+        check()
+        const peer = await this.connect(limit)
+        if (binding?.generation === this.generation) await peer.release(binding.id, limit)
+        binding = undefined
+        await peer.destroy(name, limit)
+        released = true
+        handle.lifecycle?.('destroy')
       }),
-      remove: (key, signal) => call(key, signal, true, k => (ch, seq) => protocol.remove(ch, seq, k)),
       release: signal => this.run(signal, async limit => {
         if (released) return
         if (binding?.generation === this.generation) await this.current?.release(binding.id, limit)
@@ -188,6 +222,6 @@ export class Connection {
         released = true
       })
     }
-    return Object.freeze(handle)
+    return handle
   }
 }

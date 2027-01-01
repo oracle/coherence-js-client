@@ -5,6 +5,7 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
+import { canonical } from './keys'
 import { randomBytes } from 'node:crypto'
 import { PofSerializer, PofValue } from '../../pof'
 import type { Endpoint, Route } from './route'
@@ -14,21 +15,21 @@ import { PofFrame } from '../../pof-frame'
 // Protocol messages are sparse, unframed POF records. Their type IDs belong
 // to a channel's message factory, never to the application's POF registry.
 export const maxFrame = 16 * 1024 * 1024
-const wire = new PofSerializer({ maxBytes: maxFrame, maxDepth: 8, maxElements: 128 })
+const wire = new PofSerializer({ maxBytes: maxFrame, maxDepth: 68, maxElements: 1 << 20 })
 // Redirects can include a bounded stack of portable exception strings.
 const handshake = new PofSerializer({ maxBytes: maxFrame, maxDepth: 8, maxElements: 2048 })
 const messaging = 3
 const service = 1
 const cache = 10
 export const versions = Object.freeze({ messaging, cacheService: service, namedCache: cache })
-type Fields = [number, PofValue][]
+export type Fields = [number, PofValue][]
 const int = (value: number): PofValue => ({ type: 'Integer', value })
 const long = (value: bigint): PofValue => ({ type: 'Long', value })
 const str = (value: string): PofValue => ({ type: 'String', value })
-const binary = (value: Buffer): PofValue => ({ type: 'Binary', value })
+export const binary = (value: Buffer): PofValue => ({ type: 'Binary', value })
 const packed = (n: number) => wire.serializeRaw(int(n)).subarray(1)
 
-function requireWire (valid: boolean): asserts valid {
+export function requireWire (valid: boolean): asserts valid {
   if (!valid) throw new Error('Invalid Extend response')
 }
 
@@ -49,7 +50,7 @@ function prefix (bytes: Buffer): [number, number] | undefined {
   return undefined
 }
 
-/** Exactly one reply is outstanding. No unsolicited messages in this profile. */
+/** A socket may split or coalesce lifecycle notifications and replies. */
 export class FrameReader {
   private readonly header = Buffer.alloc(5)
   private used = 0
@@ -57,6 +58,12 @@ export class FrameReader {
   private offset = 0
 
   push (bytes: Buffer): Buffer | undefined {
+    const result = this.read(bytes)
+    requireWire(result.used === bytes.length)
+    return result.body
+  }
+
+  read (bytes: Buffer): { used: number, body?: Buffer } {
     let pos = 0
     while (!this.body && pos < bytes.length) {
       this.header[this.used++] = bytes[pos++]
@@ -66,14 +73,19 @@ export class FrameReader {
         this.body = Buffer.alloc(size[0])
       }
     }
-    if (!this.body) return
-    requireWire(bytes.length - pos <= this.body.length - this.offset)
-    this.offset += bytes.copy(this.body, this.offset, pos)
-    return this.offset === this.body.length ? this.body : undefined
+    if (!this.body) return { used: pos }
+    const copied = bytes.copy(this.body, this.offset, pos)
+    this.offset += copied
+    const used = pos + copied
+    if (this.offset < this.body.length) return { used }
+    const body = this.body
+    this.used = this.offset = 0
+    this.body = undefined
+    return { body, used }
   }
 }
 
-function frame (channel: number, typeId: number, version: number, fields: Fields): Buffer {
+export function frame (channel: number, typeId: number, version: number, fields: Fields): Buffer {
   const ch = packed(channel)
   const message = wire.serializeRaw({ type: 'UserType', typeId, version, fields })
   const size = ch.length + message.length
@@ -86,7 +98,7 @@ export interface Request<T> {
   read: (body: Buffer) => T
 }
 
-function reply (body: Buffer, channel: number, version: number, id: bigint, responseType: number): Fields {
+export function reply (body: Buffer, channel: number, version: number, id: bigint, responseType: number): Fields {
   const ch = prefix(body)
   requireWire(ch?.[0] === channel)
   const serializer = channel === 0 ? handshake : wire
@@ -99,16 +111,16 @@ function reply (body: Buffer, channel: number, version: number, id: bigint, resp
   return record.fields.slice(1)
 }
 
-function flag (field: Fields[number] | undefined, index: number) {
+export function flag (field: Fields[number] | undefined, index: number) {
   return field?.[0] === index && field[1].type === 'Compact' && field[1].value === true
 }
 
-function rejection (): never {
+export function rejection (): never {
   // Never surface the remote exception message, stack or identity.
   throw new Error('Extend peer rejected the request')
 }
 
-function request<T> (channel: number, version: number, type: number, id: bigint, fields: Fields,
+export function request<T> (channel: number, version: number, type: number, id: bigint, fields: Fields,
                      result: (value: PofValue) => T, responseType = 0): Request<T> {
   return {
     bytes: frame(channel, type, version, [[0, long(id)], ...fields]),
@@ -135,7 +147,7 @@ function checkUUID (v: PofValue) {
   for (const [index, word] of v.fields.slice(1)) requireWire(index <= 6 && word.type === 'Integer')
 }
 
-const yes: PofValue = { type: 'Compact', value: true }
+export const yes: PofValue = { type: 'Compact', value: true }
 const identity = (index: number, bytes?: Buffer): Fields =>
   bytes ? [[index, { type: 'byte[]', value: bytes }]] : []
 
@@ -237,7 +249,7 @@ export const lookup = (channel: number, id: bigint, key: Buffer) =>
     requireWire(value.type === 'Map' && value.value.length <= 1)
     if (!value.value.length) return undefined
     const [k, v] = value.value[0]
-    requireWire(k.type === 'Binary' && key.equals(k.value) && v.type === 'Binary')
+    requireWire(k.type === 'Binary' && canonical(key).equals(canonical(k.value)) && v.type === 'Binary')
     return new PofFrame(v.value)
   })
 
@@ -249,7 +261,39 @@ function previous (value: PofValue): PofFrame | null {
   return new PofFrame(value.value)
 }
 
-export const put = (channel: number, id: bigint, key: Buffer, value: Buffer) =>
-  request(channel, cache, 5, id, [[1, binary(key)], [2, binary(value)], [4, yes]], previous)
+export const put = (channel: number, id: bigint, key: Buffer, value: Buffer, ttl = 0) => {
+  const fields: Fields = [[1, binary(key)], [2, binary(value)]]
+  if (ttl) fields.push([3, long(BigInt(ttl))])
+  fields.push([4, yes])
+  return request(channel, cache, 5, id, fields, previous)
+}
 export const remove = (channel: number, id: bigint, key: Buffer) =>
   request(channel, cache, 6, id, [[1, binary(key)], [2, yes]], previous)
+
+export function destroy (channel: number, id: bigint, name: string) {
+  return request(channel, service, 2, id, [[1, str(name)]], value => requireWire(value.type === 'Boolean' && value.value))
+}
+
+/** No entry subscriptions. Only deactivation and truncate are unsolicited. */
+export function lifecycle (body: Buffer) {
+  const ch = prefix(body)
+  requireWire(!!ch)
+  const type = body[ch[1]]
+  if (ch[0] && type === 13) {
+    const message = wire.deserializeRaw(body.subarray(ch[1]))
+    requireWire(message.type === 'UserType' && message.version === cache)
+    const [id, key, oldValue, newValue, truncate] = message.fields
+    requireWire(message.fields.length === 5 && id[0] === 0 && id[1].type === 'Integer' && id[1].value === 0 &&
+      key[0] === 2 && key[1].type === 'null' && oldValue[0] === 3 && oldValue[1].type === 'null' &&
+      newValue[0] === 4 && newValue[1].type === 'null' && flag(truncate, 7))
+    return { id: ch[0], kind: 'truncate' as const }
+  }
+  if (!ch[0] && type === 20) {
+    const message = handshake.deserializeRaw(body.subarray(ch[1]))
+    requireWire(message.type === 'UserType' && (message.version === messaging || message.version === 4))
+    const [target, reason] = message.fields
+    requireWire(target?.[0] === 0 && (!reason || (message.fields.length === 2 && reason[0] === 1 && reason[1].type === 'null')))
+    return { id: channelId(target[1]), kind: 'closed' as const }
+  }
+  return undefined
+}

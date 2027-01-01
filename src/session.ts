@@ -473,7 +473,7 @@ function checkGrpcOptions (options?: object): void {
   if ('tls' in options && options.tls && typeof options.tls === 'object' && 'serverName' in options.tls) {
     throw new TypeError('Expected gRPC TLS options')
   }
-  for (const field of ['plaintext', 'subport', 'identityToken', 'proxy', 'reconnect']) {
+  for (const field of ['plaintext', 'subport', 'identityToken', 'proxy', 'reconnect', 'keyAssociation']) {
     if (field in options) throw new TypeError(field + ' is an Extend-only option')
   }
 }
