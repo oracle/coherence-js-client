@@ -19,3 +19,7 @@ logs*.txt
 *.zip
 
 graphify-out/
+
+# Internal native Extend proof
+src/internal/extend/
+lib/internal/extend/
