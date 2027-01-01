@@ -5,7 +5,7 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
-import { numericResultPlan } from './aggregate-result'
+import { hasReducer, numericResultPlan, pofAggregatePlan } from './aggregate-result'
 import { processorResultPlan, type ProcessorResultPlan, validateProcessorJson, validateProcessorPof } from './processor-result'
 
 import {CallOptions, ClientReadableStream, Deadline, Metadata, ServiceError} from '@grpc/grpc-js'
@@ -34,8 +34,7 @@ import { NearCache, NearCacheGroup, NearCacheOptions, openNear } from './near-ca
 import { EncodedPofMap, PofFrame } from './pof-frame'
 import { PofContext } from './pof-context'
 import { WireKeyMap } from './wire-key-map'
-import { reducerResultPlan, ReducerResultCheck } from './reducer-result'
-import { jsonAggregatePlan, jsonAggregateResult, JsonAggregatePlan } from './json-aggregate-result'
+import { jsonAggregatePlan, jsonAggregateResult } from './json-aggregate-result'
 import { processor, Processors } from './processors'
 import { Bundler, ReadBundleOptions, ReadBundler } from './read-bundler'
 import { pager, QueryPager } from './query-pager'
@@ -1011,23 +1010,19 @@ export class NamedCacheClient<K = any, V = any>
     const request = self.client instanceof CacheClient && !agg
       ? self.requestFactory.aggregate(Filters.always(), kfa as EntryAggregator<K, V, R>)
       : self.requestFactory.aggregate(kfa, agg, self.client instanceof CacheClient)
-    const operation = agg ?? kfa
-    const reducerPlan = reducerResultPlan(operation)
-    const reducers = reducerPlan ? {
-      plan: reducerPlan, space: self.keySpace,
-      expected: !agg ? undefined : kfa instanceof Filter
-        ? this.selection(kfa, request).keys : this.requestedKeys(request.getKeysList_asU8())
-    } : undefined
-    const numericPlan = self.serializer instanceof PofContext ? numericResultPlan(operation) : undefined
-    const recordMode = self.serializer instanceof PofContext && operation instanceof aggregator.QueryRecorder
-      ? operation.recordType : undefined
-
-    const jsonPlan = self.serializer instanceof PofContext ? undefined : jsonAggregatePlan(operation)
+    const bytes = request.getAggregator_asU8()
+    const pof = self.serializer instanceof PofContext
+    const plan = pof ? pofAggregatePlan(bytes) : jsonAggregatePlan(bytes)
+    const expected = !agg || !hasReducer(plan) ? undefined : kfa instanceof Filter
+      ? this.selection(kfa, request).keys : this.requestedKeys(request.getKeysList_asU8())
+    const reducers = pof && plan.kind !== 'value' ? { plan, space: self.keySpace, expected } : undefined
+    const numericPlan = pof ? numericResultPlan(plan) : undefined
+    const recordMode = plan.kind === 'value' ? plan.recordMode : undefined
 
     return this.promisify((resolve, reject) => {
       self.client.aggregate(request, new Metadata(), this.session.callOptions(), (err, resp) => {
         self.resolveValue(resolve, reject, err, () => {
-          if (reducers && !resp) throw new TypeError('Missing reducer aggregation result')
+          if (plan.kind !== 'value' && !resp) throw new TypeError(pof ? 'Missing POF aggregation result' : 'Missing JSON aggregation result')
           if (self.serializer instanceof PofContext) {
             if (recordMode !== undefined) {
               if (!resp) throw new Error('Missing POF query record')
@@ -1035,28 +1030,24 @@ export class NamedCacheClient<K = any, V = any>
             }
             if (numericPlan && !resp) throw new Error('Missing POF numeric aggregation result')
             const value = resp ? self.serializer.deserializeResult(resp.getValue_asU8(), numericPlan, reducers) : undefined
-            if (operation instanceof SimilaritySearch) checkSearchResults(value, operation.maxResults)
+            if (plan.kind === 'value' && plan.searchLimit !== undefined) checkSearchResults(value, plan.searchLimit)
             return value
           }
-          return resp ? self.jsonAggregate(resp.getValue_asU8(), jsonPlan!, reducers?.expected) : undefined
+          return resp ? jsonAggregateResult(resp.getValue_asU8(), plan, self.serializer, self.keySpace, expected) : undefined
         })
       })
     })
   }
 
-  private jsonAggregate (bytes: Uint8Array, plan: JsonAggregatePlan, expected?: ReadonlySet<KeyIdentity>): any {
-    let result: any = this.serializer.format === 'json'
-      ? jsonAggregateResult(bytes, plan, this.serializer, this.keySpace, expected) : this.toValue<any>(bytes)
-    if (result?.entries !== undefined && typeof result.entries !== 'function') result = result.entries
-    return plan.kind === 'value' && plan.numeric && typeof result === 'string' ? Number(result) : result
-  }
-
   continuousAggregation<R = unknown> (predicate: Filter, agent: EntryAggregator<K, V>): ContinuousAggregation<R> {
     if (!this.active) throw new Error('Cache is inactive')
     this.aggregationLifetime ??= new AbortController()
-    const plan = jsonAggregatePlan(agent)
-    return defineAggregation<K, V, R>(this, this.session, this.aggregationLifetime.signal, predicate, agent,
-      bytes => this.serializer instanceof PofContext ? this.controlResult<R>(bytes) : this.jsonAggregate(bytes, plan))
+    return defineAggregation<K, V, R>(this, this.session, this.aggregationLifetime.signal, predicate, agent, encoded => {
+      if (this.serializer instanceof PofContext) return bytes => this.controlResult<R>(bytes)
+      const plan = jsonAggregatePlan(encoded)
+      if (plan.kind !== 'value') throw new TypeError('Unsupported continuous aggregator')
+      return bytes => jsonAggregateResult(bytes, plan, this.serializer, this.keySpace) as R | null
+    })
   }
 
   /**

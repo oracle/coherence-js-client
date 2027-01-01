@@ -1201,8 +1201,17 @@ group label or projected value is returned as an explicit `null`; reducer keys
 must still be present and pass the [key identity checks](#json-key-identity).
 Composite results retain one position per child, including null results.
 Nested map wrappers keep their existing `entries` representation. Application
-objects returned as values are not given extra nullable properties. Malformed
-group/composite shapes and invalid reducer keys reject the whole result.
+objects returned as values keep their own fields.
+
+The client checks JSON and POF replies against the aggregator it sent. This
+includes known JSON aliases emitted by a custom encoder. Each reducer can
+report a key only once across all its groups. Two separate reducers in a
+composite can each report that key. A malformed container, a duplicate key
+or a key outside an explicit selection rejects the whole result before the
+client decodes projected values. A JSON map wrapper must include `entries`,
+even when the list is empty. Custom aggregators with unknown aliases retain
+their own result shapes.
+
 Maintained aggregates use the same JSON result decoder.
 JSON aggregate frames are limited to 16 MiB, 65,536 nodes and 64 nested levels.
 

@@ -87,15 +87,17 @@ export function deserializeKey<K> (serializer: util.Serializer, bytes: Uint8Arra
 // Compare the original tokens, not a parsed object that may have lost duplicate
 // fields, their order or a handler's discarded properties. Only normalize JSON
 // whitespace and string escapes, including in nested keys.
+export function normalizeJsonKeyBytes (bytes: Uint8Array): Buffer {
+  const source = Buffer.from(bytes.buffer, bytes.byteOffset + 1, bytes.byteLength - 1).toString()
+  const normalized = source.replace(/"(?:[^"\\]|\\.)*"|[ \n\r\t]+/g,
+    token => token[0] === '"' ? JSON.stringify(JSON.parse(token)) : '')
+  return Buffer.concat([bytes.subarray(0, 1), Buffer.from(normalized)])
+}
+
 function checkJsonKeyBytes (serializer: util.Serializer, key: unknown, bytes: Uint8Array): Buffer {
   const encoded = serializeKey(serializer, key)
   if (encoded.equals(bytes)) return encoded
-  if (bytes[0] === encoded[0] && isUtf8(bytes)) {
-    const source = Buffer.from(bytes.buffer, bytes.byteOffset + 1, bytes.byteLength - 1).toString()
-    const normalized = source.replace(/"(?:[^"\\]|\\.)*"|[ \n\r\t]+/g,
-      token => token[0] === '"' ? JSON.stringify(JSON.parse(token)) : '')
-    if (normalized === encoded.toString('utf8', 1)) return encoded
-  }
+  if (bytes[0] === encoded[0] && isUtf8(bytes) && normalizeJsonKeyBytes(bytes).equals(encoded)) return encoded
   throw new TypeError('JSON key does not round-trip to the original wire bytes')
 }
 

@@ -97,6 +97,9 @@ describe('Continuous aggregation', () => {
     for (const agent of [null, new Custom(), A.record(), A.top(2), A.count().andThen(A.count())]) {
       assert.throws(() => cache.continuousAggregation(predicate(), agent), /Unsupported continuous/)
     }
+    const rewritten = A.count()
+    rewritten.toJSON = () => A.reduce(Extractors.identity())
+    assert.throws(() => cache.continuousAggregation(predicate(), rewritten), /Unsupported continuous/)
     assert.throws(() => cache.continuousAggregation(Filters.event(predicate()), A.count()), /predicate/)
     const filter = predicate()
     const agent = A.max('balance')
