@@ -22,6 +22,7 @@ export interface Route {
   service?: string
   tls?: { serverName: string, context: SecureContext }
   identity?: Buffer
+  keyAssociation?: NonNullable<ExtendSessionOptions['keyAssociation']>
   reconnect: boolean
 }
 
@@ -113,14 +114,15 @@ function parse (address: string, subport?: number) {
 }
 
 export function route (options: ExtendSessionOptions): Route {
-  const { address, subport, proxy, scope, reconnect = false, identityToken } = options
+  const { address, subport, proxy, scope, reconnect = false, identityToken, keyAssociation } = options
+  if (keyAssociation !== undefined && typeof keyAssociation !== 'function') throw new TypeError('Expected a key association function')
   const { cluster, ...endpoint } = parse(address, subport)
   const service = serviceName(proxy, scope)
   if (cluster && !service) throw new TypeError('Extend discovery requires a proxy name')
   if (typeof reconnect !== 'boolean') throw new TypeError('Expected a boolean reconnect setting')
   if (options.tls === undefined) {
     if (options.plaintext !== true || 'identityToken' in options) throw new TypeError('Expected explicit plaintext or TLS')
-    return { address: checked(endpoint, false), cluster, service, reconnect }
+    return { address: checked(endpoint, false), cluster, service, keyAssociation, reconnect }
   }
   if ('plaintext' in options) throw new TypeError('Choose either plaintext or TLS')
   const tls = security(options.tls)
@@ -128,6 +130,6 @@ export function route (options: ExtendSessionOptions): Route {
       (!(identityToken instanceof Uint8Array) || !identityToken.length || identityToken.length > maxFrame / 2)) {
     throw new TypeError('Invalid Extend identity token')
   }
-  return { address: checked(endpoint, true), cluster, service, reconnect, tls,
+  return { address: checked(endpoint, true), cluster, service, keyAssociation, reconnect, tls,
     identity: identityToken && Buffer.from(identityToken) }
 }

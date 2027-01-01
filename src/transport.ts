@@ -15,6 +15,7 @@ export type GrpcSessionOptions = Partial<Omit<Options, 'tls' | 'lock'>> & {
   tls?: Partial<TlsOptions>
   plaintext?: never
   signal?: never
+  keyAssociation?: never
   proxy?: never
   reconnect?: never
   subport?: never
@@ -41,6 +42,8 @@ interface ExtendOptions {
   address: string
   /** Multiplexed port for direct TCP only. */
   subport?: number
+  /** Match the proxy's Java KeyAssociation. Null or undefined routes on the full key. */
+  keyAssociation?: (key: unknown) => unknown
   proxy?: string
   scope?: string
   /** Reconnect on a subsequent call only. Defaults to false. */
@@ -95,6 +98,13 @@ export class UnsupportedOperationError extends Error {
 export const basicOperations: readonly TransportOperation[] = Object.freeze([
   'getCache', 'getMap', 'close', 'get', 'getOrDefault', 'has', 'set', 'delete',
   'release', 'encoded', 'encoded.get', 'encoded.set', 'on', 'active', 'released', 'destroyed', 'name'
+])
+
+export const extendOperations: readonly TransportOperation[] = Object.freeze([
+  ...basicOperations, 'size', 'empty', 'hasEntry', 'hasValue', 'clear', 'truncate', 'destroy',
+  'getAll', 'setAll', 'encoded.getAll', 'encoded.setAll', 'setWithExpiry', 'setIfAbsent',
+  'replace', 'replaceMapping', 'removeMapping', 'invoke', 'invokeAll', 'aggregate', 'addIndex', 'removeIndex',
+  'entries', 'keys', 'values', 'forEach', 'streamEntries', 'streamKeys', 'streamValues'
 ])
 
 export const grpcOperations: readonly TransportOperation[] = Object.freeze([

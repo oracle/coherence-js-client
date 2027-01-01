@@ -63,20 +63,52 @@ async function dial (target: Endpoint, tls: Route['tls'], limit: AbortSignal, tr
 export class Peer {
   private next = BigInt(0)
   private service = 0
-  private readonly channels = new Set<number>()
+  private readonly channels = new Map<number, (kind: 'closed' | 'truncate') => void>()
   private readonly closed = new AbortController()
-  private receive?: (data: Buffer) => void
+  // A close or truncate can trail release or an acknowledged destroy.
+  // Keep only recent channel IDs on this peer, never handles or callbacks.
+  private readonly retired = new Set<number>()
+  private receive?: (data: Buffer) => () => void
   readonly endpoint: string
 
   private constructor (private readonly socket: Socket, subport?: number) {
     this.endpoint = label({ host: socket.remoteAddress!, port: socket.remotePort!, subport })
     socket.on('error', () => this.stop(new Error('Extend socket failed')))
     socket.on('close', () => this.stop())
+    const reader = new protocol.FrameReader()
     socket.on('data', (data: Buffer) => {
-      if (!this.receive) this.stop(new Error('Unexpected Extend message'))
-      else this.receive(data)
+      try {
+        let complete: (() => void) | undefined
+        while (data.length) {
+          const { body, used } = reader.read(data)
+          data = data.subarray(used)
+          if (!body) break
+          if (!this.dispatchLifecycle(body)) {
+            if (!this.receive) throw new Error('Unexpected Extend message')
+            complete = this.receive(body)
+          }
+        }
+        complete?.()
+      } catch (err) { this.stop(err) }
     })
     if (socket.destroyed) this.stop()
+  }
+
+  private dispatchLifecycle (body: Buffer): boolean {
+    const event = protocol.lifecycle(body)
+    if (!event) return false
+    const handler = this.channels.get(event.id)
+    if (!handler && this.retired.has(event.id)) return true
+    if (!handler) throw new Error('Unknown Extend lifecycle channel')
+    if (event.kind === 'closed') this.retire(event.id)
+    handler(event.kind)
+    return true
+  }
+
+  private retire (id: number): void {
+    if (!this.channels.delete(id)) return
+    this.retired.add(id)
+    if (this.retired.size > 1024) this.retired.delete(this.retired.values().next().value!)
   }
 
   get stopped (): AbortSignal { return this.closed.signal }
@@ -150,17 +182,12 @@ export class Peer {
       if (Buffer.isBuffer(request)) {
         this.socket.write(request, err => err ? done.reject(err) : done.resolve(undefined as T))
       } else {
-        const reader = new protocol.FrameReader()
-        this.receive = bytes => {
-          try {
-            const body = reader.push(bytes)
-            if (body) {
-              this.receive = undefined
-              done.resolve(request.read(body))
-            }
-          } catch (err) {
-            done.reject(err)
-          }
+        this.receive = body => {
+          this.receive = undefined
+          // Parse in wire order. Finish only after the rest of this chunk
+          // has passed envelope checks, including duplicate reply detection.
+          const value = request.read(body)
+          return () => done.resolve(value)
         }
         this.socket.write(request.bytes)
       }
@@ -176,22 +203,34 @@ export class Peer {
     }
   }
 
-  async acquire (name: string, limit: AbortSignal, token?: Buffer): Promise<number> {
+  async acquire (name: string, limit: AbortSignal, event: (kind: 'closed' | 'truncate') => void, token?: Buffer): Promise<number> {
     const id = await this.exchange(protocol.ensureCache(this.service, ++this.next, name), limit)
     try {
       if (id === this.service || this.channels.has(id)) throw new Error('Duplicate Extend channel')
-      await this.exchange(protocol.acceptChannel(++this.next, id, token), limit)
-      this.channels.add(id)
-      return id
+      const accept = protocol.acceptChannel(++this.next, id, token)
+      return await this.exchange({
+        bytes: accept.bytes,
+        read: body => {
+          accept.read(body)
+          // A notice in the same packet after this ACK belongs to the new handle.
+          this.retired.delete(id)
+          this.channels.set(id, event)
+          return id
+        }
+      }, limit)
     } catch (err) {
       this.stop(err)
       throw err
     }
   }
 
+  destroy (name: string, limit: AbortSignal) {
+    return this.exchange(protocol.destroy(this.service, ++this.next, name), limit, true)
+  }
+
   async release (channel: number, limit: AbortSignal): Promise<void> {
     await this.exchange(protocol.closeChannel(channel), limit)
-    this.channels.delete(channel)
+    this.retire(channel)
   }
 
   call<T> (channel: number, build: (ch: number, id: bigint) => protocol.Request<T>, limit: AbortSignal, mutation: boolean) {

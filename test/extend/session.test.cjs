@@ -15,8 +15,8 @@ const { FrameReader } = require('../../lib/internal/extend/protocol')
 
 const value = new PofFrame(Buffer.from('1564', 'hex'))
 const missing = '07000a004206035b0040'
-const read = '07150a0042060157014c04154e016b40'
-const put = '07050a004206014c04154e016b024c021564046140'
+const read = '07150a0042060157014c080d95b81d154e016b40'
+const put = '07050a004206014c080d95b81d154e016b024c021564046140'
 
 // Script a single connection and hold responses until the test can
 // distinguish queued cancellation from loss after the peer saw a write.
@@ -34,19 +34,26 @@ async function connect (t, open = port => Session.connect(options(port))) {
   const opening = open(server.address().port)
   const [peer] = await incoming
   const stream = peer[Symbol.asyncIterator]()
+  const reader = new FrameReader()
+  let pending = Buffer.alloc(0)
   const request = async () => {
-    const reader = new FrameReader()
     for (;;) {
-      const { value, done } = await stream.next()
-      assert.equal(done, false)
-      const body = reader.push(value)
+      if (!pending.length) {
+        const { value, done } = await stream.next()
+        assert.equal(done, false)
+        pending = value
+      }
+      const { body, used } = reader.read(pending)
+      pending = pending.subarray(used)
       if (body) return body.toString('hex')
     }
   }
-  const send = data => {
-    const body = Buffer.from(data, 'hex')
-    assert.ok(body.length < 64)
-    peer.write(Buffer.concat([Buffer.of(body.length), body]))
+  const send = (...frames) => {
+    peer.write(Buffer.concat(frames.map(data => {
+      const body = Buffer.from(data, 'hex')
+      assert.ok(body.length < 64)
+      return Buffer.concat([Buffer.of(body.length), body])
+    })))
   }
   let session
   t.after(async () => {
@@ -77,7 +84,7 @@ async function setup (t) {
   const handle = script.session.channel('test')
   const pending = handle.lookup('k')
   await accept(script)
-  assert.equal(await script.request(), '07150a0042050157014c04154e016b40')
+  assert.equal(await script.request(), '07150a0042050157014c080d95b81d154e016b40')
   script.send('07000a004205035b0040')
   assert.equal(await pending, undefined)
   return { ...script, handle }
@@ -110,7 +117,7 @@ test('invalid keys and values fail before dispatch, mutations retain admitted by
   key.fill(0)
   send(missing)
   await pending
-  assert.equal(await request(), '07050a004207014c05154c020102024c021564046140')
+  assert.equal(await request(), '07050a004207014c0b0de9b18cb709154c020102024c021564046140')
   send('07000a004207036440')
   await queued
 })
@@ -143,7 +150,7 @@ test('release invalidates operations behind it on every alias', async t => {
   const alias = session.getMap('test')
   const reading = handle.has('k')
   await accept(script)
-  assert.equal(await request(), '07150a0042050157014c04154e016b40')
+  assert.equal(await request(), '07150a0042050157014c080d95b81d154e016b40')
   send('07000a004205035b0040')
   assert.equal(await reading, false)
   assert.equal(handle, alias)
@@ -281,34 +288,32 @@ test('unsupported paths, formats and lossy targets fail before cache acquisition
   for (const name of ['', ' ', '\ud800']) assert.throws(() => session.getCache(name), TypeError)
   const unsupported = UnsupportedOperationError
   assert.throws(() => session.getMap('test', 'json'), unsupported)
-  assert.throws(() => cache.on(event.MapLifecycleEvent.DESTROYED, () => {}), unsupported)
-  for (const method of ['readBundler', 'continuousAggregation', 'streamEntries', 'streamValues', 'streamKeys',
+  assert.throws(() => cache.on('unknown', () => {}), unsupported)
+  for (const method of ['readBundler', 'continuousAggregation',
     'entryPager', 'keyPager', 'valuePager']) {
     assert.throws(() => cache[method](), e => e instanceof unsupported && e.operation === method)
   }
   for (const [target, methods] of [
     [session, ['getTopic', 'getQueue', 'getDeque']],
-    [cache, ['near', 'view', 'keyView', 'extractedView', 'projectedView', 'writableView', 'aggregate', 'invoke',
-      'invokeAll', 'hasValue', 'hasEntry', 'destroy', 'clear', 'truncate', 'getAll', 'setAll', 'setIfAbsent',
-      'replace', 'replaceMapping', 'removeMapping', 'entries', 'keys', 'values', 'forEach', 'addIndex',
-      'removeIndex', 'listenProjected', 'addMapListener', 'removeMapListener']],
-    [encoded, ['getAll', 'setAll', 'near']]
+    [cache, ['near', 'view', 'keyView', 'extractedView', 'projectedView', 'writableView',
+      'listenProjected', 'addMapListener', 'removeMapListener']],
+    [encoded, ['near']]
   ]) {
     for (const method of methods) await assert.rejects(target[method](), unsupported)
   }
-  for (const key of ['ready', 'size', 'empty']) await assert.rejects(cache[key], unsupported)
-  for (const ttl of [100, -1, NaN]) {
-    await assert.rejects(cache.set('k', 3, ttl), unsupported)
-    await assert.rejects(encoded.set('k', value, ttl), unsupported)
+  await assert.rejects(cache.ready, unsupported)
+  for (const ttl of [-2, 1.5, 2147483648, NaN]) {
+    await assert.rejects(cache.set('k', 3, ttl), RangeError)
+    await assert.rejects(encoded.set('k', value, ttl), RangeError)
   }
   await assert.rejects(encoded.set('k', Buffer.of(1)), TypeError)
   await assert.rejects(cache.set('k', {}), TypeError)
   await assert.rejects(cache.get(null), /Missing POF key/)
-  await assert.rejects(cache.get({ getAssociatedKey: 'other' }), /routing/)
+  await assert.rejects(cache.get({ getAssociatedKey: 'other' }), TypeError)
   assert.equal(peer.bytesRead, initial)
   const valid = cache.getOrDefault('k', 42)
   await accept(script)
-  assert.equal(await request(), '07150a0042050157014c04154e016b40')
+  assert.equal(await request(), '07150a0042050157014c080d95b81d154e016b40')
   send('07000a004205035b0040')
   assert.equal(await valid, 42)
 })
@@ -323,11 +328,11 @@ test('cold writes freeze key and value before ensure and return the previous val
   key.fill(10)
   bytes.fill(11)
   await accept(script)
-  assert.equal(await request(), '07050a004205014c05154c020102024c05154c020304046140')
+  assert.equal(await request(), '07050a004205014c0b0de9b18cb709154c020102024c05154c020304046140')
   send('07000a004205034c0315410040')
   assert.equal(await put, 0)
   const remove = cache.delete('k')
-  assert.equal(await request(), '07060a004206014c04154e016b026140')
+  assert.equal(await request(), '07060a004206014c080d95b81d154e016b026140')
   send('07000a004206034c02156440')
   assert.equal(await remove, null)
 })
@@ -396,7 +401,7 @@ test('default and explicit gRPC use their own channel alongside a live Extend co
   const { session, request, send } = script
   const pending = session.getMap('test').getOrDefault('k', 7)
   await accept(script)
-  assert.equal(await request(), '07150a0042050157014c04154e016b40')
+  assert.equal(await request(), '07150a0042050157014c080d95b81d154e016b40')
   assert.equal(await legacy.getCache('test', 'pof').get('k'), 42)
   await legacy.close()
   send('07000a004205035b0040')
@@ -417,7 +422,7 @@ test('reacquisition survives stale release and a recycled channel id', async t =
   const encoded = old.encoded()
   const first = old.get('k')
   await accept(script)
-  assert.equal(await request(), '07150a0042050157014c04154e016b40')
+  assert.equal(await request(), '07150a0042050157014c080d95b81d154e016b40')
   send('07000a004205035b0040')
   assert.equal(await first, null)
   const releasing = old.release()
@@ -430,14 +435,14 @@ test('reacquisition survives stale release and a recycled channel id', async t =
   send('090001004206034e1c' + Buffer.from('channel:7#NamedCacheProtocol').toString('hex') + '40')
   assert.equal(await request(), '000d0300420701410740')
   send('000e0400420703410740')
-  assert.equal(await request(), '07150a0042080157014c04154e016b40')
+  assert.equal(await request(), '07150a0042080157014c080d95b81d154e016b40')
   send('07000a004208035b0040')
   await reading
   await assert.rejects(encoded.get('k'), /released/)
   await old.release()
   assert.equal(fresh, session.getCache('test'))
   const next = fresh.has('k')
-  assert.equal(await request(), '07150a0042090157014c04154e016b40')
+  assert.equal(await request(), '07150a0042090157014c080d95b81d154e016b40')
   send('07000a004209035b0040')
   assert.equal(await next, false)
 })
@@ -468,4 +473,64 @@ test('the public request timeout covers a held response and settles all handles'
   await Promise.all([pending, queued, ended])
   assert.ok(cache.released)
   assert.equal(await session.waitUntilClosed(), true)
+})
+
+const closeSeven = '001404004107016440'
+const truncateSeven = '070d0a004100026403640464076140'
+
+for (const action of ['release', 'destroy']) {
+  test('late notification after ' + action + ' stays on its retired channel until reuse', async t => {
+    const script = await connect(t)
+    const { session, request, send } = script
+    const old = session.getCache('test')
+    const initial = old.get('k')
+    await accept(script)
+    assert.equal(await request(), '07150a0042050157014c080d95b81d154e016b40')
+    send('07000a004205035b0040')
+    await initial
+    const retiring = old[action]()
+    assert.equal(await request(), '00140300410740')
+    const destroy = action === 'destroy'
+    if (destroy) {
+      assert.equal(await request(), '090201004206014e047465737440')
+      send('090001004206034a0140')
+    }
+    await retiring
+    assert.equal(old.destroyed, destroy)
+    const fresh = session.getCache('next')
+    const notices = []
+    fresh.on(event.MapLifecycleEvent.TRUNCATED, name => notices.push(name))
+    const result = fresh.has('k')
+    const sequence = destroy ? 7 : 6
+    assert.equal(await request(), '09010100420' + sequence + '014e046e65787440')
+    send(destroy ? closeSeven : truncateSeven,
+      '09000100420' + sequence + '034e1c' + Buffer.from('channel:7#NamedCacheProtocol').toString('hex') + '40')
+    assert.equal(await request(), '000d0300420' + (sequence + 1) + '01410740')
+    // A fresh notification can follow the acceptance in the same TCP chunk.
+    send('000e0400420' + (sequence + 1) + '03410740', truncateSeven)
+    assert.equal(await request(), '07150a00420' + (sequence + 2) + '0157014c080d95b81d154e016b40')
+    send('07000a00420' + (sequence + 2) + '035b0040')
+    assert.equal(await result, false)
+    assert.deepEqual(notices, ['next'])
+    assert.equal(fresh.active, true)
+    assert.equal(session.closed, false)
+  })
+}
+
+test('a close on a never-issued channel still fails the pending request', async t => {
+  const { session, request, send } = await connect(t)
+  const pending = assert.rejects(session.getCache('test').has('k'), /Unknown Extend lifecycle channel/)
+  await request()
+  send(closeSeven)
+  await pending
+  assert.equal(session.closed, true)
+})
+
+test('a second reply in one chunk cannot complete an operation successfully', async t => {
+  const { session, handle, request, send } = await setup(t)
+  const pending = assert.rejects(handle.lookup('k'), /Unexpected Extend message/)
+  assert.equal(await request(), read)
+  send(missing, missing)
+  await pending
+  assert.equal(session.stopped.aborted, true)
 })

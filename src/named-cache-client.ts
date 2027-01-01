@@ -1,12 +1,13 @@
 /*
- * Copyright (c) 2020, 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2020, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
 
-import { hasReducer, numericResultPlan, pofAggregatePlan } from './aggregate-result'
-import { processorResultPlan, type ProcessorResultPlan, validateProcessorJson, validateProcessorPof } from './processor-result'
+import { hasReducer, pofAggregatePlan } from './aggregate-result'
+import { processorResultPlan, type ProcessorResultPlan, validateProcessorJson } from './processor-result'
+import { aggregateReader, processorResult } from './pof-operation-result'
 
 import {CallOptions, ClientReadableStream, Deadline, Metadata, ServiceError} from '@grpc/grpc-js'
 import { addAbortListener, EventEmitter } from 'events'
@@ -86,12 +87,6 @@ class FrameRequests<K> extends RequestFactory<K, PofFrame> {
   protected override encodePutValue (value: PofFrame): Buffer {
     if (!(value instanceof PofFrame)) throw new TypeError('Expected a PofFrame')
     return PofFrame.prototype.toBuffer.call(value)
-  }
-}
-
-function checkSearchResults (rows: unknown, limit: number): void {
-  if (!Array.isArray(rows) || rows.length > limit || !rows.every(row => row instanceof QueryResult)) {
-    throw new TypeError('Invalid POF similarity search results')
   }
 }
 
@@ -1015,24 +1010,13 @@ export class NamedCacheClient<K = any, V = any>
     const plan = pof ? pofAggregatePlan(bytes) : jsonAggregatePlan(bytes)
     const expected = !agg || !hasReducer(plan) ? undefined : kfa instanceof Filter
       ? this.selection(kfa, request).keys : this.requestedKeys(request.getKeysList_asU8())
-    const reducers = pof && plan.kind !== 'value' ? { plan, space: self.keySpace, expected } : undefined
-    const numericPlan = pof ? numericResultPlan(plan) : undefined
-    const recordMode = plan.kind === 'value' ? plan.recordMode : undefined
+    const read = self.serializer instanceof PofContext ? aggregateReader(self.serializer, plan, self.keySpace, expected) : undefined
 
     return this.promisify((resolve, reject) => {
       self.client.aggregate(request, new Metadata(), this.session.callOptions(), (err, resp) => {
         self.resolveValue(resolve, reject, err, () => {
           if (plan.kind !== 'value' && !resp) throw new TypeError(pof ? 'Missing POF aggregation result' : 'Missing JSON aggregation result')
-          if (self.serializer instanceof PofContext) {
-            if (recordMode !== undefined) {
-              if (!resp) throw new Error('Missing POF query record')
-              return self.serializer.deserializeQueryRecord(resp.getValue_asU8(), recordMode)
-            }
-            if (numericPlan && !resp) throw new Error('Missing POF numeric aggregation result')
-            const value = resp ? self.serializer.deserializeResult(resp.getValue_asU8(), numericPlan, reducers) : undefined
-            if (plan.kind === 'value' && plan.searchLimit !== undefined) checkSearchResults(value, plan.searchLimit)
-            return value
-          }
+          if (read) return read(resp?.getValue_asU8())
           const payload = resp?.getValue_asU8()
           // Only v1 delivers a typed, empty BytesValue for a null scalar.
           if (plan.kind === 'value' && (plan.numeric === 'Long' || plan.numeric === 'Double') &&
@@ -2051,8 +2035,7 @@ export class NamedCacheClient<K = any, V = any>
 
   private processorResult<R> (bytes: Uint8Array, plan?: ProcessorResultPlan): R {
     if (this.serializer instanceof PofContext) {
-      return this.serializer.deserializeResult(bytes, undefined, undefined,
-        plan ? node => validateProcessorPof(node, plan) : undefined) as R
+      return processorResult<R>(this.serializer, bytes, plan)
     }
     if (plan && this.serializer.format === 'json') validateProcessorJson(bytes, plan)
     return this.toValue<R>(bytes) as R

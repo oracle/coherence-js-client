@@ -226,7 +226,7 @@ async function readSecureScore() {
 The session runs one operation at a time with room for 16 waiters. A single
 budget covers waiting, discovery, dialing, TLS, negotiation, cache channel
 acquisition and the reply. The factory's `signal` controls initial connection
-only. Native cache calls accept a final optional `AbortSignal`, including
+only. Native point reads, writes and invocations accept a final optional `AbortSignal`, including
 `cache.set(key, value, undefined, signal)` and `cache.encoded().get(key, signal)`.
 Closing the session cancels pending work and retires all handles.
 
@@ -250,26 +250,61 @@ The `deployment` field stays `'unknown'` because protocol versions cannot
 establish storage readiness, patch level or application registrations.
 Closed sessions report an empty operation list.
 
+The native cache profile below was exercised with a stock CE 26.10 POF
+proxy and POF storage. Configure the same POF type IDs and field layouts on
+the client and server. Check deployment support for each processor, filter,
+extractor and aggregator. Protocol negotiation alone cannot establish this.
+
 | Extend operation | Behavior |
 | --- | --- |
 | `getCache`, `getMap` | One handle per exact, nonblank name per session. Only POF is supported. |
-| `get`, `getOrDefault`, `has` | A single GetAll for one ordinary, losslessly encoded key. Only a missing key selects the default. A stored null returns null. |
-| `set`, `delete` | Return the previous value from the mutation itself. Both absence and previous null give null. Use default expiry or zero. |
-| `encoded().get`, `encoded().set` | Use `PofFrame` values and ordinary typed keys. A returned frame can contain POF null. A missing Binary returns null. |
-| `on`, `release`, `close` | Local release notifications only. Release retires all aliases and sends a one-way channel close if acquired. Reacquisition preserves data. Session close leaves other sessions usable. |
+| `get`, `getOrDefault`, `has`, `hasEntry`, `getAll` | GetAll preserves absent versus mapped null. Only a missing key selects the default. `hasEntry` compares POF value bytes. |
+| `size`, `empty`, `hasValue` | Remote size or contains-value request. |
+| `set`, `delete`, `setAll` | Put and Remove request previous values in the same call. Both previous null and absence return null. Bulk writes can partially apply. |
+| `encoded()` | `get`, `set`, `getAll` and `setAll` use owned `PofFrame` values and typed keys. A frame can contain POF null. |
+| `setIfAbsent`, `replace`, `replaceMapping`, `removeMapping` | Server entry processors. A mapped null can be replaced by `setIfAbsent`. Conditional removal requires presence even for a null comparison. |
+| `invoke`, `invokeAll`, `aggregate` | Supported [POF controls](test/pof/README.md#supported-controls). Processor result maps can omit keys. Use `bigint` for Long operands. |
+| `addIndex`, `removeIndex` | Remote indexes with supported POF extractors and optional ordered index comparator. |
+| `entries`, `keys`, `values`, `forEach`, `streamEntries`, `streamKeys`, `streamValues` | Bounded entry queries. Each iterator over an unfiltered collection starts a fresh transfer. Filtered collections materialize once. |
+| `clear`, `truncate`, `destroy` | Clear and truncate keep the handle usable. An acknowledged destroy retires it. A peer channel closure retires the affected handle as released. |
+| `on`, `release`, `close` | Cache lifecycle notifications. Release retires all aliases and sends a one-way channel close if acquired. Reacquisition preserves data. Session close leaves other sessions usable. |
+
+For `set`, `setAll` and `setIfAbsent`, supply whole milliseconds from 1
+through 2147483647. Omit the TTL or use zero for the cache default. Use -1
+for no expiry. Nonzero conditional and bulk TTLs require the stock expiry
+processors. The [gRPC expiry rules](#choosing-the-cache-protocol) are unchanged.
 
 Portable records with unread data belong to the session that decoded them.
 Use `pof.withChanges` with that session or transfer a frame using `encoded()`
-between compatible caches. Avoid custom key association or partition routing.
-The [stock CE 26.10 exchange](test/extend/README.md) checks these boundaries.
+between compatible caches. For a Java `KeyAssociation`, supply a deterministic
+`keyAssociation` function on the Extend session. It receives a decoded copy
+of each key and must return the exact associated key with its POF type.
+Returning null or undefined uses the full key. For example, with a registered
+`OrderKey`, use `keyAssociation: k => k instanceof OrderKey ? k.tenant : null`.
+The full key always identifies the entry. Bulk input keys must be distinct
+on the wire. The client captures entry pairs and encodes keys before values.
 
-Unsupported operations throw or reject with `UnsupportedOperationError`
-before dispatch. These include nonzero TTLs, bulk methods, readiness and size
-queries, destroy, queries, processors, remote listeners, near caches, queues
-and topics. A lost or malformed reply retires the connection. A dispatched
-mutation without confirmation rejects with `UncertainMutationError`, even
-when canceled locally. Check current state before deciding whether another
-write is appropriate. The client never replays the mutation.
+**Native queries.** Each Query or filtered InvokeAll follows opaque transfer
+cookies on one channel within one request budget. The client validates the
+complete transfer before yielding results. The limits are 4096 replies, 64 KiB
+per cookie, 16 MiB per frame, 128 MiB total response bodies and 1048576 rows.
+A stream starts on first iteration. Pass `{ signal }` in its options to cancel.
+The unfiltered collection interfaces support async iteration. Treat collection
+results as read-only.
+
+Ordering entries or values sorts the bounded result locally. Safe, inverse,
+chained and extractor comparators support comparable scalar values and own
+data fields. Strings use UTF-16 order. Equal ranks use ascending POF key bytes
+in either direction. Key sets are unordered. Transfer cookies provide no
+snapshot, durable cursor, offset or restart guarantee.
+
+`ready`, numbered pagers, entry listeners, near caches, views, continuous
+aggregation, queues and topics remain unsupported on Extend and fail locally.
+A lost or malformed reply retires the connection. A dispatched mutation
+without confirmation rejects with `UncertainMutationError`, even when
+canceled locally. Earlier fragments can already have changed storage. Check
+current state before deciding whether another write is appropriate. The
+client never replays a mutation. See the [stock Java exchange](test/extend/README.md).
 
 #### Choosing the cache protocol
 

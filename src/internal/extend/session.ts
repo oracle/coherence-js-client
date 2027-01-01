@@ -11,13 +11,13 @@ import type { NamedCache } from '../../named-cache-client'
 import type { NamedQueue, NamedDeque, QueueOptions, QueueType } from '../../named-queue'
 import type { NamedTopic, TopicOptions } from '../../named-topic'
 import { PofContext } from '../../pof-context'
-import { basicOperations, ExtendSessionOptions, TransportCapabilities, UnsupportedOperationError } from '../../transport'
+import { extendOperations, ExtendSessionOptions, TransportCapabilities, UnsupportedOperationError } from '../../transport'
 import { createCache, Handle, ExtendCache } from './cache'
 import { Connection } from './connection'
 import { plainOptions, route } from './route'
 
 const allowed = ['transport', 'address', 'format', 'plaintext', 'pofTypes', 'requestTimeoutInMillis', 'signal',
-  'proxy', 'scope', 'subport', 'tls', 'identityToken', 'reconnect']
+  'proxy', 'scope', 'subport', 'tls', 'identityToken', 'reconnect', 'keyAssociation']
 
 function validate (options: ExtendSessionOptions) {
   plainOptions(options, allowed)
@@ -70,7 +70,7 @@ export class ExtendSession extends EventEmitter {
   get capabilities (): TransportCapabilities {
     return Object.freeze({
       transport: this.transport,
-      operations: this.closed ? Object.freeze([]) : basicOperations,
+      operations: this.closed ? Object.freeze([]) : extendOperations,
       ...this.connection.profile,
       deployment: 'unknown'
     })
@@ -82,10 +82,10 @@ export class ExtendSession extends EventEmitter {
     if (typeof name !== 'string' || !name.trim() || /[\ud800-\udfff]/u.test(name)) throw new TypeError('Invalid cache name')
     let handle = this.handles.get(name)
     if (!handle) {
-      handle = createCache(name, this.connection.channel(name), this.codec, () => {
+      handle = createCache(name, this.connection.channel(name), this.codec, type => {
         if (this.handles.get(name) !== handle) return
-        this.handles.delete(name)
-        notify(this, event.MapLifecycleEvent.RELEASED, name, 'pof')
+        if (type !== event.MapLifecycleEvent.TRUNCATED) this.handles.delete(name)
+        notify(this, type, name, 'pof')
       })
       this.handles.set(name, handle)
     }

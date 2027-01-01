@@ -70,10 +70,50 @@ A second JS session observes its edit before Java verifies storage.
   stale release cannot retire the new handle. Closing one session leaves the
   other usable.
 
-Use a dedicated test cache with no unsolicited events. Frames are bounded
-to 16 MiB and the ordinary application POF limit remains 4 MiB. Key association,
-listeners and other services are separate [epic #338](https://github.com/oracle/coherence-js-client/issues/338)
-work.
+## Native cache operations
+
+[JS #342](https://github.com/oracle/coherence-js-client/issues/342) adds the
+[operation checks](operations.cjs) to the same live exchange. The associated
+key and partition fixture follow [Python #585](https://github.com/oracle/coherence-py-client/pull/585)
+and [Go #466](https://github.com/oracle/coherence-go-client/pull/466).
+Use dedicated caches with the stock POF configuration. Frames are bounded
+to 16 MiB and each application POF value remains bounded to 4 MiB. The
+control message has no external format marker. Keys and values inside Binary
+properties carry their external marker. Inline processor operands and filters
+use the POF message representation.
+
+| Channel | Requests checked on CE 26.10 |
+| --- | --- |
+| CacheService 1 | EnsureCache 1, DestroyCache 2 after closing the local cache channel |
+| NamedCache 10 | Size 1, ContainsValue 3, Put 5, Remove 6, PutAll 7, Clear 8 with optional truncate flag, GetAll 21 |
+| NamedCache 10 controls | Query 41, Index 42, Aggregate 51/52, Invoke 53, InvokeAll 54, InvokeFilter 55 |
+
+The proxy routes decorated keys with a packed integer partition hint.
+Tests use tenant `north` and Long IDs 100 and 200 (type 10004). Java seeds
+one key and checks both after a bulk write. JS strips one integer decoration
+for response identity checks and retains the full application bytes. Java
+also checks a wide Long, a mapped null and updated integer entries.
+
+An entry query and a filtered processor each visit 257 keys with 4 KiB
+values, one per partition. Query responses use the entry map at property 5.
+Filtered processor responses use property 3. The continuation at property 6
+is returned at request property 3. The final reply omits that cookie. Page
+sizes depend on the server. The last invocation is deliberately canceled
+between fragments. Java must find a nonempty strict subset updated.
+
+The test also exercises expiry, mapping comparisons, selected and associated
+filters, nested aggregators, local tie ordering and ordered indexes. Two
+sessions witness the truncate marker. A subsequent destroy returns true to
+the initiator and closes the sibling cache channel. The sibling session
+must still read another cache. Each connection remembers its most recent
+1024 retired channel IDs to isolate delayed lifecycle notifications. A new
+acceptance of the same ID takes effect at the acknowledgement, even when
+the next notification shares that TCP packet. Unknown channels still fail.
+
+The native profile requires POF for both message and application data.
+JSON support would require a compatible proxy, explicit payload selection
+and separate type, null and key identity qualification. The current adapter
+rejects JSON before connecting.
 
 ## Secure proxy discovery and recovery
 
