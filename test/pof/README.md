@@ -625,8 +625,18 @@ The source SHA-256 is `d7d256839f4a3330eb0ce2e2484d896ae2aef803d88d7cd44eb043566
 the 12-frame file is `908c6557b1fda6002f5b01e6585b15ffd1c933b92261410176d7be8308254c0a`.
 The common runner regenerates the Java controls and independent result frames
 on every CE line. The live suite covers v0/v1 and both storage formats, with
-comparator extrema on JSON/POF and explicit primitive aggregators on POF.
-JSON refusal is checked before dispatch and followed by same-session reuse.
+comparator extrema and explicit primitive aggregators on JSON and POF.
+The test harness reads the core alias resource and requires all fourteen
+registrations together for the seven [Java #264](https://github.com/oracle/coherence/issues/264)
+controls. With the aliases present, independent POF sessions seed and verify
+the Java inputs for both serializers. With them absent, the suite checks
+server errors for JSON requests and verifies same-session reuse.
+
+The qualified CE 14.1.2 and 15.1.1 `DoubleMin` class with SHA-256
+`e1bac5963b734866c8c6b563f857900f1e222dbd50b6d8f8d915edf00f3f660d`
+starts at the largest finite double. For a single positive infinity the
+suite expects that finite result only on this class. Other implementations
+must return positive infinity. These checks run entirely in the test harness.
 
 Controls include nullable results, 64-bit precision and overflow, floating
 conversion, empty/all-null inputs, key and filter selections, priority,

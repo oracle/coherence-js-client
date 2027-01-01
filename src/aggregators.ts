@@ -655,47 +655,49 @@ export namespace aggregator {
     }
   }
 
-  /** @internal Explicit Java primitive aggregation, available only with POF. */
+  /** @internal Explicit Java primitive aggregation. JSON requires the server aliases from Coherence #264. */
   export abstract class PrimitiveAggregator<R extends bigint | number> extends EntryAggregator<any, any, R | null> implements ExactAggregator<R | null> {
     declare readonly [aggregationResult]: R | null
     protected constructor (name: string, value: extractor.ValueExtractor | string) {
       super(aggregatorName(name), numericExtractor(value))
       Object.freeze(this)
     }
-    toJSON (): never { throw new TypeError('Explicit Long and Double aggregators require POF') }
+    toJSON () {
+      return { '@class': this['@class'], extractor: this.extractor, parallel: false }
+    }
   }
 
-  /** Sum Java longValue operands with signed 64-bit wrapping arithmetic. POF only; empty/all-null selections return null. */
+  /** Sum Java longValue operands with signed 64-bit wrapping arithmetic. Empty or all-null selections return null. */
   export class LongSumAggregator extends PrimitiveAggregator<bigint> {
     constructor (value: extractor.ValueExtractor | string) { super('LongSum', value) }
   }
 
-  /** Minimum Java longValue; floating operands lose their fractional part. POF only; empty/all-null selections return null. */
+  /** Minimum Java longValue. Floating operands lose their fractional part. Empty or all-null selections return null. */
   export class LongMinAggregator extends PrimitiveAggregator<bigint> {
     constructor (value: extractor.ValueExtractor | string) { super('LongMin', value) }
   }
 
-  /** Maximum Java longValue; floating operands lose their fractional part. POF only; empty/all-null selections return null. */
+  /** Maximum Java longValue. Floating operands lose their fractional part. Empty or all-null selections return null. */
   export class LongMaxAggregator extends PrimitiveAggregator<bigint> {
     constructor (value: extractor.ValueExtractor | string) { super('LongMax', value) }
   }
 
-  /** Sum operands in Java double precision. POF only; empty/all-null selections return null. */
+  /** Sum operands in Java double precision. Empty or all-null selections return null. */
   export class DoubleSumAggregator extends PrimitiveAggregator<number> {
     constructor (value: extractor.ValueExtractor | string) { super('DoubleSum', value) }
   }
 
-  /** Average operands in Java double precision. POF only; empty/all-null selections return null. */
+  /** Average operands in Java double precision. Empty or all-null selections return null. */
   export class DoubleAverageAggregator extends PrimitiveAggregator<number> {
     constructor (value: extractor.ValueExtractor | string) { super('DoubleAverage', value) }
   }
 
-  /** Minimum Java doubleValue. POF only; empty/all-null selections return null. */
+  /** Minimum Java doubleValue. Empty or all-null selections return null. */
   export class DoubleMinAggregator extends PrimitiveAggregator<number> {
     constructor (value: extractor.ValueExtractor | string) { super('DoubleMin', value) }
   }
 
-  /** Maximum Java doubleValue. POF only; empty/all-null selections return null. */
+  /** Maximum Java doubleValue. Empty or all-null selections return null. */
   export class DoubleMaxAggregator extends PrimitiveAggregator<number> {
     constructor (value: extractor.ValueExtractor | string) { super('DoubleMax', value) }
   }
@@ -1094,37 +1096,37 @@ export class Aggregators {
     return new aggregator.SumAggregator(extractorOrProperty)
   }
 
-  /** Explicit Java LongSum; POF only. Empty/all-null selections return null. */
+  /** Java LongSum on POF or JSON with Coherence #264. Empty or all-null selections return null. */
   static longSum (value: extractor.ValueExtractor | string): aggregator.LongSumAggregator {
     return new aggregator.LongSumAggregator(value)
   }
 
-  /** Explicit Java LongMin; POF only. Empty/all-null selections return null. */
+  /** Java LongMin on POF or JSON with Coherence #264. Empty or all-null selections return null. */
   static longMin (value: extractor.ValueExtractor | string): aggregator.LongMinAggregator {
     return new aggregator.LongMinAggregator(value)
   }
 
-  /** Explicit Java LongMax; POF only. Empty/all-null selections return null. */
+  /** Java LongMax on POF or JSON with Coherence #264. Empty or all-null selections return null. */
   static longMax (value: extractor.ValueExtractor | string): aggregator.LongMaxAggregator {
     return new aggregator.LongMaxAggregator(value)
   }
 
-  /** Explicit Java DoubleSum; POF only. Empty/all-null selections return null. */
+  /** Java DoubleSum on POF or JSON with Coherence #264. Empty or all-null selections return null. */
   static doubleSum (value: extractor.ValueExtractor | string): aggregator.DoubleSumAggregator {
     return new aggregator.DoubleSumAggregator(value)
   }
 
-  /** Explicit Java DoubleAverage; POF only. Empty/all-null selections return null. */
+  /** Java DoubleAverage on POF or JSON with Coherence #264. Empty or all-null selections return null. */
   static doubleAverage (value: extractor.ValueExtractor | string): aggregator.DoubleAverageAggregator {
     return new aggregator.DoubleAverageAggregator(value)
   }
 
-  /** Explicit Java DoubleMin; POF only. Empty/all-null selections return null. */
+  /** Java DoubleMin on POF or JSON with Coherence #264. Empty or all-null selections return null. */
   static doubleMin (value: extractor.ValueExtractor | string): aggregator.DoubleMinAggregator {
     return new aggregator.DoubleMinAggregator(value)
   }
 
-  /** Explicit Java DoubleMax; POF only. Empty/all-null selections return null. */
+  /** Java DoubleMax on POF or JSON with Coherence #264. Empty or all-null selections return null. */
   static doubleMax (value: extractor.ValueExtractor | string): aggregator.DoubleMaxAggregator {
     return new aggregator.DoubleMaxAggregator(value)
   }

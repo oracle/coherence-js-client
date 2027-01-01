@@ -1186,7 +1186,30 @@ An explicitly empty key iterable selects no entries: `map.aggregate([], Aggregat
 returns zero, while other aggregators retain their server-defined empty result. To aggregate
 the whole cache, omit the key selector or use `Filters.always()`.
 
-With the built-in JSON serializer, aggregate result values preserve bare integer
+Use the explicit numeric aggregators for one-shot Java Long or Double arithmetic.
+On JSON, the deployed server needs the aliases from
+[Coherence #264](https://github.com/oracle/coherence/issues/264#issuecomment-8262834402).
+The same factories also work with POF.
+
+```javascript
+const total = await map.aggregate(Aggregators.longSum('age'))           // bigint | null
+const mean = await map.aggregate(Aggregators.doubleAverage('age'))     // number | null
+```
+
+* `longMin`, `longMax` and `longSum` return `bigint` even for small results.
+  Java converts inputs with `longValue()` and sums wrap at 64 bits.
+* `doubleMin`, `doubleMax`, `doubleSum` and `doubleAverage` return `number`.
+  Signed zero, NaN and infinities follow the server result. The client
+  interprets quoted nonfinite values only in Double result positions.
+
+All seven ignore nulls and return `null` for empty or all-null selections.
+The same result types apply in priority, composite and grouped results.
+A missing alias surfaces as a server error. The client does not probe the
+deployment or retry with different arithmetic. The default `sum` and
+`average` and the set of continuous aggregators are unchanged.
+See [numeric examples and server differences](POF.md#aggregation-results).
+
+For other aggregates, the built-in JSON serializer preserves bare integer
 tokens outside JavaScript's safe integer range as `bigint`. For example, a
 distinct result containing Java Long values `9007199254740992` and
 `9007199254740993` returns two distinct bigint values. Safe integer tokens and

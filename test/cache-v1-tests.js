@@ -72,6 +72,36 @@ describe('CacheService protocol 1', function () {
     server = session = listener = undefined
   })
 
+  it('accepts only completed typed empty JSON numeric scalars as null', async () => {
+    let answer
+    await start(rpc => {
+      if (rpc.type === 'Size') return success(rpc, int(1))
+      assert.equal(rpc.type, 'Aggregate')
+      answer(rpc)
+    }, { format: 'json' })
+    const scalar = Aggregators.priority(Aggregators.longMin(Extractors.identity()))
+    const empty = bytes(Buffer.alloc(0))
+    const first = new Promise(resolve => {
+      answer = rpc => { send(rpc, empty); resolve(rpc) }
+    })
+    let delivered = false
+    const pending = cache.aggregate(scalar).then(() => { delivered = true })
+    const held = await first
+    assert.equal(await cache.size, 1)
+    assert.equal(delivered, false)
+    reject(held)
+    await assert.rejects(pending, /denied/)
+    answer = rpc => success(rpc, empty)
+    assert.equal(await cache.aggregate(scalar), null)
+    await assert.rejects(cache.aggregate(scalar.andThen(Aggregators.count())), /Invalid JSON aggregation/)
+    answer = finish
+    await assert.rejects(cache.aggregate(scalar), /Expected v1 payload google\.protobuf\.BytesValue/)
+    answer = rpc => success(rpc, int(7))
+    await assert.rejects(cache.aggregate(scalar), /Expected v1 payload google\.protobuf\.BytesValue/)
+    answer = rpc => success(rpc, bytes(cache.getSerializer().serialize(7)))
+    assert.equal(await cache.aggregate(scalar), 7n)
+  })
+
   for (const format of ['json', 'pof']) {
     it('checks final aggregate scope and waits for Complete on ' + format, async () => {
       let answer

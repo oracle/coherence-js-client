@@ -578,20 +578,25 @@ converts Long operands through double on the tested releases. For inputs
 Use `Aggregators.longSum(extractor)` for an exact signed 64-bit total when
 that Java arithmetic is appropriate. Existing `sum` and `average` are unchanged.
 
-The explicit numeric controls require a POF session:
+The following controls work with POF and with JSON on deployments that include
+the [Coherence #264 aliases](https://github.com/oracle/coherence/issues/264#issuecomment-8262834402).
 
 | Aggregators | Result | Java arithmetic |
 |---|---|---|
-| `longSum`, `longMin`, `longMax` | `bigint` or null | `longValue()`, signed 64-bit; sums wrap on overflow |
+| `longSum`, `longMin`, `longMax` | `bigint` or null | `longValue()`, signed 64-bit sums wrap on overflow |
 | `doubleSum`, `doubleAverage`, `doubleMin`, `doubleMax` | `number` or null | `doubleValue()`, binary floating-point precision |
 
 All ignore null operands and return null for empty or all-null selections.
-Long conversion truncates floating-point fractions; it is not an arbitrary
-precision sum. For example, `longSum` of 2⁶⁰ + 1 and 2⁶⁰ returns 2⁶¹ + 1,
-while Long.MAX_VALUE plus 1 returns Long.MIN_VALUE. These result types are kept
-inside priority, composite and grouped aggregations as well. The stock JSON
-serializer has no aliases for these seven Java controls, so JSON use rejects
-locally, including nested use, without replacing the requested arithmetic.
+Long conversion truncates floating-point fractions. For example, `longSum`
+of 2⁶⁰ + 1 and 2⁶⁰ returns 2⁶¹ + 1, while Long.MAX_VALUE plus 1 returns
+Long.MIN_VALUE. Priority, composite and grouped aggregations preserve these
+result types. JSON Long results always use `bigint`, including small integers.
+Servers without the aliases report an error on JSON requests.
+
+The server implementation determines the result for an infinity-only input.
+For a single positive infinity, `doubleMin` on the qualified CE 14.1.2 and
+15.1.1 builds returns `Number.MAX_VALUE`. The qualified CE 26.1, 26.10 and
+27.01 builds return positive infinity. Both serializers preserve that result.
 
 The tested CE 14.1.2-0-10 and 15.1.1-0-6 `DoubleMax` implementations start at
 positive `Double.MIN_VALUE`, so a nonempty negative-only or zero-only selection
