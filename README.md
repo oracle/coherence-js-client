@@ -87,8 +87,10 @@ can differ. The keys `true`, `1`, `'1'` and `1n` remain distinct.
 
 `getAll` coalesces repeated JSON keys, including on a near reader.
 `setAll`, explicit key lists for processors and aggregators, and key sets
-in filters reject duplicate serialized keys before dispatch. The client can
-only check entries still present in the supplied JavaScript collection.
+in filters reject duplicate serialized keys before dispatch. JSON `setAll`
+captures the ordered key bytes and value references before encoding values.
+An encoder that edits the input map cannot redirect a later write. The client
+can only check entries still present in the collection when the call starts.
 Duplicate, unrequested or lossy rows reject a bulk result. A failed reply
 does not populate the near cache. Rejecting a response cannot undo a
 processor that ran on the server.

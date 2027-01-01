@@ -1105,13 +1105,21 @@ export namespace util {
       const request = new PutAllRequest()
       this.initRequest(request)
       const encode = batchKeyEncoder(this._serializer)
-      map.forEach((value, key) => {
+      const add = (key: Buffer, value: V) => {
         const e = new Entry()
-        e.setKey(encode(key))
+        e.setKey(key)
         const data = this.encodePutValue(value)
         if (data !== undefined) e.setValue(data)
         request.addEntry(e)
-      })
+      }
+      if (this._serializer.format === 'json') {
+        // A value's toJSON can mutate the input map or a later key. Bind
+        // each value to its original key bytes before encoding any values.
+        const targets = Array.from(map, ([key, value]) => [encode(key), value] as const)
+        for (const [key, value] of targets) add(key, value)
+      } else {
+        map.forEach((value, key) => add(encode(key), value))
+      }
 
       return request
     }

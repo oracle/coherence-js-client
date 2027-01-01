@@ -97,3 +97,42 @@ for (const [type, create] of [
     } finally { await near.close() }
   })
 })
+
+describe('direct JSON write targets', () => {
+  it('captures each key before a value can redirect, remove or append a later write', () => {
+    for (const next of [1, 3]) {
+      const later = { id: 2 }
+      let calls = 0
+      const first = { toJSON () {
+        calls++
+        later.id = next
+        entries.delete('last')
+        entries.set('new', 12)
+        return false
+      } }
+      const entries = new Map([['first', first], [later, 7], ['last', null]])
+      const rows = requests.putAll(entries).getEntryList()
+      assert.deepEqual(rows.map(row => [codec.deserialize(row.getKey_asU8()), codec.deserialize(row.getValue_asU8())]),
+        [['first', false], [{ id: 2 }, 7], ['last', null]])
+      assert.equal(calls, 1)
+    }
+  })
+
+  it('rejects original duplicate targets before any value encoding, readiness or near invalidation', async () => {
+    const { cache, single } = fixture()
+    const near = await cache.near()
+    try {
+      const read = near.get('one')
+      single[0].found(7)
+      await read
+      const before = near.stats.invalidations
+      cache.client.waitForReady = cache.client.putAll = assert.fail
+      const later = { id: 1 }
+      const first = { toJSON () { later.id = 3; return 42 } }
+      await assert.rejects(cache.setAll(new Map([['one', first], [{ id: 1 }, 7], [later, 5]])), /Duplicate JSON wire key/)
+      assert.equal(later.id, 1)
+      assert.equal(await near.get('one'), 7)
+      assert.equal(near.stats.invalidations, before)
+    } finally { await near.close() }
+  })
+})
