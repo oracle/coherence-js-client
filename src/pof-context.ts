@@ -65,7 +65,7 @@ export interface PofType {
 
 type UserType = Extract<PofValue, { type: 'UserType' }>
 type ReadPlan = { graph?: Map<UserType, GraphRecord>, hasFuture: boolean, resultKeys?: Map<PofValue, Uint8Array>,
-  reducers?: ReducerResultCheck, reducerMaps?: ReadonlySet<PofValue> }
+  reducers?: ReducerResultCheck, reducerMaps?: ReturnType<typeof pofReducerMaps>, checkKeys?: Array<() => void> }
 type Container = VectorValue | unknown[] | Map<unknown, unknown> | RecordValue | ObjectArray | SparseArray | UniformCollection | UniformMap
 type GraphBudget = { graph?: Map<GraphRecord, UserType>, ancestors: Set<object>, remaining: number }
 type FutureData = { binding: PofType, version: number, fields: UserType['fields'] }
@@ -451,8 +451,8 @@ export class PofContext implements util.Serializer {
                   validate?: (node: PofValue) => void): unknown {
     // v0 uses an empty byte sequence for absent event values. A POF null is framed.
     if (bytes.length === 0) {
-      if (reducers) throw new TypeError('Missing reducer aggregation result')
       numeric?.validate({ type: 'null' })
+      if (reducers) throw new TypeError('Missing POF aggregation result')
       validate?.({ type: 'null' })
       return null
     }
@@ -467,6 +467,8 @@ export class PofContext implements util.Serializer {
     if (plan.hasFuture && !this.codec.serialize(node).equals(bytes)) {
       throw new Error('Cannot reproduce POF future data exactly')
     }
+    // All reported keys must be admissible before constructing result values.
+    plan.checkKeys?.forEach(check => check())
     const value = create()
     return numeric ? numeric.convert(value) : value
   }
@@ -590,27 +592,30 @@ export class PofContext implements util.Serializer {
 
   private prepareReducer (node: Extract<PofValue, { type: 'Map' }>, plan: ReadPlan): () => unknown {
     const check = plan.reducers!
+    const seen = plan.reducerMaps!.get(node)!
     const entries = node.value.map(([key, value]) => {
       const raw = plan.resultKeys?.get(key)
       if (!raw) throw new TypeError('Missing POF reducer key bytes')
       const bytes = Buffer.concat([Buffer.of(21), raw])
+      const id = check.space.wireIdentity(bytes)
+      if (seen.has(id)) throw new TypeError('Duplicate reducer result key')
+      if (check.expected && !check.expected.has(id)) throw new TypeError('Unexpected reducer result key')
+      seen.add(id)
       const createKey = key.type === 'Double' && Object.is(key.value, -0)
         ? () => new Float64(-0) : this.prepareValue(key, plan, false)
       return { bytes, key: createKey, value: this.prepareValue(value, plan, true) }
     })
-    return () => {
-      const seen = new Set<string>()
-      const keys = entries.map(entry => {
+    const keys: unknown[] = []
+    plan.checkKeys ??= []
+    plan.checkKeys.push(() => {
+      for (const entry of entries) {
         const key = entry.key()
-        const id = check.space.fromBytes(entry.bytes, key)
-        if (seen.has(id)) throw new TypeError('Duplicate reducer result key')
-        if (check.expected && !check.expected.has(id)) throw new TypeError('Unexpected reducer result key')
-        seen.add(id)
-        return key
-      })
+        check.space.fromBytes(entry.bytes, key)
+        keys.push(key)
+      }
       if (new Set(keys).size !== keys.length) throw new TypeError('Duplicate decoded POF reducer key')
-      return new Map(entries.map((entry, i) => [keys[i], entry.value()]))
-    }
+    })
+    return () => new Map(entries.map((entry, i) => [keys[i], entry.value()]))
   }
 
   private prepare (node: UserType, plan: ReadPlan): () => object {

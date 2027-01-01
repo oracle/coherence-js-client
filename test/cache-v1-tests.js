@@ -73,6 +73,44 @@ describe('CacheService protocol 1', function () {
   })
 
   for (const format of ['json', 'pof']) {
+    it('checks final aggregate scope and waits for Complete on ' + format, async () => {
+      let answer
+      await start(rpc => {
+        if (rpc.type === 'Size') return success(rpc, int(1))
+        assert.equal(rpc.type, 'Aggregate')
+        answer(rpc)
+      }, { format })
+      const codec = cache.getSerializer()
+      const map = pairs => format === 'json'
+        ? { '@class': 'util.LiteMap', entries: pairs.map(([key, value]) => ({ key, value })) }
+        : new Map(pairs)
+      const reduce = Aggregators.reduce(Extractors.identity())
+      const group = Aggregators.groupBy(Extractors.identity(), Aggregators.priority(reduce))
+      const agent = format === 'json' ? { toJSON: () => group } : group
+      const one = map([['one', null]])
+      const valid = map([[null, one]])
+      for (const [result, error] of [
+        [map([[1, one], [2, one]]), /Duplicate reducer/],
+        [map([[1, map([['other', 7]])]]), /Unexpected reducer/]
+      ]) {
+        answer = rpc => success(rpc, bytes(codec.serialize(result)))
+        await assert.rejects(cache.aggregate(['one'], agent), error)
+        assert.equal(await cache.size, 1)
+      }
+      const first = new Promise(resolve => {
+        answer = rpc => { send(rpc, bytes(codec.serialize(valid))); resolve(rpc) }
+      })
+      let delivered = false
+      const pending = cache.aggregate(['one'], agent).then(() => { delivered = true })
+      const held = await first
+      assert.equal(await cache.size, 1)
+      assert.equal(delivered, false)
+      reject(held)
+      await assert.rejects(pending, /denied/)
+      answer = rpc => success(rpc, bytes(codec.serialize(valid)))
+      assert.deepEqual(await cache.aggregate(['one'], agent), format === 'json' ? valid.entries : valid)
+    })
+
     it('preserves empty aggregate keys and completes empty processors locally on ' + format, async () => {
       const selections = []
       await start(rpc => {

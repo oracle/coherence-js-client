@@ -4,8 +4,57 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
-import { aggregator } from './aggregators'
-import type { PofValue } from './pof'
+import { PofSerializer, type PofValue } from './pof'
+
+/** @internal Each reducer position has its own identity, even for a reused child. */
+export type AggregatePlan =
+  | { readonly kind: 'value', readonly numeric?: 'json' | 'Long' | 'Double', readonly recordMode?: 0 | 1, readonly searchLimit?: number }
+  | { readonly kind: 'reduce' }
+  | { readonly kind: 'composite', readonly children: readonly AggregatePlan[] }
+  | { readonly kind: 'group', readonly child: AggregatePlan }
+
+export function hasReducer (plan: AggregatePlan): boolean {
+  switch (plan.kind) {
+    case 'reduce': return true
+    case 'group': return hasReducer(plan.child)
+    case 'composite': return plan.children.some(hasReducer)
+    default: return false
+  }
+}
+
+// The outgoing frame already passed control validation. Read only the fields
+// governing results, without inspecting application operands or calling writers.
+export function pofAggregatePlan (bytes: Uint8Array): AggregatePlan {
+  const invalid = () => new TypeError('Invalid POF aggregation control')
+  function plan (node?: PofValue): AggregatePlan {
+    if (node?.type !== 'UserType') throw invalid()
+    const field = (i: number) => node.fields.find(([index]) => i === index)?.[1]
+    switch (node.typeId) {
+      case 39: return plan(field(10)) // PriorityAggregator
+      case 250: return { kind: 'reduce' }
+      case 34: return { kind: 'group', child: plan(field(1)) }
+      case 26: {
+        const list = field(0)
+        if (list?.type !== 'Object[]' || !list.value.length) throw invalid()
+        return { kind: 'composite', children: list.value.map(plan) }
+      }
+      case 36: case 37: case 38: return { kind: 'value', numeric: 'Long' }
+      case 30: case 31: case 32: case 33: return { kind: 'value', numeric: 'Double' }
+      case 251: {
+        const mode = field(0)
+        if (mode?.type !== 'Integer' || (mode.value !== 0 && mode.value !== 1)) throw invalid()
+        return { kind: 'value', recordMode: mode.value }
+      }
+      case 925: {
+        const limit = field(3)
+        if (limit?.type !== 'Integer') throw invalid()
+        return { kind: 'value', searchLimit: limit.value }
+      }
+      default: return { kind: 'value' }
+    }
+  }
+  return plan(new PofSerializer().deserialize(bytes))
+}
 
 /** @internal Preserve existing result shapes except explicitly requested primitive types. */
 export interface NumericResultPlan {
@@ -13,12 +62,9 @@ export interface NumericResultPlan {
   convert (value: any): unknown
 }
 
-/** Capture the expected result before dispatch; later application mutation cannot change it. */
-export function numericResultPlan (agent: unknown, depth = 0): NumericResultPlan | undefined {
-  if (depth > 64) throw new TypeError('Aggregation result nesting limit exceeded')
-  if (agent instanceof aggregator.PrimitiveAggregator) {
-    const long = agent instanceof aggregator.LongSumAggregator || agent instanceof aggregator.LongMinAggregator ||
-      agent instanceof aggregator.LongMaxAggregator
+export function numericResultPlan (plan: AggregatePlan): NumericResultPlan | undefined {
+  if (plan.kind === 'value' && (plan.numeric === 'Long' || plan.numeric === 'Double')) {
+    const long = plan.numeric === 'Long'
     return {
       validate (node) {
         if (node.type === 'null' || node.type === (long ? 'Long' : 'Double')) return
@@ -29,9 +75,8 @@ export function numericResultPlan (agent: unknown, depth = 0): NumericResultPlan
       convert: value => value === null || long || typeof value === 'number' ? value : value.value
     }
   }
-  if (agent instanceof aggregator.PriorityAggregator) return numericResultPlan(agent['aggregator'], depth + 1)
-  if (agent instanceof aggregator.CompositeAggregator) {
-    const plans = agent.aggregators.map(child => numericResultPlan(child, depth + 1))
+  if (plan.kind === 'composite') {
+    const plans = plan.children.map(numericResultPlan)
     if (!plans.some(Boolean)) return undefined
     return {
       validate (node) {
@@ -44,8 +89,8 @@ export function numericResultPlan (agent: unknown, depth = 0): NumericResultPlan
       convert: values => values.map((value: unknown, i: number) => plans[i]?.convert(value) ?? value)
     }
   }
-  if (agent instanceof aggregator.GroupAggregator) {
-    const child = numericResultPlan(agent['aggregator'], depth + 1)
+  if (plan.kind === 'group') {
+    const child = numericResultPlan(plan.child)
     if (!child) return undefined
     return {
       validate (node) {

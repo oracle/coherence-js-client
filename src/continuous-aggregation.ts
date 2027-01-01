@@ -47,7 +47,7 @@ type Operation = 'Register' | 'Query' | 'Remove'
 /** @internal Use the same serialized predicate, agent and result codec as aggregate(). */
 export function defineAggregation<K, V, R> (
   cache: NamedCacheClient<K, V>, session: Session, lifetime: AbortSignal,
-  predicate: filter.Filter, agent: aggregator.EntryAggregator<K, V>, decode: (bytes: Buffer) => R | null
+  predicate: filter.Filter, agent: aggregator.EntryAggregator<K, V>, decoder: (encoded: Uint8Array) => (bytes: Buffer) => R | null
 ): ContinuousAggregation<R> {
   validateViewPredicate(predicate)
   if (!(agent instanceof aggregator.EntryAggregator) || !supported.has(Object.getPrototypeOf(agent)) ||
@@ -56,6 +56,7 @@ export function defineAggregation<K, V, R> (
   }
   const request = cache.getRequestFactory().aggregate(predicate, agent)
   const definition = { filter: request.getFilter_asU8(), aggregator: request.getAggregator_asU8() }
+  const decode = decoder(definition.aggregator)
   const format = cache.getSerializer().format
   checkViewSelection(format, definition.filter)
 
