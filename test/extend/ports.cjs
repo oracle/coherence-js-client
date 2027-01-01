@@ -11,7 +11,7 @@ const { createServer } = require('node:net')
 
 // Keep both TCP and UDP reservations while selecting distinct proxy and
 // cluster ports. Only a collision during selection can request a new port.
-exports.ports = async function ports (first = 0) {
+exports.ports = async function ports (first = 0, count = 2) {
   const reservations = []
   try {
     const result = []
@@ -27,12 +27,12 @@ exports.ports = async function ports (first = 0) {
         udp.bind(port, '127.0.0.1')
         await once(udp, 'listening')
         result.push(port)
-        if (result.length === 2) return result
+        if (result.length === count) return result
       } catch (err) {
         if (err.code !== 'EADDRINUSE') throw err
       }
     }
-    throw new Error('No pair of free TCP/UDP loopback ports')
+    throw new Error('Insufficient free TCP/UDP loopback ports')
   } finally {
     await Promise.all(reservations.map(s => new Promise(done => s.close(done))))
   }

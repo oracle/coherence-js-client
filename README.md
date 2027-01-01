@@ -3,7 +3,7 @@
 The JavaScript Client for Oracle Coherence lets Node applications access
 caches, queues and topics in a Coherence cluster over gRPC. This source tree
 also includes an [experimental native Extend cache connection](#choosing-a-session-transport)
-for a dedicated loopback POF proxy.
+for a POF proxy over TLS or an explicit loopback connection.
 
 ### Features
 * Familiar `Map`-like interface for manipulating entries
@@ -137,8 +137,8 @@ Existing `new Session(options)` calls keep their gRPC behavior. The asynchronous
 one transport for the life of the session. Omit `transport` or specify
 `transport: 'grpc'` for gRPC, with the same lazy connection, TLS, discovery,
 JSON and cache protocol defaults as the constructor. Use `transport: 'extend'`
-only for a dedicated plaintext POF proxy on IPv4 loopback. The example uses
-18845 as the proxy's TCP port.
+for the native POF cache profile. The example connects directly to a local
+development proxy on port 18845.
 
 ```ts
 import { Session } from '@oracle/coherence'
@@ -164,22 +164,88 @@ same `getCache<K, V>` and `getMap<K, V>` calls on either transport. In
 TypeScript, check `session.transport` to narrow to the gRPC `Session` or
 the `ExtendSession` type. An unsuccessful connection never switches provider.
 
-**Extend configuration.** All four options in the example are required.
-Use the numeric address `127.0.0.1` and a port from 1 through 65535. Extend
-ignores gRPC environment settings and rejects conflicting options before
-opening a socket, including scope, TLS, channel options and `cacheProtocol`.
-Optional settings are `pofTypes` (a snapshot of the session's [POF bindings](POF.md)),
-`requestTimeoutInMillis` (1–10000, default 10000) and `signal` (an
-`AbortSignal` for opening the connection). The proxy must use compatible POF
-serialization. The client uses a single connection with one operation at a
-time and room for 16 waiting operations. Each operation's budget includes
-queueing and any first-use cache negotiation.
+**Extend routes and security**
+
+Choose either `plaintext: true` for numeric loopback (`127.0.0.1` or `[::1]`)
+or `tls` for a verified proxy connection. Use a direct `host:port` address,
+optionally with a numeric `subport`, or use NameService discovery. Both paths
+require `format: 'pof'` and a proxy with compatible [POF bindings](POF.md).
+The following session uses mutual TLS and looks up `tenant:SecureProxy`.
+
+```ts
+import { readFileSync } from 'node:fs'
+import { Session } from '@oracle/coherence'
+
+async function readSecureScore() {
+  const session = await Session.connect({
+    transport: 'extend',
+    format: 'pof',
+    address: 'coherence:///directory.example.com:7574/Orders',
+    scope: 'tenant',
+    proxy: 'SecureProxy',
+    tls: {
+      serverName: 'proxy.example.com',
+      ca: readFileSync('roots.pem'),
+      cert: readFileSync('client.pem'),
+      key: readFileSync('client.key')
+    },
+    reconnect: true
+  })
+  try {
+    return await session.getCache<string, number>('scores').get('Ada', AbortSignal.timeout(2000))
+  } finally {
+    await session.close()
+  }
+}
+```
+
+* Discovery requires an explicit directory host, port, cluster and proxy name.
+  The temporary NameService v1 connection uses cleartext on multiplexed
+  subport 3. The cluster and lookup name are visible on the network. Use a
+  trusted directory network. The client sends no certificate or identity
+  token to the directory. A missing service raises `ExtendProxyNotFoundError`.
+  Supply either a scoped proxy name or a separate scope and proxy.
+* The proxy always uses the configured security policy. TLS verifies the
+  certificate against the fixed `serverName` on every hop. Omit `ca` for
+  Node's default trust roots. Supply both `cert` and `key` as PEM for mutual
+  TLS. The native client ignores gRPC TLS environment settings.
+* An optional TLS-only `identityToken` holds pre-serialized bytes for a
+  configured Java identity asserter. The client copies them on open and
+  uses them for the proxy connection and its channels. Check that your server
+  authorizes the identity. Stock CE 26.10 rejected the tested Java Subject
+  even with a trusted client certificate. Refusal ends that attempt.
+* The proxy can redirect once with an ordered list of up to 32 addresses.
+  Only a failed TCP dial advances the list. TLS failures, protocol errors
+  and authorization refusals stop it. Plaintext stays on numeric loopback.
+  A direct port ranges from 1 to 65535. A multiplexed endpoint requires a
+  base port from 1 to 65534 and a subport from 1 to 65535.
+
+**Cancellation and recovery**
+
+`requestTimeoutInMillis` is a positive integer up to 10000 (the default).
+The session runs one operation at a time with room for 16 waiters. A single
+budget covers waiting, discovery, dialing, TLS, negotiation, cache channel
+acquisition and the reply. The factory's `signal` controls initial connection
+only. Native cache calls accept a final optional `AbortSignal`, including
+`cache.set(key, value, undefined, signal)` and `cache.encoded().get(key, signal)`.
+Closing the session cancels pending work and retires all handles.
+
+By default, losing a connection closes the session. With `reconnect: true`,
+a detected loss clears the negotiated capabilities and triggers
+`SessionLifecycleEvent.DISCONNECTED`. A subsequent operation can discover a
+new endpoint and open a new connection. Successful negotiation triggers
+`SessionLifecycleEvent.RECONNECTED`. Unreleased handles acquire fresh cache
+channels on first use. Old requests and queued operations from the lost
+connection fail without replay. No background reconnect loop runs.
 
 **Capabilities.** Inspect `session.capabilities.operations` for the adapter's
 local operation names. On gRPC, `configuredCacheProtocol` describes the selected
 cache API. On Extend, `connect` waits for protocol negotiation and opens the
 cache service. The `negotiated` object then reports Messaging 3, CacheService 1
 and NamedCache 10. The first supported operation acquires the cache channel.
+The active `endpoint`, `generation` and `negotiated` fields are present
+only while the native connection is live. The generation starts at 1 and
+increases on each successful reconnect.
 The `deployment` field stays `'unknown'` because protocol versions cannot
 establish storage readiness, patch level or application registrations.
 Closed sessions report an empty operation list.
@@ -200,11 +266,10 @@ The [stock CE 26.10 exchange](test/extend/README.md) checks these boundaries.
 Unsupported operations throw or reject with `UnsupportedOperationError`
 before dispatch. These include nonzero TTLs, bulk methods, readiness and size
 queries, destroy, queries, processors, remote listeners, near caches, queues
-and topics. Discovery, authentication, TLS, unsolicited events and automatic
-reconnect are outside this profile. A lost or malformed reply retires the
-connection. A dispatched mutation without confirmation rejects with
-`UncertainMutationError`. Check the state from a new session before deciding
-whether another write is appropriate. The client never replays a write.
+and topics. A lost or malformed reply retires the connection. A dispatched
+mutation without confirmation rejects with `UncertainMutationError`, even
+when canceled locally. Check current state before deciding whether another
+write is appropriate. The client never replays the mutation.
 
 #### Choosing the cache protocol
 

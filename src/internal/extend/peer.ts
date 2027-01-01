@@ -1,0 +1,200 @@
+/*
+ * Copyright (c) 2027, Oracle and/or its affiliates.
+ *
+ * Licensed under the Universal Permissive License v 1.0 as shown at
+ * https://oss.oracle.com/licenses/upl.
+ */
+
+import { once } from 'node:events'
+import { isIP, Socket } from 'node:net'
+import { checkServerIdentity, connect as secure } from 'node:tls'
+import { checked, label, type Endpoint, type Route } from './route'
+import * as protocol from './protocol'
+
+export class UncertainMutationError extends Error {
+  constructor (cause: unknown) {
+    super('Extend mutation outcome is unknown', { cause })
+    this.name = 'UncertainMutationError'
+  }
+}
+
+class DialFailure extends Error {}
+type Track = (socket: Socket) => void
+
+async function dial (target: Endpoint, tls: Route['tls'], limit: AbortSignal, track: Track): Promise<Socket> {
+  limit.throwIfAborted()
+  const raw = new Socket()
+  track(raw)
+  try {
+    raw.connect(target.port, target.host)
+    await once(raw, 'connect', { signal: limit })
+  } catch {
+    raw.destroy()
+    limit.throwIfAborted()
+    throw new DialFailure('Cannot reach Extend endpoint')
+  }
+  try {
+    if (target.subport) {
+      // The Coherence socket multiplexer runs below TLS.
+      const prefix = Buffer.alloc(8)
+      prefix.writeUInt32BE(0x5ac1e000)
+      prefix.writeUInt32BE(target.subport, 4)
+      raw.write(prefix)
+    }
+    if (!tls) return raw
+    const { serverName, context } = tls
+    const socket = secure({
+      socket: raw, secureContext: context, rejectUnauthorized: true,
+      servername: isIP(serverName) ? undefined : serverName,
+      checkServerIdentity: (_, certificate) => checkServerIdentity(serverName, certificate)
+    })
+    track(socket)
+    await once(socket, 'secureConnect', { signal: limit })
+    return socket
+  } catch {
+    raw.destroy()
+    limit.throwIfAborted()
+    throw new Error('Extend secure connection failed')
+  }
+}
+
+// A peer owns all callbacks, channel IDs, correlations and partial replies for
+// exactly one TCP connection. No pending request can migrate to another peer.
+export class Peer {
+  private next = BigInt(0)
+  private service = 0
+  private readonly channels = new Set<number>()
+  private readonly closed = new AbortController()
+  private receive?: (data: Buffer) => void
+  readonly endpoint: string
+
+  private constructor (private readonly socket: Socket, subport?: number) {
+    this.endpoint = label({ host: socket.remoteAddress!, port: socket.remotePort!, subport })
+    socket.on('error', () => this.stop(new Error('Extend socket failed')))
+    socket.on('close', () => this.stop())
+    socket.on('data', (data: Buffer) => {
+      if (!this.receive) this.stop(new Error('Unexpected Extend message'))
+      else this.receive(data)
+    })
+    if (socket.destroyed) this.stop()
+  }
+
+  get stopped (): AbortSignal { return this.closed.signal }
+
+  stop (error: unknown = new Error('Extend connection closed')): void {
+    if (this.stopped.aborted) return
+    this.closed.abort(error)
+    this.socket.destroy()
+  }
+
+  static async connect (route: Route, limit: AbortSignal, track: Track): Promise<Peer> {
+    const target = route.cluster ? await Peer.discover(route, limit, track) : route.address
+    const result = await Peer.open(route, target, false, limit, track)
+    if (result instanceof Peer) return result
+    // Validate the entire list before dialing. Only a TCP dial failure can
+    // advance the list, never a second redirect or TLS/protocol refusal.
+    const seen = new Set([label(target)])
+    for (const candidate of result) {
+      const key = label(checked(candidate, !!route.tls))
+      if (seen.has(key)) throw new Error('Repeated Extend redirect')
+      seen.add(key)
+    }
+    for (const candidate of result) {
+      try {
+        const peer = await Peer.open(route, candidate, true, limit, track)
+        if (peer instanceof Peer) return peer
+        throw new Error('Recursive Extend redirect')
+      } catch (err) {
+        if (!(err instanceof DialFailure)) throw err
+      }
+    }
+    throw new Error('No reachable Extend redirect')
+  }
+
+  private static async discover (route: Route, limit: AbortSignal, track: Track): Promise<Endpoint> {
+    const peer = new Peer(await dial(route.address, undefined, limit, track), 3)
+    try {
+      await peer.exchange(protocol.openConnection(++peer.next, route, true), limit)
+      const channel = await peer.exchange(protocol.openDirectory(++peer.next), limit)
+      return await peer.exchange(protocol.locate(channel, ++peer.next, route.service!), limit)
+    } finally {
+      peer.stop()
+    }
+  }
+
+  private static async open (route: Route, target: Endpoint, redirected: boolean, limit: AbortSignal, track: Track) {
+    checked(target, !!route.tls)
+    const peer = new Peer(await dial(target, route.tls, limit, track), target.subport)
+    try {
+      const redirect = await peer.exchange(protocol.openConnection(++peer.next, route, false, redirected), limit)
+      if (redirect) {
+        peer.stop()
+        return redirect
+      }
+      peer.service = await peer.exchange(protocol.openService(++peer.next, route.identity), limit)
+      return peer
+    } catch (err) {
+      peer.stop(err)
+      throw err
+    }
+  }
+
+  private async exchange<T> (request: protocol.Request<T> | Buffer, signal: AbortSignal, mutation = false): Promise<T> {
+    this.stopped.throwIfAborted()
+    signal.throwIfAborted()
+    const done = Promise.withResolvers<T>()
+    const limit = AbortSignal.any([signal, this.stopped])
+    const cancel = () => done.reject(limit.reason)
+    limit.addEventListener('abort', cancel, { once: true })
+    try {
+      if (Buffer.isBuffer(request)) {
+        this.socket.write(request, err => err ? done.reject(err) : done.resolve(undefined as T))
+      } else {
+        const reader = new protocol.FrameReader()
+        this.receive = bytes => {
+          try {
+            const body = reader.push(bytes)
+            if (body) {
+              this.receive = undefined
+              done.resolve(request.read(body))
+            }
+          } catch (err) {
+            done.reject(err)
+          }
+        }
+        this.socket.write(request.bytes)
+      }
+      return await done.promise
+    } catch (err) {
+      this.stop(err)
+      // TLS can buffer data before reporting even a synchronous write error.
+      if (mutation) throw new UncertainMutationError(err)
+      throw err
+    } finally {
+      this.receive = undefined
+      limit.removeEventListener('abort', cancel)
+    }
+  }
+
+  async acquire (name: string, limit: AbortSignal, token?: Buffer): Promise<number> {
+    const id = await this.exchange(protocol.ensureCache(this.service, ++this.next, name), limit)
+    try {
+      if (id === this.service || this.channels.has(id)) throw new Error('Duplicate Extend channel')
+      await this.exchange(protocol.acceptChannel(++this.next, id, token), limit)
+      this.channels.add(id)
+      return id
+    } catch (err) {
+      this.stop(err)
+      throw err
+    }
+  }
+
+  async release (channel: number, limit: AbortSignal): Promise<void> {
+    await this.exchange(protocol.closeChannel(channel), limit)
+    this.channels.delete(channel)
+  }
+
+  call<T> (channel: number, build: (ch: number, id: bigint) => protocol.Request<T>, limit: AbortSignal, mutation: boolean) {
+    return this.exchange(build(channel, ++this.next), limit, mutation)
+  }
+}

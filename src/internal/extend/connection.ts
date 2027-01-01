@@ -5,12 +5,14 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
-import { once } from 'node:events'
-import { Socket } from 'node:net'
+import type { Socket } from 'node:net'
+import { Peer } from './peer'
+import { checked, type Route } from './route'
 import { serializeKey } from '../../key-identity'
 import { PofContext } from '../../pof-context'
 import { PofFrame } from '../../pof-frame'
 import * as protocol from './protocol'
+export { UncertainMutationError } from './peer'
 
 export interface CacheChannel {
   /** Absence is undefined. A stored null is a complete POF frame. */
@@ -20,76 +22,99 @@ export interface CacheChannel {
   release (signal?: AbortSignal): Promise<void>
 }
 
-export class UncertainMutationError extends Error {
-  constructor (cause: unknown) {
-    super('Extend mutation outcome is unknown', { cause })
-    this.name = 'UncertainMutationError'
-  }
-}
-
 function deadline (millis: number, signal?: AbortSignal) {
   const timeout = AbortSignal.timeout(millis)
   return signal ? AbortSignal.any([signal, timeout]) : timeout
 }
 
-/** One request at a time across all channels, including open and release.
- * A protocol violation or an interrupted exchange retires this connection. */
+/** One admission queue across all generations. A loss invalidates queued
+ * operations for the same generation. Only a new call may open a new peer. */
 export class Connection {
-  private next = BigInt(0)
-  private service = 0
-  private readonly channels = new Set<number>()
-  private readonly socket = new Socket()
+  readonly #route: Route
+  private current?: Peer
+  private generation = 0
+  private epoch = new AbortController()
   private readonly closed = new AbortController()
   private readonly ended = Promise.withResolvers<void>()
+  private readonly sockets = new Set<Socket>()
   private readonly queue = new Set<() => void>()
   private busy = false
-  private receive?: (data: Buffer) => void
+  onConnectivity?: (connected: boolean) => void
 
-  private constructor (private readonly codec: PofContext, private readonly timeout: number) {
-    this.socket.on('error', err => this.stop(err))
-    this.socket.on('close', () => {
-      this.close()
-      this.ended.resolve()
-    })
-    this.socket.on('data', (data: Buffer) => {
-      if (!this.receive) this.stop(new Error('Unexpected Extend message'))
-      else this.receive(data)
-    })
+  private constructor (private readonly codec: PofContext, private readonly timeout: number, route: Route) {
+    this.#route = route
   }
 
-  static async open (port: number, codec = new PofContext(), signal?: AbortSignal, timeout = 10000): Promise<Connection> {
+  static async open (port: number, codec = new PofContext(), signal?: AbortSignal, timeout = 10000) {
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new RangeError('Invalid loopback port')
-    const limit = deadline(timeout, signal)
-    limit.throwIfAborted()
-    const s = new Connection(codec, timeout)
+    const route = { address: checked({ host: '127.0.0.1', port }, false), reconnect: false }
+    return Connection.establish(route, codec, signal, timeout)
+  }
+
+  static async establish (route: Route, codec: PofContext, signal: AbortSignal | undefined, timeout: number) {
+    const s = new Connection(codec, timeout, route)
     try {
-      s.socket.connect(port, '127.0.0.1')
-      await once(s.socket, 'connect', { signal: limit })
-      await s.exchange(protocol.openConnection(++s.next), limit)
-      s.service = await s.exchange(protocol.openService(++s.next), limit)
+      await s.run(signal, limit => s.connect(limit))
       return s
     } catch (err) {
       s.close()
+      await s.whenClosed
       throw err
     }
   }
 
   get stopped (): AbortSignal { return this.closed.signal }
   get whenClosed (): Promise<void> { return this.ended.promise }
-
-  close (): void {
-    this.stop(new Error('Extend session closed'))
+  get profile () {
+    if (this.stopped.aborted || !this.current) return undefined
+    return { endpoint: this.current.endpoint, generation: this.generation, negotiated: protocol.versions }
   }
 
-  private stop (cause: unknown): void {
-    if (this.closed.signal.aborted) return
+  private readonly track = (socket: Socket) => {
+    this.sockets.add(socket)
+    // A dial can be canceled outside the interval covered by events.once.
+    socket.on('error', () => socket.destroy())
+    socket.once('close', () => {
+      this.sockets.delete(socket)
+      this.settle()
+    })
+  }
+
+  private settle () {
+    if (this.stopped.aborted && !this.busy && !this.sockets.size) this.ended.resolve()
+  }
+
+  close (cause: unknown = new Error('Extend session closed')): void {
+    if (this.stopped.aborted) return
     this.closed.abort(cause)
-    this.channels.clear()
-    this.socket.destroy()
+    this.#route.identity?.fill(0)
+    this.current?.stop(cause)
+    for (const socket of this.sockets) socket.destroy()
+    this.settle()
+  }
+
+  private async connect (limit: AbortSignal) {
+    if (this.current) return this.current
+    const peer = await Peer.connect(this.#route, limit, this.track)
+    if (limit.aborted) peer.stop(limit.reason)
+    peer.stopped.throwIfAborted()
+    this.current = peer
+    ++this.generation
+    peer.stopped.addEventListener('abort', () => {
+      if (this.current !== peer) return
+      this.current = undefined
+      const old = this.epoch
+      this.epoch = new AbortController()
+      old.abort(peer.stopped.reason)
+      if (!this.#route.reconnect) this.close(peer.stopped.reason)
+      else if (!this.stopped.aborted) this.onConnectivity?.(false)
+    }, { once: true })
+    if (this.generation > 1) this.onConnectivity?.(true)
+    return peer
   }
 
   private async run<T> (signal: AbortSignal | undefined, operation: (limit: AbortSignal) => Promise<T>): Promise<T> {
-    const limit = AbortSignal.any([deadline(this.timeout, signal), this.closed.signal])
+    const limit = AbortSignal.any([deadline(this.timeout, signal), this.closed.signal, this.epoch.signal])
     limit.throwIfAborted()
     if (this.busy) {
       if (this.queue.size >= 16) throw new Error('Extend request queue full')
@@ -115,66 +140,17 @@ export class Connection {
       if (next) {
         this.queue.delete(next)
         next()
-      } else this.busy = false
-    }
-  }
-
-  private async exchange<T> (request: protocol.Request<T> | Buffer, signal: AbortSignal, mutation = false): Promise<T> {
-    this.closed.signal.throwIfAborted()
-    signal.throwIfAborted()
-    const done = Promise.withResolvers<T>()
-    const limit = AbortSignal.any([signal, this.closed.signal])
-    const cancel = () => done.reject(limit.reason)
-    limit.addEventListener('abort', cancel, { once: true })
-    let sent = false
-    try {
-      if (Buffer.isBuffer(request)) {
-        // One-way close completes on local write, without a remote acknowledgment.
-        this.socket.write(request, err => err ? done.reject(err) : done.resolve(undefined as T))
       } else {
-        const reader = new protocol.FrameReader()
-        this.receive = bytes => {
-          try {
-            const body = reader.push(bytes)
-            if (body) {
-              this.receive = undefined
-              done.resolve(request.read(body))
-            }
-          } catch (err) {
-            done.reject(err)
-          }
-        }
-        this.socket.write(request.bytes)
-        sent = true
+        this.busy = false
+        this.settle()
       }
-      return await done.promise
-    } catch (err) {
-      this.stop(err)
-      if (mutation && sent) throw new UncertainMutationError(err)
-      throw err
-    } finally {
-      this.receive = undefined
-      limit.removeEventListener('abort', cancel)
-    }
-  }
-
-  private async acquire (name: string, limit: AbortSignal): Promise<number> {
-    const id = await this.exchange(protocol.ensureCache(this.service, ++this.next, name), limit)
-    try {
-      if (id === this.service || this.channels.has(id)) throw new Error('Duplicate Extend channel')
-      await this.exchange(protocol.acceptChannel(++this.next, id), limit)
-      this.channels.add(id)
-      return id
-    } catch (err) {
-      this.stop(err)
-      throw err
     }
   }
 
   // The session owns one of these per local handle. Ensure and accept are
   // deferred until the first supported operation, inside the same queue slot.
   channel (name: string): CacheChannel {
-    let id: number | undefined
+    let binding: { generation: number, id: number } | undefined
     let released = false
     const check = () => {
       this.closed.signal.throwIfAborted()
@@ -188,8 +164,12 @@ export class Connection {
       const build = prepare(serializeKey(this.codec, key))
       return this.run(signal, async limit => {
         check()
-        id ??= await this.acquire(name, limit)
-        return this.exchange(build(id, ++this.next), limit, mutation)
+        const peer = await this.connect(limit)
+        if (binding?.generation !== this.generation) {
+          const id = await peer.acquire(name, limit, this.#route.identity)
+          binding = { generation: this.generation, id }
+        }
+        return peer.call(binding.id, build, limit, mutation)
       })
     }
     const handle: CacheChannel = {
@@ -203,10 +183,8 @@ export class Connection {
       remove: (key, signal) => call(key, signal, true, k => (ch, seq) => protocol.remove(ch, seq, k)),
       release: signal => this.run(signal, async limit => {
         if (released) return
-        if (id !== undefined) {
-          await this.exchange(protocol.closeChannel(id), limit)
-          this.channels.delete(id)
-        }
+        if (binding?.generation === this.generation) await this.current?.release(binding.id, limit)
+        binding = undefined
         released = true
       })
     }

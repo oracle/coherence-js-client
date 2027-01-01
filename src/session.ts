@@ -470,7 +470,12 @@ function checkGrpcOptions (options?: object): void {
   if ('transport' in options && options.transport !== undefined && options.transport !== 'grpc') {
     throw new TypeError('Use Session.connect for Extend. Expected transport grpc in the Session constructor')
   }
-  if ('plaintext' in options) throw new TypeError('plaintext is an Extend-only option')
+  if ('tls' in options && options.tls && typeof options.tls === 'object' && 'serverName' in options.tls) {
+    throw new TypeError('Expected gRPC TLS options')
+  }
+  for (const field of ['plaintext', 'subport', 'identityToken', 'proxy', 'reconnect']) {
+    if (field in options) throw new TypeError(field + ' is an Extend-only option')
+  }
 }
 
 /**
