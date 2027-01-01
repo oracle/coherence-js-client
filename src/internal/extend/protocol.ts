@@ -16,6 +16,7 @@ const wire = new PofSerializer({ maxBytes: maxFrame, maxDepth: 8, maxElements: 1
 const messaging = 3
 const service = 1
 const cache = 10
+export const versions = Object.freeze({ messaging, cacheService: service, namedCache: cache })
 type Fields = [number, PofValue][]
 const int = (value: number): PofValue => ({ type: 'Integer', value })
 const long = (value: bigint): PofValue => ({ type: 'Long', value })
@@ -164,11 +165,16 @@ export const lookup = (channel: number, id: bigint, key: Buffer) =>
     return new PofFrame(v.value)
   })
 
-// Put and Remove omit ReturnRequired and use the default expiry.
-function acknowledged (value: PofValue) {
-  requireWire(value.type === 'null')
+// Ask the mutation itself for the previous value. A missing Binary is
+// different from a Binary containing a complete POF null.
+function previous (value: PofValue): PofFrame | null {
+  if (value.type === 'null') return null
+  requireWire(value.type === 'Binary')
+  return new PofFrame(value.value)
 }
+
+const returnRequired: PofValue = { type: 'Compact', value: true }
 export const put = (channel: number, id: bigint, key: Buffer, value: Buffer) =>
-  request(channel, cache, 5, id, [[1, binary(key)], [2, binary(value)]], acknowledged)
+  request(channel, cache, 5, id, [[1, binary(key)], [2, binary(value)], [4, returnRequired]], previous)
 export const remove = (channel: number, id: bigint, key: Buffer) =>
-  request(channel, cache, 6, id, [[1, binary(key)]], acknowledged)
+  request(channel, cache, 6, id, [[1, binary(key)], [2, returnRequired]], previous)

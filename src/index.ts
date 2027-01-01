@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020, 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2020, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -8,6 +8,11 @@
 export * from './extractors'
 export * from './comparators'
 export * from './session'
+export type { ExtendSession } from './internal/extend/session'
+export { UncertainMutationError } from './internal/extend/connection'
+export { UnsupportedOperationError } from './transport'
+export type { SessionOptions, GrpcSessionOptions, ExtendSessionOptions, TransportSession,
+              TransportCapabilities, TransportOperation } from './transport'
 export { JsonIntegerKey } from './json-key'
 export * as pof from './pof-api'
 export type { PofType, PofProperty, PofDecimal } from './pof-context'

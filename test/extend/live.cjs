@@ -14,10 +14,8 @@ const { ports } = require('./ports.cjs')
 const { tmpdir } = require('node:os')
 const { delimiter, isAbsolute, join, resolve } = require('node:path')
 const { createInterface } = require('node:readline')
-const { ExtendSession } = require('../../lib/internal/extend/session')
-const { PofContext } = require('../../lib/pof-context')
-const { PofFrame } = require('../../lib/pof-frame')
-const { dataVersion, withChanges } = require('../../lib/pof-hierarchy')
+const { Session, UnsupportedOperationError, event, pof } = require('../../lib')
+const { dataVersion, withChanges } = pof
 
 class Key {
   tenant
@@ -31,7 +29,7 @@ class Parcel extends Asset {
   insured
   weight
 }
-const codec = new PofContext([
+const pofTypes = [
   { typeId: 10001, version: 0, ctor: Key, properties: [
     { index: 0, name: 'tenant', type: 'String' }, { index: 1, name: 'id', type: 'Long' }
   ] },
@@ -41,8 +39,7 @@ const codec = new PofContext([
   { typeId: 8103, version: 2, portable: true, ctor: Parcel, properties: [
     { index: 0, name: 'insured', type: 'Boolean' }, { index: 1, name: 'weight', type: 'Integer' }
   ] }
-])
-const frame = value => new PofFrame(codec.serialize(value))
+]
 
 function executable (home, name) {
   const dir = process.env[home]
@@ -51,43 +48,71 @@ function executable (home, name) {
 }
 
 async function exercise (port) {
-  const first = await ExtendSession.open(port, codec)
+  const options = { transport: 'extend', plaintext: true, address: '127.0.0.1:' + port, format: 'pof', pofTypes }
+  const first = await Session.connect(options)
   let second
   try {
-    second = await ExtendSession.open(port, codec)
-    const [a, alias] = await Promise.all([first.ensure('parcels'), first.ensure('parcels')])
+    second = await Session.connect(options)
+    assert.deepEqual(first.capabilities.negotiated, { messaging: 3, cacheService: 1, namedCache: 10 })
+    const a = first.getCache('parcels')
+    const alias = first.getMap('parcels')
     assert.equal(alias, a)
-    const b = await second.ensure('parcels')
+    const b = second.getCache('parcels')
     assert.notEqual(a, b)
-    assert.equal(await a.lookup('missing'), undefined)
-    assert.deepEqual((await a.lookup('nullable')).toBuffer(), codec.serialize(null))
-    assert.deepEqual((await a.lookup('zero')).toBuffer(), codec.serialize(0))
+    const raw = a.encoded()
+    const present = await Promise.all(['missing', 'nullable', 'zero'].map(k => a.has(k)))
+    assert.deepEqual(present, [false, true, true])
+    assert.equal(await a.getOrDefault('missing', 9), 9)
+    assert.equal(await a.getOrDefault('nullable', 9), null)
+    assert.equal(await a.getOrDefault('zero', 9), 0)
+    assert.equal(await raw.get('missing'), null)
+    assert.deepEqual((await raw.get('nullable')).toBuffer(), pof.encode(null).toBuffer())
+    assert.deepEqual((await raw.get('zero')).toBuffer(), pof.encode(0).toBuffer())
+    await assert.rejects(a.set('zero', 7, 1), UnsupportedOperationError)
+    await assert.rejects(a.destroy(), UnsupportedOperationError)
+    assert.equal(await a.get('zero'), 0)
+    assert.equal(await a.set('temp', false), null)
+    assert.equal(await a.set('temp', ''), false)
+    assert.equal(await a.set('temp', 0), '')
+    assert.equal(await a.delete('temp'), 0)
+    assert.equal(await a.delete('temp'), null)
 
     const key = Object.assign(new Key(), { tenant: 'shipment', id: 9000000001n })
-    const original = (await a.lookup(key)).toBuffer()
-    const parcel = codec.deserialize(original)
+    const original = await raw.get(key)
+    const parcel = await a.get(key)
     assert.deepEqual(parcel, Object.assign(new Parcel(), {
       number: key.id, name: 'original', insured: true, weight: 12
     }))
     assert.deepEqual([8101, 8102, 8103].map(id => dataVersion(parcel, id)), [5, 5, 5])
-    assert.deepEqual(codec.serialize(parcel), original)
-    const edited = frame(withChanges(parcel, { name: 'updated', weight: 29 }))
-    await a.put(key, edited)
-    await a.put('js-null', frame(null))
-    await a.remove('nullable')
-    assert.equal(await b.lookup('nullable'), undefined)
-    assert.deepEqual((await b.lookup('js-null')).toBuffer(), codec.serialize(null))
+    assert.deepEqual(await a.set(key, parcel), parcel)
+    assert.deepEqual((await raw.get(key)).toBuffer(), original.toBuffer())
+    const updated = withChanges(parcel, { name: 'updated', weight: 29 })
+    const previous = await a.set(key, updated)
+    assert.deepEqual(previous, parcel)
+    const edited = await raw.get(key)
+    // Typed evolvable records retain the exact registration that read them.
+    await assert.rejects(b.set(key, previous), /Incompatible portable registration/)
+    assert.deepEqual(await a.set(key, previous), updated)
+    assert.deepEqual((await b.encoded().set(key, edited)).toBuffer(), original.toBuffer())
+    assert.equal(await raw.set('js-null', pof.encode(null)), null)
+    assert.deepEqual((await raw.set('js-null', pof.encode(null))).toBuffer(), pof.encode(null).toBuffer())
+    assert.equal(await a.delete('nullable'), null)
+    assert.equal(await b.has('nullable'), false)
+    assert.equal(await b.has('js-null'), true)
 
+    const releases = []
+    alias.on(event.MapLifecycleEvent.RELEASED, n => releases.push(n))
     await alias.release()
-    await assert.rejects(a.lookup(key), /released/)
-    const fresh = await first.ensure('parcels')
+    assert.deepEqual(releases, ['parcels'])
+    await assert.rejects(a.get(key), /released/)
+    const fresh = first.getCache('parcels')
     assert.notEqual(fresh, a)
     await a.release()
-    assert.deepEqual((await fresh.lookup(key)).toBuffer(), edited.toBuffer())
-    first.close()
-    await assert.rejects(fresh.lookup(key), /closed/)
-    await b.put('written', frame('survived'))
-    assert.deepEqual((await b.lookup(key)).toBuffer(), edited.toBuffer())
+    assert.deepEqual((await fresh.encoded().get(key)).toBuffer(), edited.toBuffer())
+    await first.close()
+    await assert.rejects(fresh.get(key), /closed/)
+    await b.set('written', 'survived')
+    assert.deepEqual((await b.encoded().get(key)).toBuffer(), edited.toBuffer())
 
     // Optional independent older reader from the Go proof. It uses its own
     // relative POF config and the very same cache on this proxy.
@@ -96,15 +121,15 @@ async function exercise (port) {
       assert.ok(isAbsolute(process.env.EXTEND_CLASSIC_PEER))
       execFileSync(executable('DOTNET_ROOT', 'dotnet'), [process.env.EXTEND_CLASSIC_PEER, String(port)],
         { cwd: process.env.EXTEND_CLASSIC_HOME, timeout: 30000, stdio: 'inherit' })
-      const changed = codec.deserialize((await b.lookup(key)).toBuffer())
+      const changed = await b.get(key)
       assert.equal(changed.name, 'classic')
       assert.equal(changed.weight, 29)
       return 'classic'
     }
     return 'updated'
   } finally {
-    first.close()
-    second?.close()
+    await first.close()
+    await second?.close()
   }
 }
 
@@ -135,7 +160,7 @@ async function run (classes) {
     assert.equal((await lines.next()).value, 'VERIFIED')
     assert.deepEqual(await closed, [0, null])
     console.log('PASS', process.version, 'CE 26.10', sha, 'Messaging 3 CacheService 1 NamedCache 10',
-      'POF presence, release, session isolation and Java readback:', expected, 'peer', peer.pid, 'exited 0')
+      'public POF presence, previous values, release, session isolation and Java readback:', expected, 'peer', peer.pid, 'exited 0')
   } finally {
     peer.stdin.end()
     await closed

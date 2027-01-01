@@ -9,25 +9,29 @@ const assert = require('node:assert/strict')
 const { once } = require('node:events')
 const { createServer } = require('node:net')
 const { test } = require('node:test')
-const { PofFrame } = require('../../lib/pof-frame')
-const { ExtendSession, UncertainMutation } = require('../../lib/internal/extend/session')
+const { Session, event, PofFrame, UncertainMutationError, UnsupportedOperationError } = require('../../lib')
+const { Connection } = require('../../lib/internal/extend/connection')
 const { FrameReader } = require('../../lib/internal/extend/protocol')
 
 const value = new PofFrame(Buffer.from('1564', 'hex'))
-const missing = '07000a004205035b0040'
-const read = '07150a0042050157014c04154e016b40'
-const put = '07050a004205014c04154e016b024c02156440'
+const missing = '07000a004206035b0040'
+const read = '07150a0042060157014c04154e016b40'
+const put = '07050a004206014c04154e016b024c021564046140'
 
 // Script a single connection and hold responses until the test can
 // distinguish queued cancellation from loss after the peer saw a write.
-async function setup (t) {
+function options (port) {
+  return { transport: 'extend', address: '127.0.0.1:' + port, format: 'pof', plaintext: true }
+}
+
+async function connect (t, open = port => Session.connect(options(port))) {
   const server = createServer()
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   let connections = 0
   server.on('connection', () => { ++connections })
   const incoming = once(server, 'connection')
-  const opening = ExtendSession.open(server.address().port)
+  const opening = open(server.address().port)
   const [peer] = await incoming
   const stream = peer[Symbol.asyncIterator]()
   const request = async () => {
@@ -46,7 +50,7 @@ async function setup (t) {
   }
   let session
   t.after(async () => {
-    session?.close()
+    await session?.close()
     peer.destroy()
     await new Promise(resolve => server.close(resolve))
     assert.equal(connections, 1)
@@ -57,13 +61,26 @@ async function setup (t) {
   assert.match(await request(), /^000b03004202/)
   send('000c0400420203410940')
   session = await opening
-  const acquiring = session.ensure('test')
+  return { session, peer, request, send }
+}
+
+async function accept ({ request, send }) {
   assert.equal(await request(), '090101004203014e047465737440')
   const uri = Buffer.from('channel:7#NamedCacheProtocol')
   send('090001004203034e' + uri.length.toString(16) + uri.toString('hex') + '40')
   assert.equal(await request(), '000d0300420401410740')
   send('000e0400420403410740')
-  return { session, handle: await acquiring, peer, request, send }
+}
+
+async function setup (t) {
+  const script = await connect(t, port => Connection.open(port))
+  const handle = script.session.channel('test')
+  const pending = handle.lookup('k')
+  await accept(script)
+  assert.equal(await script.request(), '07150a0042050157014c04154e016b40')
+  script.send('07000a004205035b0040')
+  assert.equal(await pending, undefined)
+  return { ...script, handle }
 }
 
 test('cancel a queued mutation without dispatch, then reuse the same channel', async t => {
@@ -71,30 +88,30 @@ test('cancel a queued mutation without dispatch, then reuse the same channel', a
   const pending = handle.lookup('k')
   assert.equal(await request(), read)
   const controller = new AbortController()
-  const canceled = handle.put('k', value, controller.signal)
+  const canceled = handle.put('k', () => value, controller.signal)
   controller.abort()
   await assert.rejects(canceled, { name: 'AbortError' })
   send(missing)
   assert.equal(await pending, undefined)
   const again = handle.lookup('k')
-  assert.equal(await request(), read.replace('4205', '4206'))
-  send(missing.replace('4205', '4206'))
+  assert.equal(await request(), read.replace('4206', '4207'))
+  send(missing.replace('4206', '4207'))
   assert.equal(await again, undefined)
 })
 
 test('invalid keys and values fail before dispatch, mutations retain admitted bytes', async t => {
   const { handle, request, send } = await setup(t)
   await assert.rejects(handle.lookup(null), /Missing POF key/)
-  await assert.rejects(handle.put('k', Buffer.of(0)), TypeError)
+  await assert.rejects(handle.put('k', () => Buffer.of(0)), TypeError)
   const pending = handle.lookup('k')
   assert.equal(await request(), read)
   const key = Buffer.of(1, 2)
-  const queued = handle.put(key, value)
+  const queued = handle.put(key, () => value)
   key.fill(0)
   send(missing)
   await pending
-  assert.equal(await request(), '07050a004206014c05154c020102024c02156440')
-  send('07000a004206036440')
+  assert.equal(await request(), '07050a004207014c05154c020102024c021564046140')
+  send('07000a004207036440')
   await queued
 })
 
@@ -102,29 +119,36 @@ for (const mode of ['cancel', 'close', 'lost', 'wrong-id', 'truncated']) {
   test('uncertain mutation on ' + mode + ' after dispatch retires the session without replay', async t => {
     const { peer, request, send, handle, session } = await setup(t)
     const controller = new AbortController()
-    const pending = assert.rejects(handle.put('k', value, controller.signal), UncertainMutation)
+    const pending = assert.rejects(handle.put('k', () => value, controller.signal), UncertainMutationError)
     assert.equal(await request(), put)
     const bytesBeforeLoss = peer.bytesRead
-    const queued = assert.rejects(handle.remove('k'), err => !(err instanceof UncertainMutation))
+    const queued = assert.rejects(handle.remove('k'), err => !(err instanceof UncertainMutationError))
     switch (mode) {
       case 'cancel': controller.abort(); break
       case 'close': session.close(); break
       case 'lost': peer.end(); break
-      case 'wrong-id': send('07000a004206036440'); break
+      case 'wrong-id': send('07000a004207036440'); break
       case 'truncated': peer.end(Buffer.of(10, 7)); break
     }
     await Promise.all([pending, queued])
-    await assert.rejects(session.ensure('test'))
+    await assert.rejects(handle.lookup('k'))
     assert.equal(peer.bytesRead, bytesBeforeLoss)
   })
 }
 
 test('release invalidates operations behind it on every alias', async t => {
-  const { handle, session, request } = await setup(t)
-  const alias = await session.ensure('test')
+  const script = await connect(t)
+  const { session, request, send } = script
+  const handle = session.getCache('test')
+  const alias = session.getMap('test')
+  const reading = handle.has('k')
+  await accept(script)
+  assert.equal(await request(), '07150a0042050157014c04154e016b40')
+  send('07000a004205035b0040')
+  assert.equal(await reading, false)
   assert.equal(handle, alias)
   const released = handle.release()
-  const stale = assert.rejects(alias.remove('k'), /released/)
+  const stale = assert.rejects(alias.delete('k'), /released/)
   assert.equal(await request(), '00140300410740')
   await Promise.all([released, stale])
   await alias.release()
@@ -132,9 +156,9 @@ test('release invalidates operations behind it on every alias', async t => {
 
 test('a duplicate cache channel invalidates the connection before acceptance', async t => {
   const { session, request, send, handle } = await setup(t)
-  const blocked = assert.rejects(session.ensure('another'), /Duplicate Extend channel/)
-  assert.match(await request(), /^090101004205/)
-  send('090001004205034e1c' + Buffer.from('channel:7#NamedCacheProtocol').toString('hex') + '40')
+  const blocked = assert.rejects(session.channel('another').lookup('k'), /Duplicate Extend channel/)
+  assert.match(await request(), /^090101004206/)
+  send('090001004206034e1c' + Buffer.from('channel:7#NamedCacheProtocol').toString('hex') + '40')
   await blocked
   await assert.rejects(handle.lookup('k'))
 })
@@ -143,7 +167,7 @@ test('bounded waiting and close settle outstanding reads without sending a queue
   const { handle, session, request, peer } = await setup(t)
   const pending = assert.rejects(handle.lookup('k'), /closed/)
   assert.equal(await request(), read)
-  const queued = Array.from({ length: 16 }, () => assert.rejects(handle.put('k', value), /closed/))
+  const queued = Array.from({ length: 16 }, () => assert.rejects(handle.put('k', () => value), /closed/))
   await assert.rejects(handle.remove('k'), /queue full/)
   const received = peer.bytesRead
   const ended = once(peer, 'end')
@@ -160,14 +184,14 @@ test('an earlier caller deadline retires a blocked read and a late reply cannot 
   assert.equal(await request(), read)
   await pending
   send(missing)
-  await assert.rejects(session.ensure('test'))
+  await assert.rejects(handle.lookup('k'))
 })
 
 test('invalid ports and already canceled connects fail before opening a socket', async () => {
   for (const port of [0, -1, 1.5, '127.0.0.1', 65536]) {
-    await assert.rejects(ExtendSession.open(port), RangeError)
+    await assert.rejects(Connection.open(port), RangeError)
   }
-  await assert.rejects(ExtendSession.open(1, undefined, AbortSignal.abort()), { name: 'AbortError' })
+  await assert.rejects(Connection.open(1, undefined, AbortSignal.abort()), { name: 'AbortError' })
 })
 
 test('the Java launcher skips an occupied UDP port before starting the peer', async t => {
@@ -179,4 +203,268 @@ test('the Java launcher skips an occupied UDP port before starting the peer', as
   const blocked = udp.address().port
   const [proxy, cluster] = await ports(blocked)
   assert.equal(new Set([blocked, proxy, cluster]).size, 3)
+})
+
+test('only explicit compatible options can open a native socket', async t => {
+  const server = createServer()
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  let connections = 0
+  server.on('connection', socket => { ++connections; socket.destroy() })
+  t.after(() => server.close())
+  const direct = options(server.address().port)
+  assert.throws(() => new Session(direct), /Session.connect/)
+  const bad = [
+    { transport: 'auto' }, { transport: 'grpc' }, { transport: null },
+    { address: 'localhost:18845' }, { address: '127.0.0.1:0' }, { address: '127.0.0.1:65536' },
+    { address: '127.0.0.1:018845' }, { address: '192.0.2.1:18845' }, { address: 'coherence:///local' },
+    { address: undefined }, { format: 'json' }, { format: undefined }, { plaintext: false }, { plaintext: undefined },
+    { tls: { enabled: false } }, { scope: 'tenant' }, { cacheProtocol: 'v0' },
+    { channelOptions: {} }, { callOptions: () => ({}) }, { readyTimeoutInMillis: 500 },
+    { requestTimeoutInMillis: 0 }, { requestTimeoutInMillis: 10001 }, { requestTimeoutInMillis: NaN },
+    { pofTypes: [{}] }, { signal: null }, { typo: 42 }
+  ]
+  for (const change of bad) {
+    await assert.rejects(Session.connect({ ...direct, ...change }), e => e instanceof TypeError || e instanceof RangeError)
+  }
+  await assert.rejects(Session.connect({ ...direct, signal: AbortSignal.abort() }), { name: 'AbortError' })
+  assert.equal(connections, 0)
+})
+
+test('capabilities report local support and negotiated versions, never readiness', async t => {
+  class Record {}
+  const types = [{ typeId: 10101, ctor: Record, version: 0, properties: [] }]
+  const { session } = await connect(t, port => {
+    const config = { ...options(port), pofTypes: types }
+    const opening = Session.connect(config)
+    config.address = '127.0.0.1:1'
+    types[0].version = 7
+    return opening
+  })
+  assert.notEqual(session.address, '127.0.0.1:1')
+  assert.equal(session.options.pofTypes[0].version, 0)
+  assert.equal(session.transport, 'extend')
+  const info = session.capabilities
+  assert.equal(info.transport, session.transport)
+  assert.equal(info.deployment, 'unknown')
+  assert.equal(info.configuredCacheProtocol, undefined)
+  assert.deepEqual(info.negotiated, { messaging: 3, cacheService: 1, namedCache: 10 })
+  for (const v of [info, info.negotiated, info.operations, session.options, session.options.pofTypes]) {
+    assert.equal(Object.isFrozen(v), true)
+  }
+  assert.ok(info.operations.includes('get'))
+  assert.ok(!info.operations.includes('ready'))
+  assert.equal(session.channel, undefined)
+  const cache = session.getCache('test')
+  const other = session.getMap('other')
+  assert.deepEqual(session.activeCaches, [cache, other])
+  assert.deepEqual(session.activeCacheNames, new Set(['test', 'other']))
+  const released = []
+  session.on(event.MapLifecycleEvent.RELEASED, n => released.push(n))
+  await Promise.all([session.close(), session.close()])
+  assert.deepEqual(released, ['test', 'other'])
+  assert.equal(await session.waitUntilClosed(), true)
+  assert.equal(session.activeCacheCount, 0)
+  assert.ok(cache.released && other.released && !other.destroyed)
+  assert.deepEqual(session.capabilities.operations, [])
+  assert.equal(session.capabilities.negotiated, undefined)
+  assert.throws(() => session.getCache('test'), /closed/)
+})
+
+test('unsupported paths, formats and lossy targets fail before cache acquisition', async t => {
+  const script = await connect(t)
+  const { session, peer, request, send } = script
+  const initial = peer.bytesRead
+  const cache = session.getCache('test')
+  const encoded = cache.encoded()
+  for (const name of ['', ' ', '\ud800']) assert.throws(() => session.getCache(name), TypeError)
+  const unsupported = UnsupportedOperationError
+  assert.throws(() => session.getMap('test', 'json'), unsupported)
+  assert.throws(() => cache.on(event.MapLifecycleEvent.DESTROYED, () => {}), unsupported)
+  for (const method of ['readBundler', 'continuousAggregation', 'streamEntries', 'streamValues', 'streamKeys',
+    'entryPager', 'keyPager', 'valuePager']) {
+    assert.throws(() => cache[method](), e => e instanceof unsupported && e.operation === method)
+  }
+  for (const [target, methods] of [
+    [session, ['getTopic', 'getQueue', 'getDeque']],
+    [cache, ['near', 'view', 'keyView', 'extractedView', 'projectedView', 'writableView', 'aggregate', 'invoke',
+      'invokeAll', 'hasValue', 'hasEntry', 'destroy', 'clear', 'truncate', 'getAll', 'setAll', 'setIfAbsent',
+      'replace', 'replaceMapping', 'removeMapping', 'entries', 'keys', 'values', 'forEach', 'addIndex',
+      'removeIndex', 'listenProjected', 'addMapListener', 'removeMapListener']],
+    [encoded, ['getAll', 'setAll', 'near']]
+  ]) {
+    for (const method of methods) await assert.rejects(target[method](), unsupported)
+  }
+  for (const key of ['ready', 'size', 'empty']) await assert.rejects(cache[key], unsupported)
+  for (const ttl of [100, -1, NaN]) {
+    await assert.rejects(cache.set('k', 3, ttl), unsupported)
+    await assert.rejects(encoded.set('k', value, ttl), unsupported)
+  }
+  await assert.rejects(encoded.set('k', Buffer.of(1)), TypeError)
+  await assert.rejects(cache.set('k', {}), TypeError)
+  await assert.rejects(cache.get(null), /Missing POF key/)
+  await assert.rejects(cache.get({ getAssociatedKey: 'other' }), /routing/)
+  assert.equal(peer.bytesRead, initial)
+  const valid = cache.getOrDefault('k', 42)
+  await accept(script)
+  assert.equal(await request(), '07150a0042050157014c04154e016b40')
+  send('07000a004205035b0040')
+  assert.equal(await valid, 42)
+})
+
+test('cold writes freeze key and value before ensure and return the previous value in one request', async t => {
+  const script = await connect(t)
+  const { session, request, send } = script
+  const cache = session.getCache('test')
+  const key = Buffer.of(1, 2)
+  const bytes = Buffer.of(3, 4)
+  const put = cache.set(key, bytes, 0)
+  key.fill(10)
+  bytes.fill(11)
+  await accept(script)
+  assert.equal(await request(), '07050a004205014c05154c020102024c05154c020304046140')
+  send('07000a004205034c0315410040')
+  assert.equal(await put, 0)
+  const remove = cache.delete('k')
+  assert.equal(await request(), '07060a004206014c04154e016b026140')
+  send('07000a004206034c02156440')
+  assert.equal(await remove, null)
+})
+
+test('failed cache acquisition retires aliases without dispatching the queued writes', async t => {
+  const { session, peer, request, send } = await connect(t)
+  const cache = session.getCache('test')
+  const one = assert.rejects(cache.set('k', null), /peer rejected/)
+  const two = assert.rejects(session.getMap('test').delete('k'), /peer rejected/)
+  assert.equal(await request(), '090101004203014e047465737440')
+  const sent = peer.bytesRead
+  send('0900010042030161036440')
+  await Promise.all([one, two])
+  assert.equal(await session.waitUntilClosed(), true)
+  assert.equal(cache.released, true)
+  assert.equal(session.activeCacheCount, 0)
+  assert.equal(peer.bytesRead, sent)
+})
+
+test('an unconfirmed public write closes the session and is never replayed', async t => {
+  const script = await connect(t)
+  const { session, peer, request } = script
+  const cache = session.getMap('test')
+  const pending = assert.rejects(cache.set('k', null), UncertainMutationError)
+  await accept(script)
+  assert.equal(await request(), put.replace('4206', '4205'))
+  peer.end()
+  await pending
+  assert.equal(await session.waitUntilClosed(), true)
+  assert.equal(cache.active, false)
+  assert.equal(cache.destroyed, false)
+})
+
+test('default and explicit gRPC use their own channel alongside a live Extend connection', async t => {
+  const grpc = require('@grpc/grpc-js')
+  const { NamedCacheServiceService } = require('../../lib/grpc/services_grpc_pb')
+  const { OptionalValue, MapListenerResponse, MapListenerSubscribedResponse } = require('../../lib/grpc/messages_pb')
+  const server = new grpc.Server()
+  const requests = []
+  server.addService(NamedCacheServiceService, {
+    events (call) {
+      call.on('data', init => {
+        call.write(new MapListenerResponse().setSubscribed(new MapListenerSubscribedResponse().setUid(init.getUid())))
+      })
+      call.on('end', () => call.end())
+    },
+    get ({ request }, callback) {
+      requests.push([request.getCache(), request.getFormat()])
+      callback(null, new OptionalValue().setPresent(true).setValue(Buffer.of(21, 65, 42)))
+    }
+  })
+  const address = await new Promise((resolve, reject) =>
+    server.bindAsync('127.0.0.1:0', grpc.ServerCredentials.createInsecure(),
+      (err, port) => err ? reject(err) : resolve('127.0.0.1:' + port)))
+  t.after(() => server.forceShutdown())
+  const legacy = new Session({ address })
+  const explicit = await Session.connect({ transport: 'grpc', address, format: 'pof' })
+  const defaults = await Session.connect()
+  t.after(() => Promise.all([legacy.close(), explicit.close(), defaults.close()]))
+  assert.equal(defaults.transport, 'grpc')
+  assert.equal(defaults.options.format, 'json')
+  assert.equal(legacy.transport, 'grpc')
+  assert.equal(legacy.capabilities.configuredCacheProtocol, 'v0')
+  assert.equal(explicit.capabilities.negotiated, undefined)
+  const script = await connect(t)
+  const { session, request, send } = script
+  const pending = session.getMap('test').getOrDefault('k', 7)
+  await accept(script)
+  assert.equal(await request(), '07150a0042050157014c04154e016b40')
+  assert.equal(await legacy.getCache('test', 'pof').get('k'), 42)
+  await legacy.close()
+  send('07000a004205035b0040')
+  assert.equal(await pending, 7)
+  await session.close()
+  assert.equal(await explicit.getMap('test').get('k'), 42)
+  assert.deepEqual(requests, [['test', 'pof'], ['test', 'pof']])
+  const v1 = await Session.connect({ transport: 'grpc', address, cacheProtocol: 'v1' })
+  assert.equal(v1.capabilities.configuredCacheProtocol, 'v1')
+  await v1.close()
+  assert.deepEqual(v1.capabilities.operations, [])
+})
+
+test('reacquisition survives stale release and a recycled channel id', async t => {
+  const script = await connect(t)
+  const { session, request, send } = script
+  const old = session.getCache('test')
+  const encoded = old.encoded()
+  const first = old.get('k')
+  await accept(script)
+  assert.equal(await request(), '07150a0042050157014c04154e016b40')
+  send('07000a004205035b0040')
+  assert.equal(await first, null)
+  const releasing = old.release()
+  assert.equal(await request(), '00140300410740')
+  await releasing
+  const fresh = session.getMap('test')
+  assert.notEqual(old, fresh)
+  const reading = fresh.get('k')
+  assert.equal(await request(), '090101004206014e047465737440')
+  send('090001004206034e1c' + Buffer.from('channel:7#NamedCacheProtocol').toString('hex') + '40')
+  assert.equal(await request(), '000d0300420701410740')
+  send('000e0400420703410740')
+  assert.equal(await request(), '07150a0042080157014c04154e016b40')
+  send('07000a004208035b0040')
+  await reading
+  await assert.rejects(encoded.get('k'), /released/)
+  await old.release()
+  assert.equal(fresh, session.getCache('test'))
+  const next = fresh.has('k')
+  assert.equal(await request(), '07150a0042090157014c04154e016b40')
+  send('07000a004209035b0040')
+  assert.equal(await next, false)
+})
+
+test('a rejected native handshake is terminal and never falls back to gRPC', async t => {
+  let attempts = 0
+  const server = createServer(socket => {
+    ++attempts
+    socket.once('data', () => socket.end(Buffer.from('0b0000040042010161036440', 'hex')))
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => server.close())
+  await assert.rejects(Session.connect(options(server.address().port)), /peer rejected/)
+  assert.equal(attempts, 1)
+})
+
+test('the public request timeout covers a held response and settles all handles', async t => {
+  const script = await connect(t, port => Session.connect({ ...options(port), requestTimeoutInMillis: 500 }))
+  const { session, request, peer } = script
+  const cache = session.getCache('test')
+  const pending = assert.rejects(cache.set('k', null), UncertainMutationError)
+  await accept(script)
+  assert.equal(await request(), put.replace('4206', '4205'))
+  const ended = once(peer, 'end')
+  peer.resume()
+  const queued = assert.rejects(cache.delete('k'), e => !(e instanceof UncertainMutationError))
+  await Promise.all([pending, queued, ended])
+  assert.ok(cache.released)
+  assert.equal(await session.waitUntilClosed(), true)
 })

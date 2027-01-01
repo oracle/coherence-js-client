@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020, 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2020, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -18,6 +18,9 @@ import {EventEmitter} from 'events'
 import {PathLike, readFileSync} from 'fs'
 import {event} from './events'
 
+import {ExtendSession} from './internal/extend/session'
+import {ExtendSessionOptions, GrpcSessionOptions, SessionOptions, TransportSession,
+        TransportCapabilities, grpcOperations} from './transport'
 import {NearCacheGroup} from './near-cache'
 import {MessageCodec} from './v1/message-codec'
 import {Topics, type NamedTopic, type TopicOptions} from './named-topic'
@@ -550,6 +553,31 @@ export class Session
   private readonly pof: PofContext
 
   /**
+   * Select one transport for this session. gRPC retains its lazy channel
+   * semantics. Extend negotiates before resolving, without a gRPC fallback.
+   */
+  static connect (options?: GrpcSessionOptions): Promise<Session>
+  static connect (options: ExtendSessionOptions): Promise<ExtendSession>
+  static connect (options: SessionOptions): Promise<TransportSession>
+  static async connect (options: SessionOptions = {}): Promise<TransportSession> {
+    if (!options || typeof options !== 'object') throw new TypeError('Expected session options')
+    if (options.transport === 'extend') return ExtendSession.open(options)
+    if ('signal' in options) throw new TypeError('Connection signal requires Extend')
+    return new Session(options)
+  }
+
+  get transport (): 'grpc' { return 'grpc' }
+
+  get capabilities (): TransportCapabilities {
+    return Object.freeze({
+      transport: this.transport,
+      operations: this.markedForClose ? Object.freeze([]) : grpcOperations,
+      configuredCacheProtocol: this.options.cacheProtocol,
+      deployment: 'unknown'
+    })
+  }
+
+  /**
    * Construct a new `Session` based on the provided {@link Options}.
    *
    * @param sessionOptions  the {@link Options}
@@ -557,6 +585,12 @@ export class Session
   constructor (sessionOptions?: Options | object) {
     super()
 
+    if (sessionOptions && typeof sessionOptions === 'object') {
+      if ('transport' in sessionOptions && sessionOptions.transport !== 'grpc') {
+        throw new TypeError('Use Session.connect for Extend. Expected transport grpc in the Session constructor')
+      }
+      if ('plaintext' in sessionOptions) throw new TypeError('plaintext is an Extend-only option')
+    }
     registerResolver("coherence", CoherenceResolver)
 
     if (sessionOptions) {

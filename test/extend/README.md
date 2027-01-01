@@ -1,9 +1,9 @@
-# Native Extend POF cache proof
+# Native Extend POF session tests
 
-[JS #339](https://github.com/oracle/coherence-js-client/issues/339) exercises
-a Java Extend proxy directly from Node over TCP. This is an internal test
-profile. The npm package excludes the TypeScript implementation, compiled
-files and fixtures. Applications keep the existing gRPC session API.
+[JS #340](https://github.com/oracle/coherence-js-client/issues/340) exercises
+the [public session factory](../../README.md#choosing-a-session-transport) on
+a stock Java proxy. The scripted tests also serve gRPC and Extend calls in
+the same Node process. The Java fixtures stay outside the npm package.
 
 ## Run locally
 
@@ -59,18 +59,19 @@ A second JS session observes its edit before Java verifies storage.
 * Ordinary keys use the existing lossless key serializer. Binary properties
   contain external POF frames. A singleton GetAll returns either no row
   (`undefined`) or a frame for the exact key, including null or integer zero.
-  Put and Remove use default expiry and omit previous values.
-* Calls are serialized with a maximum of 16 waiting operations. The ten-second
-  budget includes queueing. Cancellation before dispatch skips the request.
+  Put and Remove request previous values in the same call using properties
+  4 and 2 respectively. A previous Binary can contain a POF null.
+* Calls are serialized with a maximum of 16 waiting operations. The default
+  ten-second budget includes queueing. Cancellation before dispatch skips the request.
   A lost or invalid reply retires the session. A mutation sent without a
-  confirmed reply fails with `UncertainMutation` and is never retried.
+  confirmed reply fails with `UncertainMutationError` and is never retried.
 * Handles share a cache channel by name within one session. Release sends
   a one-way close and retires every alias. Reacquiring preserves data and a
   stale release cannot retire the new handle. Closing one session leaves the
   other usable.
 
 Use a dedicated test cache with no unsolicited events. The proof bounds frames
-to 16 MiB and retains the ordinary 4 MiB application POF limit. Public session
-selection, discovery, TLS and authentication, reconnect, key association,
+to 16 MiB and retains the ordinary 4 MiB application POF limit. Discovery, TLS
+and authentication, reconnect, key association,
 listeners and other services are separate [epic #338](https://github.com/oracle/coherence-js-client/issues/338)
 work.

@@ -1,7 +1,9 @@
 # JavaScript Client for Oracle Coherence
 
 The JavaScript Client for Oracle Coherence lets Node applications access
-caches, queues and topics in a Coherence cluster over gRPC.
+caches, queues and topics in a Coherence cluster over gRPC. This source tree
+also includes an [experimental native Extend cache connection](#choosing-a-session-transport)
+for a dedicated loopback POF proxy.
 
 ### Features
 * Familiar `Map`-like interface for manipulating entries
@@ -127,6 +129,82 @@ Use `new Session({ format: 'pof' })` to opt into native Portable Object Format (
 An explicit format on `getCache(name, 'json')` or `getMap(name, 'pof')` overrides the session
 default. The proxy must support that serializer. Matching the storage format can avoid server-side
 conversion for some operations. Serialization errors fail the operation without retrying as JSON.
+
+#### Choosing a session transport
+
+Existing `new Session(options)` calls keep their gRPC behavior. The asynchronous
+`Session.connect(options)` factory accepts a `SessionOptions` object and selects
+one transport for the life of the session. Omit `transport` or specify
+`transport: 'grpc'` for gRPC, with the same lazy connection, TLS, discovery,
+JSON and cache protocol defaults as the constructor. Use `transport: 'extend'`
+only for a dedicated plaintext POF proxy on IPv4 loopback. The example uses
+18845 as the proxy's TCP port.
+
+```ts
+import { Session } from '@oracle/coherence'
+
+async function readScore() {
+  const session = await Session.connect({
+    transport: 'extend',
+    address: '127.0.0.1:18845',
+    plaintext: true,
+    format: 'pof'
+  })
+  try {
+    const cache = session.getCache<string, number>('scores')
+    return await cache.getOrDefault('Ada', 0)
+  } finally {
+    await session.close()
+  }
+}
+```
+
+Use a separate session for each transport. A `TransportSession` accepts the
+same `getCache<K, V>` and `getMap<K, V>` calls on either transport. In
+TypeScript, check `session.transport` to narrow to the gRPC `Session` or
+the `ExtendSession` type. An unsuccessful connection never switches provider.
+
+**Extend configuration.** All four options in the example are required.
+Use the numeric address `127.0.0.1` and a port from 1 through 65535. Extend
+ignores gRPC environment settings and rejects conflicting options before
+opening a socket, including scope, TLS, channel options and `cacheProtocol`.
+Optional settings are `pofTypes` (a snapshot of the session's [POF bindings](POF.md)),
+`requestTimeoutInMillis` (1–10000, default 10000) and `signal` (an
+`AbortSignal` for opening the connection). The proxy must use compatible POF
+serialization. The client uses a single connection with one operation at a
+time and room for 16 waiting operations. Each operation's budget includes
+queueing and any first-use cache negotiation.
+
+**Capabilities.** Inspect `session.capabilities.operations` for the adapter's
+local operation names. On gRPC, `configuredCacheProtocol` describes the selected
+cache API. On Extend, `connect` waits for protocol negotiation and opens the
+cache service. The `negotiated` object then reports Messaging 3, CacheService 1
+and NamedCache 10. The first supported operation acquires the cache channel.
+The `deployment` field stays `'unknown'` because protocol versions cannot
+establish storage readiness, patch level or application registrations.
+Closed sessions report an empty operation list.
+
+| Extend operation | Behavior |
+| --- | --- |
+| `getCache`, `getMap` | One handle per exact, nonblank name per session. Only POF is supported. |
+| `get`, `getOrDefault`, `has` | A single GetAll for one ordinary, losslessly encoded key. Only a missing key selects the default. A stored null returns null. |
+| `set`, `delete` | Return the previous value from the mutation itself. Both absence and previous null give null. Use default expiry or zero. |
+| `encoded().get`, `encoded().set` | Use `PofFrame` values and ordinary typed keys. A returned frame can contain POF null. A missing Binary returns null. |
+| `on`, `release`, `close` | Local release notifications only. Release retires all aliases and sends a one-way channel close if acquired. Reacquisition preserves data. Session close leaves other sessions usable. |
+
+Portable records with unread data belong to the session that decoded them.
+Use `pof.withChanges` with that session or transfer a frame using `encoded()`
+between compatible caches. Avoid custom key association or partition routing.
+The [stock CE 26.10 exchange](test/extend/README.md) checks these boundaries.
+
+Unsupported operations throw or reject with `UnsupportedOperationError`
+before dispatch. These include nonzero TTLs, bulk methods, readiness and size
+queries, destroy, queries, processors, remote listeners, near caches, queues
+and topics. Discovery, authentication, TLS, unsolicited events and automatic
+reconnect are outside this profile. A lost or malformed reply retires the
+connection. A dispatched mutation without confirmation rejects with
+`UncertainMutationError`. Check the state from a new session before deciding
+whether another write is appropriate. The client never replays a write.
 
 #### Choosing the cache protocol
 
