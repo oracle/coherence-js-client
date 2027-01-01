@@ -35,14 +35,26 @@ def binary_put_all(deps):
     return digest not in AFFECTED_BINARY_PUT_ALL
 
 
-def double_max_class(deps):
-    """Identify the independently reproduced old Java DoubleMax initialization."""
+def numeric_support(deps):
+    """Choose live expectations by the actual core aliases and native extrema implementations."""
     core, = [p for p in deps.split(os.pathsep)
              if Path(p).name.startswith("coherence-") and Path(p).name[10:11].isdigit()]
     with zipfile.ZipFile(core) as jar:
-        digest = hashlib.sha256(jar.read("com/tangosol/util/aggregator/DoubleMax.class")).hexdigest()
-    print("Numeric DoubleMax class SHA-256: " + digest, file=sys.stderr)
-    return digest
+        declarations = jar.read("META-INF/type-aliases.properties").decode("latin-1").splitlines()
+        names = ("LongSum", "LongMin", "LongMax", "DoubleSum", "DoubleAverage", "DoubleMin", "DoubleMax")
+        aliases = [line.strip() for line in declarations if line.strip().split("=")[0] in
+                   {prefix + name for prefix in ("aggregator.", "util.aggregator.") for name in names}]
+        if aliases:
+            expected = [line for name in names for line in (
+                f"aggregator.{name}=util.aggregator.{name}",
+                f"util.aggregator.{name}=com.tangosol.util.aggregator.{name}")]
+            assert sorted(aliases) == sorted(expected), aliases
+        env = {"CE_JSON_NUMERIC": str(bool(aliases)).lower()}
+        for op in ("Min", "Max"):
+            digest = hashlib.sha256(jar.read(f"com/tangosol/util/aggregator/Double{op}.class")).hexdigest()
+            print(f"Numeric Double{op} class SHA-256: {digest}", file=sys.stderr)
+            env["CE_DOUBLE_" + op.upper() + "_CLASS"] = digest
+        return env
 
 
 def compile_fixture(s2, deps, temp, extras):
@@ -183,7 +195,7 @@ def conformance_tests(core, env, deps):
     if not bulk:
         print("Known oracle/coherence#255 class: skipping v1 POF-to-Java binary bulk writes and their mixed-key repair seed", file=sys.stderr)
     env = dict(env, CE_SORTED_RESULTS=str(fixed).lower(), CE_CONTINUOUS=str(continuous_support(deps)).lower(),
-               CE_BINARY_PUT_ALL=str(bulk).lower(), CE_DOUBLE_MAX_CLASS=double_max_class(deps))
+               CE_BINARY_PUT_ALL=str(bulk).lower(), **numeric_support(deps))
     files = ["test/pof/encoded-live-tests.js", "test/pof/width-live-tests.js", "test/pof/path-live-tests.js"]
     files.append("test/pof/query-live-tests.js")
     files.extend(["test/pof/comparator-live-tests.js", "test/pof/query-stream-live-tests.js"])

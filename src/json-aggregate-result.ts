@@ -5,6 +5,7 @@
  */
 
 import type { AggregatePlan } from './aggregate-result'
+import { primitiveAggregateType } from './json-control'
 import { JsonResultNode, JsonResultTree } from './json-result'
 import { type KeyIdentity, type KeySpace, normalizeJsonKeyBytes } from './key-identity'
 import type { util } from './util'
@@ -13,7 +14,8 @@ import type { util } from './util'
 // application encoders. The JSON control validator already bounds this tree.
 export function jsonAggregatePlan (bytes: Uint8Array): AggregatePlan {
   function plan (node: any): AggregatePlan {
-    switch (node['@class'].replace(/^util\./, '')) {
+    const type = node['@class'].replace(/^util\./, '')
+    switch (type) {
       case 'aggregator.PriorityAggregator': return plan(node.aggregator)
       case 'aggregator.CompositeAggregator': return { kind: 'composite', children: node.aggregators.map(plan) }
       case 'aggregator.GroupAggregator': return { kind: 'group', child: plan(node.aggregator) }
@@ -24,10 +26,27 @@ export function jsonAggregatePlan (bytes: Uint8Array): AggregatePlan {
       case 'aggregator.BigDecimalSum':
       case 'aggregator.BigDecimalAverage':
       case 'aggregator.DistinctValues': return { kind: 'value', numeric: 'json' }
-      default: return { kind: 'value' }
+      default: return { kind: 'value', numeric: primitiveAggregateType(type) }
     }
   }
   return plan(JSON.parse(Buffer.from(bytes).toString('utf8', 1)))
+}
+
+// JsonResultTree already checked the grammar. Preserve the original integer
+// digits and restrict Java's special strings to Double result positions.
+function primitiveResult (kind: 'Long' | 'Double', token: string): bigint | number | null {
+  if (token === 'null') return null
+  if (kind === 'Long') {
+    if (token.length <= 20 && /^-?\d+$/.test(token)) {
+      const value = BigInt(token)
+      if (BigInt.asIntN(64, value) === value) return value
+    }
+    throw new TypeError('Invalid JSON Long aggregate result')
+  }
+  const value = JSON.parse(token)
+  if (Number.isFinite(value)) return value
+  if (value === 'NaN' || value === 'Infinity' || value === '-Infinity') return Number(value)
+  throw new TypeError('Invalid JSON Double aggregate result')
 }
 
 function badShape (): never { throw new TypeError('Invalid JSON aggregation result') }
@@ -56,6 +75,7 @@ export function jsonAggregateResult (bytes: Uint8Array, plan: AggregatePlan,
 }
 
 class JsonAggregateReader {
+  private readonly primitives = new Map<JsonResultNode, bigint | number | null>()
   private readonly seen = new Map<AggregatePlan, Set<KeyIdentity>>()
   private readonly keyFrames = new Map<JsonResultNode, Buffer>()
   private readonly reducerKeys = new Map<JsonResultNode, unknown>()
@@ -71,7 +91,14 @@ class JsonAggregateReader {
   }
 
   private validate (node: JsonResultNode | undefined, plan: AggregatePlan): void {
-    if (plan.kind === 'value') return // An omitted nullable value is restored below.
+    if (plan.kind === 'value') {
+      // A group can omit its null result. Validate all present primitive
+      // slots before calling a key handler or decoding any custom sibling.
+      if (node && (plan.numeric === 'Long' || plan.numeric === 'Double')) {
+        this.primitives.set(node, primitiveResult(plan.numeric, this.tree.token(node)))
+      }
+      return
+    }
     if (!node) badShape()
     if (plan.kind === 'composite') {
       if (!node.items || node.items.length !== plan.children.length) badShape()
@@ -106,8 +133,9 @@ class JsonAggregateReader {
 
   private decode (node: JsonResultNode | undefined, plan: AggregatePlan): unknown {
     if (plan.kind === 'value') {
+      if (node && this.primitives.has(node)) return this.primitives.get(node)
       const value = this.value(node)
-      return plan.numeric && typeof value === 'string' ? Number(value) : value
+      return plan.numeric === 'json' && typeof value === 'string' ? Number(value) : value
     }
     if (!node) badShape()
     if (plan.kind === 'composite') return plan.children.map((child, i) => this.decode(node.items![i], child))

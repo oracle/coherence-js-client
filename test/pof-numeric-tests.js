@@ -42,18 +42,6 @@ describe('Explicit numeric aggregations', () => {
     assert.equal(await result(frames.averageResult, A.doubleAverage(self)), -0.75)
   })
 
-  it('rejects every explicit primitive on JSON, including nested controls before dispatch', async () => {
-    const json = new util.JSONSerializer()
-    const cache = mock(() => assert.fail('unexpected dispatch'), json)
-    for (const name of primitive) {
-      const agent = A[name](self)
-      for (const wrapped of [agent, A.priority(agent), A.count().andThen(agent), A.groupBy(self, agent)]) {
-        assert.throws(() => json.serialize(wrapped), /require POF/)
-        await assert.rejects(cache.aggregate(wrapped), /require POF/)
-      }
-    }
-  })
-
   it('validates value comparators and retains @class-first JSON without numeric coercion', async () => {
     const json = new util.JSONSerializer()
     const order = new SafeComparator(new ChainedComparator([

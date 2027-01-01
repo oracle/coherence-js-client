@@ -1033,7 +1033,13 @@ export class NamedCacheClient<K = any, V = any>
             if (plan.kind === 'value' && plan.searchLimit !== undefined) checkSearchResults(value, plan.searchLimit)
             return value
           }
-          return resp ? jsonAggregateResult(resp.getValue_asU8(), plan, self.serializer, self.keySpace, expected) : undefined
+          const payload = resp?.getValue_asU8()
+          // Only v1 delivers a typed, empty BytesValue for a null scalar.
+          if (plan.kind === 'value' && (plan.numeric === 'Long' || plan.numeric === 'Double') &&
+              (!payload || (!payload.length && !(self.client instanceof CacheClient)))) {
+            throw new TypeError('Missing JSON numeric aggregation result')
+          }
+          return payload ? jsonAggregateResult(payload, plan, self.serializer, self.keySpace, expected) : undefined
         })
       })
     })
@@ -1045,7 +1051,9 @@ export class NamedCacheClient<K = any, V = any>
     return defineAggregation<K, V, R>(this, this.session, this.aggregationLifetime.signal, predicate, agent, encoded => {
       if (this.serializer instanceof PofContext) return bytes => this.controlResult<R>(bytes)
       const plan = jsonAggregatePlan(encoded)
-      if (plan.kind !== 'value') throw new TypeError('Unsupported continuous aggregator')
+      if (plan.kind !== 'value' || plan.numeric === 'Long' || plan.numeric === 'Double') {
+        throw new TypeError('Unsupported continuous aggregator')
+      }
       return bytes => jsonAggregateResult(bytes, plan, this.serializer, this.keySpace) as R | null
     })
   }

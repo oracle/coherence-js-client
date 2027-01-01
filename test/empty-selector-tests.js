@@ -55,7 +55,10 @@ for (const serializer of [new util.JSONSerializer(), new PofContext()]) {
       const once = { * [Symbol.iterator] () { assert.equal(++iterations, 1); yield * [] } }
       assert.equal((await cache.invokeAll(once, P.nop())).size, 0)
       if (serializer.format === 'json') {
-        await assert.rejects(cache.aggregate([], A.longSum(E.identity())), /require POF/)
+        const extractor = E.extract('n')
+        extractor.toJSON = () => null
+        cache.client.waitForReady = assert.fail
+        await assert.rejects(cache.aggregate([], A.longSum(extractor)), /extractor/)
       } else {
         await assert.rejects(cache.aggregate([], A.record()), /explicit keys/)
       }

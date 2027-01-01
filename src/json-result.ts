@@ -31,8 +31,12 @@ export class JsonResultTree {
     this.root = this.read(0)
   }
 
+  token (node: JsonResultNode): string {
+    return this.text.slice(node.start, node.end)
+  }
+
   frame (node: JsonResultNode): Buffer {
-    return Buffer.from('\x15' + this.text.slice(node.start, node.end))
+    return Buffer.from('\x15' + this.token(node))
   }
 
   decodeAggregate (node: JsonResultNode): any {

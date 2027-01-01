@@ -6,6 +6,7 @@
 const assert = require('node:assert/strict')
 const { randomUUID } = require('node:crypto')
 const { describe, it } = require('mocha')
+const { RequestError } = require('../../lib/v1/transport')
 const Decimal = require('decimal.js')
 const { Session, Aggregators: A, Extractors: E, Filters, InverseComparator, SafeComparator,
   ExtractorComparator, ChainedComparator, pof } = require('../../lib')
@@ -14,6 +15,93 @@ const primitive = ['longSum', 'longMin', 'longMax', 'doubleSum', 'doubleAverage'
 // Test evidence only: this exact old Java class starts at positive Double.MIN_VALUE.
 // All other classes must return the correct negative/zero maximum. No client correction.
 const oldDoubleMax = process.env.CE_DOUBLE_MAX_CLASS === '9f661802f44e00a690eeca49901399f2244e3ee7e21a38834408d423935a1d50'
+
+// The test harness inspects the actual Java classpath. Client dispatch never
+// guesses support from a version or retries with a different aggregator.
+const aliases = process.env.CE_JSON_NUMERIC
+const oldDoubleMin = process.env.CE_DOUBLE_MIN_CLASS === 'e1bac5963b734866c8c6b563f857900f1e222dbd50b6d8f8d915edf00f3f660d'
+
+async function legacyJson (cache, cacheProtocol) {
+  await cache.set('small', 7)
+  const error = cacheProtocol === 'v1' ? RequestError : { code: 13 }
+  for (const op of primitive) {
+    const agent = A[op](self)
+    for (const control of [agent, A.priority(agent), A.count().andThen(agent), A.groupBy(self, agent)]) {
+      await assert.rejects(cache.aggregate(control), error)
+    }
+    assert.equal(await cache.get('small'), 7)
+  }
+  assert.equal(await cache.aggregate(A.count()), 1)
+}
+
+async function publicNumbers (cache, cacheProtocol, format) {
+  for (const op of primitive) assert.equal(await cache.aggregate(A[op](self)), null)
+  const wide = 2n ** 60n
+  const values = {
+    nil: null, hi: wide + 1n, lo: wide, max: 2n ** 63n - 1n, one: 1n, seven: 7n,
+    two: 2, four: 4, neg: -2.5, pos: 1, zero: 0, negativeZero: -0, inf: Infinity, negInf: -Infinity, nan: NaN
+  }
+  // Use independent POF sessions to seed exact Java types, including values
+  // that an ordinary JSON data write cannot represent, and witness each input.
+  const writer = new Session({ cacheProtocol, format: 'pof' })
+  const reader = new Session({ cacheProtocol: 'v0', format: 'pof' })
+  try {
+    const source = writer.getCache(cache.name)
+    const peer = reader.getCache(cache.name)
+    for (const [key, value] of Object.entries(values)) {
+      const double = typeof value === 'number' && key !== 'two' && key !== 'four'
+      await source.set(key, double ? new pof.Float64(value) : value)
+      assert.equal(await peer.has(key), true)
+      const stored = await peer.get(key)
+      assert.equal(stored instanceof pof.Float64 || stored instanceof pof.Compact ? stored.value : stored, value)
+    }
+  } finally { await Promise.all([writer.close(), reader.close()]) }
+
+  const results = { longSum: 2n * wide + 1n, longMin: wide, longMax: wide + 1n,
+    doubleSum: -1.5, doubleAverage: -0.75, doubleMin: -2.5, doubleMax: 1 }
+  for (const op of primitive) {
+    const agent = A[op](self)
+    const long = op.startsWith('long')
+    const keys = long ? ['hi', 'lo', 'nil'] : ['neg', 'pos', 'nil']
+    const target = results[op]
+    assert.equal(await cache.aggregate(['nil'], agent), null)
+    assert.equal(await cache.aggregate([], A.priority(agent)), null)
+    assert.equal(await cache.aggregate(keys, agent), target)
+    assert.equal(await cache.aggregate(keys, A.priority(agent)), target)
+    assert.deepEqual(await cache.aggregate(keys, agent.andThen(agent)), [target, target])
+    const group = await cache.aggregate([long ? 'seven' : 'neg'], A.groupBy(self, agent))
+    const value = long ? 7n : -2.5
+    assert.deepEqual(group, format === 'json' ? [{ key: Number(value), value }] : new Map([[value, value]]))
+  }
+  assert.equal(await cache.aggregate(['max', 'one'], A.longSum(self)), -(2n ** 63n))
+  assert.equal(await cache.aggregate(['seven'], A.longMax(self)), 7n)
+  assert.equal(await cache.aggregate(['neg'], A.longMin(self)), -2n)
+  assert.equal(await cache.aggregate(['zero', 'negativeZero'], A.doubleMin(self)), -0)
+  assert.equal(await cache.aggregate(['zero', 'negativeZero'], A.doubleMax(self)), 0)
+  for (const op of primitive.filter(name => name.startsWith('double'))) {
+    for (const key of ['zero', 'negativeZero', 'inf', 'negInf', 'nan']) {
+      let target = values[key]
+      if (key === 'negativeZero' && (op === 'doubleSum' || op === 'doubleAverage')) target = 0
+      // Before first-value initialization, DoubleMin starts at Double.MAX_VALUE.
+      if (key === 'inf' && op === 'doubleMin' && oldDoubleMin) target = Number.MAX_VALUE
+      assert.equal(await cache.aggregate([key], A[op](self)), target, op + ' ' + key)
+    }
+  }
+  assert.deepEqual(await cache.aggregate(['inf'], A.priority(A.doubleSum(self).andThen(A.doubleAverage(self)))),
+    [Infinity, Infinity])
+  for (const [op, expected] of [['sum', 6], ['average', 3]]) {
+    const decimal = await cache.aggregate(['two', 'four'], A[op](self))
+    assert.ok(Decimal.isDecimal(decimal) && decimal.eq(expected))
+  }
+  assert.equal(await cache.aggregate(A.count()), Object.keys(values).length)
+  if (format === 'json') {
+    await cache.clear()
+    await cache.set('row', { n: 7 })
+    assert.equal(await cache.aggregate(Filters.equal('n', 7), A.longSum('n')), 7n)
+    assert.equal(await cache.aggregate(A.doubleAverage('n')), 7)
+  }
+}
+
 for (const cacheProtocol of ['v0', 'v1']) for (const format of ['json', 'pof']) for (const storage of ['pof', 'java']) {
   describe(cacheProtocol + ' explicit numeric aggregation ' + format + ' to ' + storage, function () {
     this.timeout(30000)
@@ -35,12 +123,13 @@ for (const cacheProtocol of ['v0', 'v1']) for (const format of ['json', 'pof']) 
         await cache.setAll(new Map([['a', 'a'], ['b', 'bb'], ['c', 'cc'], ['null', null]]))
         assert.equal(await cache.aggregate(A.comparableMax(self, byLength)), 'bb')
         assert.equal(await cache.aggregate(A.comparableMin(self, byLength)), 'a')
-        if (format === 'json') {
-          for (const name of primitive) for (const agent of [A[name](self), A.priority(A[name](self)), A.count().andThen(A[name](self))]) {
-            await assert.rejects(cache.aggregate(agent), /require POF/)
-          }
-          assert.equal(await cache.aggregate(A.count()), 4)
-        } else {
+        await cache.clear()
+        assert.ok(aliases === 'true' || aliases === 'false', 'Missing numeric alias inventory')
+        if (aliases === 'true') await publicNumbers(cache, cacheProtocol, format)
+        else if (format === 'json') await legacyJson(cache, cacheProtocol)
+        console.log('PUBLIC_NUMERIC', cacheProtocol, format, storage,
+          aliases === 'true' ? 'qualified' : format === 'json' ? 'legacy-error' : 'pof')
+        if (format === 'pof') {
           await cache.clear()
           for (const name of primitive) assert.equal(await cache.aggregate(A[name](self)), null)
           await cache.set('null', null)

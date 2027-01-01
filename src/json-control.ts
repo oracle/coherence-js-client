@@ -23,6 +23,21 @@ const withExtractor = new Set([
   'aggregator.DistinctValues', 'aggregator.ReducerAggregator'
 ])
 
+// Both request validation and reply planning use the final alias, including
+// application encoders that produce a known built-in aggregator.
+export function primitiveAggregateType (type: string): 'Long' | 'Double' | undefined {
+  switch (type) {
+    case 'aggregator.LongMin':
+    case 'aggregator.LongMax':
+    case 'aggregator.LongSum': return 'Long'
+    case 'aggregator.DoubleMin':
+    case 'aggregator.DoubleMax':
+    case 'aggregator.DoubleSum':
+    case 'aggregator.DoubleAverage': return 'Double'
+    default: return undefined
+  }
+}
+
 function numericOperand (value: unknown): boolean {
   if (typeof value === 'number') return Number.isFinite(value)
   if (!value || typeof value !== 'object') return false
@@ -92,6 +107,11 @@ export function validateJsonControl (kind: ControlKind, bytes: Buffer, query = f
       }
       if (items.length > remaining) throw new RangeError('JSON control limit exceeded')
       for (const value of items) pending.push({ value, kind, depth: next.depth + 1 })
+    }
+    if (primitiveAggregateType(type)) {
+      child('extractor', 'extractor')
+      flag('parallel')
+      continue
     }
     if (withExtractor.has(type) && node.extractor != null) child('extractor', 'extractor')
     switch (type) {
