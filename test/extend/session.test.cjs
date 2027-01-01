@@ -667,3 +667,38 @@ test('cancel a queued listener and keep the acknowledged owner alone', async t =
   send('07000a004206036440')
   await removal
 })
+
+test('a reset callback cannot see stale hits on another cache in the same session', async t => {
+  const script = await connect(t, port => Session.connect({ ...options(port), reconnect: true }))
+  const { session, request, send } = script
+  const first = session.getCache('test')
+  const listener = new event.MapListener()
+  const adding = first.addMapListener(listener, 'k')
+  await accept(script)
+  assert.equal(await request(), subscribeKey)
+  send(firstAck)
+  await adding
+  const other = session.getCache('other')
+  const opening = other.near()
+  assert.match(await request(), /^090101004206/)
+  const uri = Buffer.from('channel:8#NamedCacheProtocol')
+  send('090001004206034e' + uri.length.toString(16) + uri.toString('hex') + '40')
+  assert.equal(await request(), '000d0300420701410840')
+  send('000e0400420703410840')
+  assert.match(await request(), /^080c0a004208/)
+  send('08000a004208036440')
+  const front = await opening
+  const fill = front.get('k')
+  assert.match(await request(), /^08150a004209/)
+  send(row.replace('07000a004206', '08000a004209'))
+  assert.equal(await fill, 1)
+  assert.equal(front.stats.residentEntries, 1)
+  const observations = []
+  listener.once(event.ListenerLifecycleEvent.RESET, () => observations.push(front.stats.residentEntries))
+  const lost = once(session, event.SessionLifecycleEvent.DISCONNECTED)
+  send('07380a40')
+  await lost
+  await first.removeMapListener(listener, 'k')
+  await front.close()
+  assert.deepEqual(observations, [0])
+})

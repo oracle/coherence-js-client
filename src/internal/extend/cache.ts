@@ -59,7 +59,7 @@ export interface ExtendCache<K, V> extends NamedCache<K, V> {
 export interface Handle<K, V> {
   cache: ExtendCache<K, V>
   retire (): void
-  gap (): void
+  gap (deferred: Array<() => void>): void
 }
 
 /** Implement the existing map surface explicitly. Never create gRPC stubs or
@@ -188,5 +188,5 @@ export function createCache<K, V> (name: string, channel: CacheChannel, pof: Pof
     extractedView: (predicate, property, options) => openExtractedView(local, predicate, property, options),
     writableView: (predicate, options) => openWritableView(local, predicate, options)
   }
-  return { cache: Object.freeze(cache), retire, gap: () => listeners.gap() }
+  return { cache: Object.freeze(cache), retire, gap: deferred => listeners.gap(deferred) }
 }

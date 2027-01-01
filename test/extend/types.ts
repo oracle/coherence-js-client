@@ -33,7 +33,7 @@ async function example (options: SessionOptions) {
   const resident: bigint | null = await front.get('key')
   const image = await handle.view(Filters.always())
   const matchValue: bigint | null | undefined = image.get('key')
-  const derived = await handle.projectedView(Filters.always(), n => String(n))
+  const derived = await handle.projectedView(Filters.always(), String)
   const label: string | null | undefined = derived.get('key')
   await Promise.all([front.close(), image.close(), derived.close()])
   await Session.connect({ ...direct, keyAssociation: key => key instanceof Uint8Array ? key[0] : null })
@@ -90,5 +90,5 @@ async function example (options: SessionOptions) {
   Session.connect({ address: direct.address, plaintext: true, format: 'pof' })
   // @ts-expect-error Typed map keys keep their type.
   map.get(0)
-  return { sessions, sum, match, generation, endpoint, prior, current, raw, UnsupportedOperationError, UncertainMutationError }
+  return { sessions, resident, matchValue, label, sum, match, generation, endpoint, prior, current, raw, UnsupportedOperationError, UncertainMutationError }
 }

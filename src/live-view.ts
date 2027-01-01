@@ -10,11 +10,10 @@ import { setTimeout as delay } from 'node:timers/promises'
 import type { ViewMetrics, ViewOptions, ViewState } from './continuous-query-cache'
 import { event, notify } from './events'
 import type { filter } from './filters'
-import type { ViewSource } from './view-generation'
 import type { util } from './util'
 import {
   defaultViewBytes, defaultViewEntries, limit, ViewCapacityError, ViewGeneration,
-  ViewInvalidation, type ViewMode, ViewOverloadError, ViewProjectionError
+  ViewInvalidation, type ViewMode, type ViewSource, ViewOverloadError, ViewProjectionError
 } from './view-generation'
 import { ViewPredicate } from './view-predicate'
 import { ViewObservers } from './view-changes'

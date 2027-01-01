@@ -160,14 +160,13 @@ async function observeRecovery (session, observer, port) {
   assert.deepEqual(updates, [[true, 1]])
   assert.deepEqual(retired, [1])
   await cache.removeMapListener(removed, key)
-  let gap
+  const gap = Promise.withResolvers()
   session.once(event.SessionLifecycleEvent.DISCONNECTED, () => {
-    gap = [near.stats.residentEntries, view.ready]
+    gap.resolve([near.stats.residentEntries, view.ready])
   })
   return async () => {
+    assert.deepEqual(await bounded(gap.promise, 'withdrawal on disconnect', 15000), [0, false])
     const signal = AbortSignal.timeout(15000)
-    while (!gap) await delay(20, null, { signal })
-    assert.deepEqual(gap, [0, false])
     // The write can race subscription recovery. Verify eventual convergence
     // independently of which value the recovery prime observed.
     await observer.set(key, 2)

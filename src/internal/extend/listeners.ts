@@ -18,6 +18,7 @@ import { inline } from './operations'
 import { binary, request, requireWire, versions, yes, type Change, type Fields } from './protocol'
 
 type Listener<K, V> = event.MapListener<K, V>
+type Selector<K> = K | filter.Filter | null
 type Target = { name: string, value: PofValue, key?: Buffer, projected: boolean }
 type Owner = { lite: boolean, priming: boolean }
 interface Group<K, V> {
@@ -70,16 +71,17 @@ export class Listeners<K, V> {
     channel.entry = change => this.dispatch(change)
   }
 
-  private target (selector?: K | filter.Filter | null): Target {
+  private target (selector?: Selector<K>): Target {
     if (selector != null && !(selector instanceof filter.Filter)) return keyTarget(this.channel.keys.freeze(selector))
-    const predicate = selector instanceof filter.MapEventFilter || selector instanceof EventProjection
-      ? selector : Filters.event(selector instanceof filter.Filter ? selector : Filters.always(), filter.MapEventFilter.ALL)
+    const selected = selector instanceof filter.Filter ? selector : Filters.always()
+    const predicate = selected instanceof filter.MapEventFilter || selected instanceof EventProjection
+      ? selected : Filters.event(selected, filter.MapEventFilter.ALL)
     const bytes = this.codec.serializeControl('event', predicate)
     const value = inline(bytes)
     return { name: 'f:' + bytes.toString('base64'), value, projected: value.type === 'UserType' && value.typeId === 88 }
   }
 
-  async change (listener: Listener<K, V>, selector?: K | filter.Filter | null, lite?: boolean, signal?: AbortSignal) {
+  async change (listener: Listener<K, V>, selector?: Selector<K>, lite?: boolean, signal?: AbortSignal) {
     signal?.throwIfAborted()
     this.channel.check()
     if (!(listener instanceof event.MapListener)) throw new TypeError('Expected a MapListener')
@@ -188,7 +190,7 @@ export class Listeners<K, V> {
     const refresh = !owner && listener.priming
     const member = { lite, priming: listener.priming }
     if (!refresh) next.owners.set(listener, member)
-    if (!group || group.lite !== next.lite) await this.install(next, send)
+    if (group?.lite !== next.lite) await this.install(next, send)
     if (refresh) {
       try {
         const initial = await prime(registration(next.target, next.id, true, false, undefined, true), next.target.key!)
@@ -214,7 +216,7 @@ export class Listeners<K, V> {
     }
     for (const id of change.filters) {
       const group = this.routes.get(id)
-      if (group && group.target.projected === change.transformed) groups.add(group)
+      if (group?.target.projected === change.transformed) groups.add(group)
     }
     this.deliver(change, groups)
   }
@@ -255,7 +257,7 @@ export class Listeners<K, V> {
     })
   }
 
-  private announce (type: event.ListenerLifecycleEvent) {
+  private announce (type: event.ListenerLifecycleEvent, deferred?: Array<() => void>) {
     const all = new Set<Listener<K, V>>()
     for (const group of this.groups.values()) for (const listener of group.owners.keys()) all.add(listener)
     for (const listener of all) {
@@ -264,14 +266,21 @@ export class Listeners<K, V> {
         all.delete(listener)
       }
     }
-    for (const listener of all) notify(listener, type, this.generation)
+    const deliver = () => {
+      for (const listener of all) {
+        if (this.closed) return
+        notify(listener, type, this.generation)
+      }
+    }
+    if (deferred) deferred.push(deliver)
+    else deliver()
   }
 
-  gap () {
+  gap (deferred: Array<() => void>) {
     this.generation++
     this.routes.clear()
     this.channel.restore = this.restore
-    this.announce(RESET)
+    this.announce(RESET, deferred)
     this.schedule()
   }
 
@@ -319,7 +328,7 @@ export class Listeners<K, V> {
     return () => this.removeInternal(listener, target)
   }
 
-  subscribe (listener: Listener<K, V>, selector?: K | filter.Filter | null, lite = false, signal?: AbortSignal) {
+  subscribe (listener: Listener<K, V>, selector?: Selector<K>, lite = false, signal?: AbortSignal) {
     this.internal.add(listener)
     return this.change(listener, selector, lite, signal)
   }

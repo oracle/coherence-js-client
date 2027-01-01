@@ -51,7 +51,13 @@ export class ExtendSession extends EventEmitter {
     connection.stopped.throwIfAborted()
     const session = new ExtendSession(config, codec, connection)
     connection.onConnectivity = connected => {
-      if (!connected) for (const handle of session.handles.values()) handle.gap()
+      if (!connected) {
+        // RESET callbacks can reenter another cache on this connection.
+        // Withdraw all affected fronts and views before invoking any owner.
+        const resets: Array<() => void> = []
+        for (const handle of session.handles.values()) handle.gap(resets)
+        for (const reset of resets) reset()
+      }
       notify(session, connected ? event.SessionLifecycleEvent.RECONNECTED : event.SessionLifecycleEvent.DISCONNECTED)
     }
     connection.stopped.addEventListener('abort', () => {
