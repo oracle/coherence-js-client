@@ -9,7 +9,7 @@ import { EventEmitter } from 'node:events'
 import { event, notify } from '../../events'
 import type { NamedCache } from '../../named-cache-client'
 import type { PofContext } from '../../pof-context'
-import { PofFrame } from '../../pof-frame'
+import { PofFrame, type EncodedPofMap } from '../../pof-frame'
 import { UnsupportedOperationError, type TransportOperation } from '../../transport'
 import type { CacheChannel } from './connection'
 
@@ -20,8 +20,23 @@ function reject (operation: TransportOperation) {
   return (): Promise<never> => Promise.reject(new UnsupportedOperationError(operation))
 }
 
+export interface ExtendEncodedMap<K> extends EncodedPofMap<K> {
+  get (key: K, signal?: AbortSignal): Promise<PofFrame | null>
+  set (key: K, value: PofFrame, ttl?: number, signal?: AbortSignal): Promise<PofFrame | null>
+}
+
+export interface ExtendCache<K, V> extends NamedCache<K, V> {
+  get (key: K, signal?: AbortSignal): Promise<V | null>
+  getOrDefault (key: K, defaultValue: V, signal?: AbortSignal): Promise<V | null>
+  has (key: K, signal?: AbortSignal): Promise<boolean>
+  set (key: K, value: V, ttl?: number, signal?: AbortSignal): Promise<V | null>
+  delete (key: K, signal?: AbortSignal): Promise<V | null>
+  encoded (): ExtendEncodedMap<K>
+  release (signal?: AbortSignal): Promise<void>
+}
+
 export interface Handle<K, V> {
-  cache: NamedCache<K, V>
+  cache: ExtendCache<K, V>
   retire (): void
 }
 
@@ -39,27 +54,27 @@ export function createCache<K, V> (name: string, channel: CacheChannel, pof: Pof
   }
   const decode = (frame: PofFrame | null): V | null =>
     frame === null ? null : pof.deserialize(frame.toBuffer()) as V | null
-  const put = async (key: K, value: () => PofFrame, ttl?: number) => {
+  const put = async (key: K, value: () => PofFrame, ttl?: number, signal?: AbortSignal) => {
     if (ttl !== undefined && ttl !== 0) throw new UnsupportedOperationError('setWithExpiry')
-    return channel.put(key, value)
+    return channel.put(key, value, signal)
   }
-  const getOrDefault = async (key: K, fallback: V | null) => {
-    const frame = await channel.lookup(key)
+  const getOrDefault = async (key: K, fallback: V | null, signal?: AbortSignal) => {
+    const frame = await channel.lookup(key, signal)
     return frame === undefined ? fallback : decode(frame)
   }
-  const cache: NamedCache<K, V> = {
+  const cache: ExtendCache<K, V> = {
     name,
     get active () { return !released },
     get released () { return released },
     destroyed: false,
-    get: key => getOrDefault(key, null),
+    get: (key, signal) => getOrDefault(key, null, signal),
     getOrDefault,
-    has: async key => (await channel.lookup(key)) !== undefined,
-    set: async (key, value, ttl) => decode(await put(key, () => new PofFrame(pof.serialize(value)), ttl)),
-    delete: async key => decode(await channel.remove(key)),
+    has: async (key, signal) => (await channel.lookup(key, signal)) !== undefined,
+    set: async (key, value, ttl, signal) => decode(await put(key, () => new PofFrame(pof.serialize(value)), ttl, signal)),
+    delete: async (key, signal) => decode(await channel.remove(key, signal)),
     encoded: () => ({
-      get: async key => (await channel.lookup(key)) ?? null,
-      set: (key, frame, ttl) => put(key, () => frame, ttl),
+      get: async (key, signal) => (await channel.lookup(key, signal)) ?? null,
+      set: (key, frame, ttl, signal) => put(key, () => frame, ttl, signal),
       getAll: reject('encoded.getAll'),
       setAll: reject('encoded.setAll'),
       near: reject('encoded.near')
@@ -68,9 +83,9 @@ export function createCache<K, V> (name: string, channel: CacheChannel, pof: Pof
       if (type !== event.MapLifecycleEvent.RELEASED) throw new UnsupportedOperationError(type)
       events.on(type, listener)
     },
-    async release () {
+    async release (signal) {
       if (released) return
-      await channel.release()
+      await channel.release(signal)
       retire()
     },
 

@@ -63,15 +63,37 @@ A second JS session observes its edit before Java verifies storage.
   4 and 2 respectively. A previous Binary can contain a POF null.
 * Calls are serialized with a maximum of 16 waiting operations. The default
   ten-second budget includes queueing. Cancellation before dispatch skips the request.
-  A lost or invalid reply retires the session. A mutation sent without a
+  A lost or invalid reply retires the connection. A mutation sent without a
   confirmed reply fails with `UncertainMutationError` and is never retried.
 * Handles share a cache channel by name within one session. Release sends
   a one-way close and retires every alias. Reacquiring preserves data and a
   stale release cannot retire the new handle. Closing one session leaves the
   other usable.
 
-Use a dedicated test cache with no unsolicited events. The proof bounds frames
-to 16 MiB and retains the ordinary 4 MiB application POF limit. Discovery, TLS
-and authentication, reconnect, key association,
+Use a dedicated test cache with no unsolicited events. Frames are bounded
+to 16 MiB and the ordinary application POF limit remains 4 MiB. Key association,
 listeners and other services are separate [epic #338](https://github.com/oracle/coherence-js-client/issues/338)
 work.
+
+## Secure proxy discovery and recovery
+
+With the same JDK and JAR settings, run `node test/extend/connectivity.cjs`.
+It also requires OpenSSL with `req -addext` support. Temporary, self-signed
+test certificates and private keys are generated per run and removed with the
+temporary directory. The [load balancer and proxy configuration](routing)
+match [Go #465](https://github.com/oracle/coherence-go-client/tree/9970a1b7f33818e3fca0c7e088aff347f7d777b7/coherence/internal/extend/testdata).
+
+The first Java member owns storage. A second proxy on a different port
+receives priority. The test checks both a direct redirect and scoped typed
+NameService discovery, requires mutual TLS, and checks wrong roots, wrong
+authority, missing client certificate, wrong cluster, missing service and
+rejection of an untrusted Subject. An independent session observes a stored
+value while a TCP relay holds the encrypted reply. The writer cancels, the
+observer replaces the value, and the same writer handle must read the
+replacement after recovery. Java checks storage independently.
+
+The second proxy shuts down gracefully, then a replacement on a third port
+undergoes an intentional abrupt stop. Both times the surviving handles must
+bind the original proxy in generation 2. The original independent connection
+must remain in generation 1. The script checks two normal exits and one
+planned SIGKILL. CI runs both Java scripts on every supported Node line.

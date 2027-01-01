@@ -8,10 +8,11 @@
 export * from './extractors'
 export * from './comparators'
 export * from './session'
+export type { ExtendCache, ExtendEncodedMap } from './internal/extend/cache'
 export type { ExtendSession } from './internal/extend/session'
 export { UncertainMutationError } from './internal/extend/connection'
-export { UnsupportedOperationError } from './transport'
-export type { SessionOptions, GrpcSessionOptions, ExtendSessionOptions, TransportSession,
+export { UnsupportedOperationError, ExtendProxyNotFoundError } from './transport'
+export type { SessionOptions, GrpcSessionOptions, ExtendSessionOptions, ExtendTlsOptions, TransportSession,
               TransportCapabilities, TransportOperation } from './transport'
 export { JsonIntegerKey } from './json-key'
 export * as pof from './pof-api'

@@ -15,25 +15,54 @@ export type GrpcSessionOptions = Partial<Omit<Options, 'tls' | 'lock'>> & {
   tls?: Partial<TlsOptions>
   plaintext?: never
   signal?: never
+  proxy?: never
+  reconnect?: never
+  subport?: never
+  identityToken?: never
 }
 
-/** Experimental direct connection to a dedicated loopback POF proxy. */
-export interface ExtendSessionOptions {
+/** Proxy TLS policy. The logical certificate identity stays fixed across hops. */
+export interface ExtendTlsOptions {
+  serverName: string
+  /** PEM roots. Omit to use Node's default roots. */
+  ca?: string | Uint8Array
+  /** PEM certificate chain and matching private key for mutual TLS. */
+  cert?: string | Uint8Array
+  key?: string | Uint8Array
+}
+
+interface ExtendOptions {
   cacheProtocol?: never
-  scope?: never
-  tls?: never
   channelOptions?: never
   callOptions?: never
   readyTimeoutInMillis?: never
   transport: 'extend'
+  /** host:port or coherence:///host:port/cluster */
   address: string
-  plaintext: true
+  /** Multiplexed port for direct TCP only. */
+  subport?: number
+  proxy?: string
+  scope?: string
+  /** Reconnect on a subsequent call only. Defaults to false. */
+  reconnect?: boolean
   format: 'pof'
   pofTypes?: readonly PofType[]
   /** Positive budget including queueing, up to 10 seconds. */
   requestTimeoutInMillis?: number
-  /** Cancellation during connection and channel negotiation only. */
+  /** Cancellation during initial connection and negotiation only. */
   signal?: AbortSignal
+}
+
+export type ExtendSessionOptions = ExtendOptions & (
+  { plaintext: true, tls?: never, identityToken?: never } |
+  { plaintext?: never, tls: ExtendTlsOptions, identityToken?: Uint8Array }
+)
+
+export class ExtendProxyNotFoundError extends Error {
+  constructor () {
+    super('Extend proxy service was not found')
+    this.name = 'ExtendProxyNotFoundError'
+  }
 }
 
 export type SessionOptions = GrpcSessionOptions | ExtendSessionOptions
@@ -50,6 +79,9 @@ export interface TransportCapabilities {
   readonly operations: readonly TransportOperation[]
   readonly deployment: 'unknown'
   readonly configuredCacheProtocol?: 'v0' | 'v1'
+  /** Present only for a live native connection. */
+  readonly generation?: number
+  readonly endpoint?: string
   readonly negotiated?: Readonly<{ messaging: number, cacheService: number, namedCache: number }>
 }
 

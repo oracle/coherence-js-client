@@ -7,12 +7,16 @@
 
 import { randomBytes } from 'node:crypto'
 import { PofSerializer, PofValue } from '../../pof'
+import type { Endpoint, Route } from './route'
+import { ExtendProxyNotFoundError } from '../../transport'
 import { PofFrame } from '../../pof-frame'
 
 // Protocol messages are sparse, unframed POF records. Their type IDs belong
 // to a channel's message factory, never to the application's POF registry.
 export const maxFrame = 16 * 1024 * 1024
 const wire = new PofSerializer({ maxBytes: maxFrame, maxDepth: 8, maxElements: 128 })
+// Redirects can include a bounded stack of portable exception strings.
+const handshake = new PofSerializer({ maxBytes: maxFrame, maxDepth: 8, maxElements: 2048 })
 const messaging = 3
 const service = 1
 const cache = 10
@@ -82,24 +86,37 @@ export interface Request<T> {
   read: (body: Buffer) => T
 }
 
+function reply (body: Buffer, channel: number, version: number, id: bigint, responseType: number): Fields {
+  const ch = prefix(body)
+  requireWire(ch?.[0] === channel)
+  const serializer = channel === 0 ? handshake : wire
+  const record = serializer.deserializeRaw(body.subarray(ch[1]))
+  // Channel zero's factory can predate negotiation and reply with v4.
+  requireWire(record.type === 'UserType' && record.typeId === responseType &&
+    (record.version === version || (channel === 0 && record.version === 4)))
+  const [correlation] = record.fields
+  requireWire(correlation?.[0] === 0 && correlation[1].type === 'Long' && correlation[1].value === id)
+  return record.fields.slice(1)
+}
+
+function flag (field: Fields[number] | undefined, index: number) {
+  return field?.[0] === index && field[1].type === 'Compact' && field[1].value === true
+}
+
+function rejection (): never {
+  // Never surface the remote exception message, stack or identity.
+  throw new Error('Extend peer rejected the request')
+}
+
 function request<T> (channel: number, version: number, type: number, id: bigint, fields: Fields,
                      result: (value: PofValue) => T, responseType = 0): Request<T> {
   return {
     bytes: frame(channel, type, version, [[0, long(id)], ...fields]),
     read (body) {
-      const ch = prefix(body)
-      requireWire(ch?.[0] === channel)
-      const record = wire.deserializeRaw(body.subarray(ch[1]))
-      // Channel zero's factory can predate negotiation and reply with v4.
-      requireWire(record.type === 'UserType' && record.typeId === responseType &&
-        (record.version === version || (channel === 0 && record.version === 4)))
-      const [correlation, failure] = record.fields
-      requireWire(correlation?.[0] === 0 && correlation[1].type === 'Long' && correlation[1].value === id)
-      if (failure?.[0] === 1 && failure[1].type === 'Compact' && failure[1].value === true) {
-        throw new Error('Extend peer rejected the request')
-      }
-      requireWire(record.fields.length === 2 && record.fields[1][0] === 3)
-      return result(record.fields[1][1])
+      const entries = reply(body, channel, version, id, responseType)
+      if (flag(entries[0], 1)) rejection()
+      requireWire(entries.length === 1 && entries[0][0] === 3)
+      return result(entries[0][1])
     }
   }
 }
@@ -118,16 +135,66 @@ function checkUUID (v: PofValue) {
   for (const [index, word] of v.fields.slice(1)) requireWire(index <= 6 && word.type === 'Integer')
 }
 
-export function openConnection (id: bigint): Request<void> {
+const yes: PofValue = { type: 'Compact', value: true }
+const identity = (index: number, bytes?: Buffer): Fields =>
+  bytes ? [[index, { type: 'byte[]', value: bytes }]] : []
+
+function endpoint (v: PofValue): Endpoint {
+  requireWire(v.type === 'Object[]' && !v.elementType && v.value.length === 2)
+  const [host, number] = v.value
+  requireWire(host.type === 'String' && number.type === 'Integer')
+  const port = number.value
+  if (port >= 0 && port <= 0xffff) return { host: host.value, port }
+  // Java MultiplexedSocketProvider checks the high word, not the sign.
+  // A multiplexed port is the ones' complement of (base << 16 | subport).
+  return { host: host.value, port: ~port >>> 16, subport: ~port & 0xffff }
+}
+
+function redirect (fields: Fields): Endpoint[] {
+  if (fields.length !== 4 || fields[1][0] !== 3 || !flag(fields[2], 10) || fields[3][0] !== 11) rejection()
+  const ex = fields[1][1]
+  requireWire(ex.type === 'UserType' && ex.typeId === 3 && ex.version === 0 && ex.fields.length === 4)
+  const [name, message, stack, cause] = ex.fields
+  requireWire(name[0] === 0 && name[1].type === 'String' &&
+    name[1].value === 'com.tangosol.net.messaging.ConnectionException')
+  requireWire(message[0] === 1 && message[1].type === 'String' && cause[0] === 3 && cause[1].type === 'null')
+  requireWire(stack[0] === 2 && stack[1].type === 'UniformCollection' &&
+    stack[1].elementType === 'String' && stack[1].value.length <= 1024)
+  const list = fields[3][1]
+  requireWire(list.type === 'List' && list.value.length > 0 && list.value.length <= 32)
+  return list.value.map(endpoint)
+}
+
+export function openConnection (id: bigint, route?: Route, discovery = false, redirected = false):
+Request<Endpoint[] | undefined> {
   const range = (name: string, v: number): [PofValue, PofValue] =>
     [str(name + 'Protocol'), { type: 'int[]', value: [v, v] }]
-  const protocols: PofValue = { type: 'Map', value: [
-    range('Messaging', messaging), range('CacheService', service), range('NamedCache', cache)
-  ] }
-  return request(0, messaging, 1, id, [[1, uuid()], [2, int(5)], [3, protocols]], value => {
-    requireWire(value.type === 'Object[]' && value.value.length === 2)
-    value.value.forEach(checkUUID)
-  })
+  const protocols: PofValue = { type: 'Map', value: [range('Messaging', messaging)] }
+  if (discovery) protocols.value.push(range('NameService', 1))
+  else protocols.value.push(range('CacheService', service), range('NamedCache', cache))
+  const fields: Fields = [[0, long(id)], [1, uuid()], [2, int(5)], [3, protocols]]
+  if (!discovery) fields.push(...identity(4, route?.identity))
+  if (route?.cluster) fields.push([6, str(route.cluster)])
+  const receiver = discovery ? 'NameService' : route?.service
+  if (receiver) fields.push([7, str(receiver)])
+  if (!discovery) fields.push([10, yes])
+  if (redirected) fields.push([11, yes])
+  return {
+    bytes: frame(0, 1, messaging, fields),
+    read (body) {
+      const entries = reply(body, 0, messaging, id, 0)
+      if (flag(entries[0], 1)) {
+        if (discovery || redirected) rejection()
+        return redirect(entries)
+      }
+      requireWire(entries.length === (redirected ? 2 : 1) && entries[0][0] === 3)
+      if (redirected) requireWire(flag(entries[1], 10))
+      const value = entries[0][1]
+      requireWire(value.type === 'Object[]' && value.value.length === 2)
+      value.value.forEach(checkUUID)
+      return undefined
+    }
+  }
 }
 
 function channelId (value: PofValue): number {
@@ -135,8 +202,17 @@ function channelId (value: PofValue): number {
   return value.value
 }
 
-export const openService = (id: bigint) => request(0, messaging, 11, id,
-  [[1, str('CacheServiceProtocol')], [2, str('CacheServiceProxy')]], channelId, 12)
+export const openService = (id: bigint, token?: Buffer) => request(0, messaging, 11, id,
+  [[1, str('CacheServiceProtocol')], [2, str('CacheServiceProxy')], ...identity(3, token)], channelId, 12)
+
+export const openDirectory = (id: bigint) => request(0, messaging, 11, id,
+  [[1, str('NameServiceProtocol')], [2, str('NameService')]], channelId, 12)
+
+export const locate = (channel: number, id: bigint, proxy: string) =>
+  request(channel, 1, 1, id, [[1, str(proxy)]], value => {
+    if (value.type === 'null') throw new ExtendProxyNotFoundError()
+    return endpoint(value)
+  })
 
 export const ensureCache = (channel: number, id: bigint, name: string) =>
   request(channel, service, 1, id, [[1, str(name)]], value => {
@@ -146,8 +222,8 @@ export const ensureCache = (channel: number, id: bigint, name: string) =>
     return Number(match[1])
   })
 
-export const acceptChannel = (id: bigint, channel: number) =>
-  request(0, messaging, 13, id, [[1, int(channel)]], value => {
+export const acceptChannel = (id: bigint, channel: number, token?: Buffer) =>
+  request(0, messaging, 13, id, [[1, int(channel)], ...identity(2, token)], value => {
     requireWire(channelId(value) === channel)
   }, 14)
 
@@ -173,8 +249,7 @@ function previous (value: PofValue): PofFrame | null {
   return new PofFrame(value.value)
 }
 
-const returnRequired: PofValue = { type: 'Compact', value: true }
 export const put = (channel: number, id: bigint, key: Buffer, value: Buffer) =>
-  request(channel, cache, 5, id, [[1, binary(key)], [2, binary(value)], [4, returnRequired]], previous)
+  request(channel, cache, 5, id, [[1, binary(key)], [2, binary(value)], [4, yes]], previous)
 export const remove = (channel: number, id: bigint, key: Buffer) =>
-  request(channel, cache, 6, id, [[1, binary(key)], [2, returnRequired]], previous)
+  request(channel, cache, 6, id, [[1, binary(key)], [2, yes]], previous)

@@ -93,6 +93,7 @@ jobs:
           https://repo.maven.apache.org/maven2/com/oracle/coherence/ce/coherence/26.10/coherence-26.10.jar \
           --output "$EXTEND_COHERENCE_JAR"
         node test/extend/live.cjs
+        node test/extend/connectivity.cjs
     # The test cycle compiled the client. Check its declarations once per Node version.
     - name: Check the near cache and continuous query cache APIs
       if: matrix.coherence-version == '27.01-SNAPSHOT'

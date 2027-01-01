@@ -10,7 +10,7 @@ import {
 
 const direct = { transport: 'extend', address: '127.0.0.1:18845', plaintext: true, format: 'pof' } as const
 
-declare function expectPlaintext (enabled: true): void
+declare function expectPlaintext (enabled: boolean): void
 
 async function example (options: SessionOptions) {
   const legacy: Session = new Session({ cacheProtocol: 'v1' })
@@ -18,6 +18,24 @@ async function example (options: SessionOptions) {
   const grpc: Session = await Session.connect({ transport: 'grpc', tls: { enabled: false } })
   const old: Session = await Session.connect(new Options())
   const extend: ExtendSession = await Session.connect(direct)
+  const secure = { transport: 'extend', address: 'coherence:///localhost:7574/cluster', format: 'pof',
+    tls: { serverName: 'proxy.example.com' }, proxy: 'SecureProxy', scope: 'tenant', reconnect: true } as const
+  const routed = await Session.connect(secure)
+  const cancel = new AbortController()
+  const handle = routed.getMap<string, bigint>('values')
+  await handle.get('key', cancel.signal)
+  await handle.set('key', 1n, undefined, cancel.signal)
+  await handle.encoded().get('key', cancel.signal)
+  const generation: number | undefined = routed.capabilities.generation
+  const endpoint: string | undefined = routed.capabilities.endpoint
+  // @ts-expect-error Opaque identities require TLS.
+  Session.connect({ ...direct, identityToken: Buffer.of(1) })
+  // @ts-expect-error Cannot disable verification on native TLS.
+  Session.connect({ ...secure, tls: { serverName: 'host', rejectUnauthorized: false } })
+  // @ts-expect-error Choose one socket security policy.
+  Session.connect({ ...secure, plaintext: true })
+  // @ts-expect-error gRPC cache calls still have their original signatures.
+  grpc.getCache('values').get('key', cancel.signal)
   const selected: TransportSession = await Session.connect(options)
   const cache: NamedCache<string, bigint> = selected.getCache<string, bigint>('counts')
   const map: NamedMap<string, bigint> = selected.getMap<string, bigint>('counts')
@@ -50,5 +68,5 @@ async function example (options: SessionOptions) {
   Session.connect({ address: direct.address, plaintext: true, format: 'pof' })
   // @ts-expect-error Typed map keys keep their type.
   map.get(0)
-  return { sessions, prior, current, raw, UnsupportedOperationError, UncertainMutationError }
+  return { sessions, generation, endpoint, prior, current, raw, UnsupportedOperationError, UncertainMutationError }
 }
