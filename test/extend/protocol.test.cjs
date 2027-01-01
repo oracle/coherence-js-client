@@ -69,8 +69,8 @@ test('channel URI and acceptance must match the exact NamedCache channel', () =>
 
 test('application Binary carries external POF, control records have no external marker', () => {
   assert.equal(p.lookup(7, 5n, key).bytes.toString('hex'), '1007150a0042050157014c04154e016b40')
-  assert.equal(p.put(7, 6n, key, codec.serialize(null)).bytes.toString('hex'), '1307050a004206014c04154e016b024c02156440')
-  assert.equal(p.remove(7, 7n, key).bytes.toString('hex'), '0e07060a004207014c04154e016b40')
+  assert.equal(p.put(7, 6n, key, codec.serialize(null)).bytes.toString('hex'), '1507050a004206014c04154e016b024c021564046140')
+  assert.equal(p.remove(7, 7n, key).bytes.toString('hex'), '1007060a004207014c04154e016b026140')
 })
 
 test('Java singleton replies distinguish absent, zero and mapped null, reject truncation and trailing bytes', () => {
@@ -100,4 +100,14 @@ test('reject mismatched channel, message, version, correlation, result shape and
   ]) assert.throws(() => read(hex(bad)), bad)
   assert.throws(() => read(hex('07000a0042010161036440')), /peer rejected/)
   assert.throws(() => p.remove(7, 1n, key).read(hex(header + '5b0040')))
+})
+
+test('Put and Remove return the actual previous Binary, including POF null', () => {
+  for (const req of [p.put(7, 1n, key, codec.serialize('v')), p.remove(7, 1n, key)]) {
+    const reply = data => req.read(hex('07000a00420103' + data + '40'))
+    assert.equal(reply('64'), null)
+    assert.deepEqual(reply('4c021564').toBuffer(), codec.serialize(null))
+    assert.deepEqual(reply('4c03154100').toBuffer(), codec.serialize(0))
+    for (const bad of ['4c00', '4c020064', '4101', '5b00']) assert.throws(() => reply(bad))
+  }
 })

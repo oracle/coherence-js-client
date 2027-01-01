@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020, 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2020, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -18,11 +18,11 @@ import type {Session} from './session'
 
 // Node wraps once handlers in rawListeners. Invoke each wrapper independently
 // so a throwing or rejected callback cannot block another subscription.
-export function notify (listener: EventEmitter, type: string, value: unknown): void {
+export function notify (listener: EventEmitter, type: string, ...values: unknown[]): void {
   const warn = (error: unknown) => process.emitWarning(error instanceof Error ? error : String(error))
   for (const handler of listener.rawListeners(type)) {
     try {
-      const result = handler.call(listener, value)
+      const result = handler.apply(listener, values)
       if (result) Promise.resolve(result).catch(warn)
     } catch (error) {
       warn(error)
