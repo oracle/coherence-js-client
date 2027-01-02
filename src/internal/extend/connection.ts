@@ -112,6 +112,22 @@ export class Connection {
     this.settle()
   }
 
+  // A queue owns one non-migrating cache channel. Losing it requires a
+  // fresh acquisition and index probe, even on a reconnecting session.
+  async openQueue (name: string, signal: AbortSignal, notify: (event: protocol.Notification) => void) {
+    const limit = AbortSignal.any([this.stopped, signal])
+    const peer = await Peer.connect(this.#route, limit, this.track)
+    try {
+      const channel = await peer.acquire(name, limit, notify, this.#route.identity)
+      limit.throwIfAborted()
+      peer.stopped.throwIfAborted()
+      return { peer, channel }
+    } catch (error) {
+      peer.stop(error)
+      throw error
+    }
+  }
+
   // Discovery, trust and identity policy are shared. Protocols, pending
   // requests, socket lifetime and failures are independent of the cache peer.
   async topic<T extends { id: number }> (ensure: Command<T>, notify: (channel: number, body: Buffer) => boolean,

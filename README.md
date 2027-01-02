@@ -2,12 +2,13 @@
 
 The JavaScript Client for Oracle Coherence lets Node applications access
 caches, queues and topics in a Coherence cluster over gRPC. This source tree
-also includes an [experimental native Extend connection for caches and topics](#choosing-a-session-transport)
+also includes an [experimental native Extend connection for caches, simple queues and topics](#choosing-a-session-transport)
 for a POF proxy over TLS or an explicit loopback connection.
 
 ### Features
 * Familiar `Map`-like interface for manipulating entries
 * [FIFO and paged queues](#queues), [deques](#double-ended-queues) and [topics](#topic-publishers) over gRPC v1 with JSON or [POF](#pof-messaging)
+* [Native Extend FIFO queues and deques](#native-extend-queues) on dedicated POF caches
 * [Native Extend Topics](#native-extend-topics) with POF, publisher channels, durable groups and manual commits
 * [Near caches](#near-caches) for repeated single-key and bulk reads
 * [Read-only Continuous Query Caches](#continuous-query-caches) for local reads of a filtered result
@@ -321,7 +322,7 @@ physical connection. [Local readers and views](VIEWS.md) discard untrusted
 state. Use `await view.whenReady()` for a rebuilt image. Neither missed
 events nor uncertain writes are replayed.
 
-`ready`, numbered pagers, continuous aggregation and queues remain
+`ready`, numbered pagers, continuous aggregation and paged queues remain
 unsupported on Extend and fail locally.
 A lost or malformed reply retires the connection. A dispatched mutation
 without confirmation rejects with `UncertainMutationError`, even when
@@ -412,7 +413,8 @@ const values = await scores.values(high, new SafeComparator())
 
 ### POF messaging
 
-Queues, deques and topics use the session format. JSON is the default.
+Queues, deques and topics use the session format. gRPC defaults to JSON.
+Native Extend requires POF.
 Choose `format: 'pof'` when creating the session. A cache-specific format
 override affects only that cache. Messaging never retries with another format.
 
@@ -448,7 +450,8 @@ messages.
 
 ### Queues
 
-Use `await session.getQueue(name)` for FIFO or pass `QueueType.Paged` for a
+For Extend see [Native Extend queues](#native-extend-queues).
+On gRPC use `await session.getQueue(name)` for FIFO or pass `QueueType.Paged` for a
 paged queue. Use `await session.getDeque(name)` for a double-ended queue.
 All three require a proxy with gRPC v1 QueueService regardless of the session’s
 cache protocol. Per-offer expiry is unsupported.
@@ -538,6 +541,73 @@ applied on the server. Check the outcome before issuing another mutation.
 `release()` preserves remote data. After a `destroyed` event or stream loss,
 use `getDeque` again for a new handle. A peer destroy moves new acquisitions
 to a fresh stream and leaves other active queues on their original stream.
+
+### Native Extend queues
+
+A native Extend session can access Java `SimpleNamedMapQueue` and
+`SimpleNamedMapDeque` through NamedCache 10. Use a dedicated distributed
+POF cache for each name. Provision it in Java first, with the same name
+for the queue and its backing cache. Verify the ordered queue index and
+system POF processors on the proxy and all eligible storage members.
+The [Java exchange](test/extend/queues/QueuePeer.java) shows the setup
+tested with CE 26.10.
+
+Declare the exact names and kinds when opening the session. This example
+assumes a loopback proxy and a deployment verified for per-offer expiry.
+
+```js
+import { Session, QueueType } from '@oracle/coherence'
+
+const session = await Session.connect({
+  transport: 'extend', address: '127.0.0.1:18845', plaintext: true, format: 'pof',
+  verifiedQueues: [
+    { name: 'jobs', type: QueueType.FIFO },
+    { name: 'priority', type: QueueType.Deque, expiry: true }
+  ]
+})
+try {
+  const jobs = await session.getQueue('jobs')
+  const result = await jobs.offerTail(9007199254740993n)
+  if (result.succeeded) console.log(result.index)
+  const priority = await session.getDeque('priority')
+  await priority.offerHeadWithExpiry('urgent', 60000)
+  console.log(await priority.pollTail())
+} finally {
+  await session.close()
+}
+```
+
+- The session reserves each declared name against ordinary cache and map
+  access. It rejects an undeclared name or mismatched kind locally. Opening
+  a queue ensures the cache (which can create an empty cache), checks for
+  an explicit simple index result, then peeks without removing anything.
+  It never installs an index. The check cannot establish the intended kind
+  or element type, so all users must agree on those.
+- Use the same offer, peek and poll methods as on gRPC. Poll and peek can
+  return `null` for empty. Elements must be non-null. Accepted indexes are
+  signed `bigint` values including zero and negative values. A refused offer
+  returns `succeeded: false` with reason `capacity` or `rejected`. No retry
+  occurs. `size()` and `isEmpty()` describe the backing entries. `clear()`
+  removes them. External truncate leaves the handle usable.
+- `offerTailWithExpiry(value, ms, options)` and the deque's
+  `offerHeadWithExpiry` require `expiry: true` for nonzero TTLs. Enable
+  this only after verifying QueueOffer v2 and expiry on every owner. Use
+  1 through 2147483647 whole milliseconds, 0 for the cache default or
+  -1 for no expiry. On CE 26.10 a peek can briefly return `null` as the
+  indexed head expires even with another live entry.
+- Local aliases share one dedicated connection. `release()` retires all of
+  them and preserves the data. `destroy()` destroys the backing cache by
+  name and requires its own service acknowledgment. Reprovision the index
+  before reopening a destroyed queue. After connection loss, acquire a new
+  handle explicitly even with session reconnect enabled.
+- A signal or absolute deadline covers waiting and the request. A dispatched
+  mutation with a lost acknowledgment rejects with `UncertainMutationError`.
+  A poll can also remove an element before application decoding fails.
+  Reconcile the outcome before sending another mutation.
+- Native `isReady()` and paged queues are unsupported. Paged queues require
+  additional backing caches and processors. There is no implicit mapping to
+  gRPC QueueService or support for other Concurrent services such as locks
+  and semaphores.
 
 ### Native Extend Topics
 

@@ -8,6 +8,7 @@
 import type { Options, Session, TlsOptions } from './session'
 import type { PofType } from './pof-context'
 import type { NamedCache } from './named-cache-client'
+import type { QueueType } from './named-queue'
 import type { ExtendSession } from './internal/extend/session'
 
 export type GrpcSessionOptions = Partial<Omit<Options, 'tls' | 'lock'>> & {
@@ -15,6 +16,7 @@ export type GrpcSessionOptions = Partial<Omit<Options, 'tls' | 'lock'>> & {
   tls?: Partial<TlsOptions>
   plaintext?: never
   signal?: never
+  verifiedQueues?: never
   keyAssociation?: never
   proxy?: never
   reconnect?: never
@@ -32,7 +34,17 @@ export interface ExtendTlsOptions {
   key?: string | Uint8Array
 }
 
+/** A dedicated POF cache already configured as a simple Java queue. */
+export interface VerifiedExtendQueue {
+  readonly name: string
+  readonly type: QueueType.FIFO | QueueType.Deque
+  /** Opt in only after verifying QueueOffer v2 and expiry support on all owners. */
+  readonly expiry?: boolean
+}
+
 interface ExtendOptions {
+  /** Reserve these exact cache names for native queues in this session. */
+  verifiedQueues?: readonly VerifiedExtendQueue[]
   cacheProtocol?: never
   channelOptions?: never
   callOptions?: never
