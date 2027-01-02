@@ -166,6 +166,9 @@ same `getCache<K, V>` and `getMap<K, V>` calls on either transport. In
 TypeScript, check `session.transport` to narrow to the gRPC `Session` or
 the `ExtendSession` type. An unsuccessful connection never switches provider.
 
+See the [transport matrix and migration guide](TRANSPORTS.md) for tested
+deployments, service versions and installed package checks.
+
 **Extend routes and security**
 
 Choose either `plaintext: true` for numeric loopback (`127.0.0.1` or `[::1]`)
