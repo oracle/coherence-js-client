@@ -67,7 +67,8 @@ mixed test pins the 57 CE 26.10 classpath artifacts separately.
 
 ## Reproducing the qualification
 
-From a clean source checkout with Node, npm, Maven and JDK 21 on PATH, run
+From a clean checkout with Node, npm, Maven and JDK 21, set `JAVA_HOME` to
+the absolute JDK path and run
 `npm ci`, `npm run compile` and `bash bin/test-installed.sh`. The script
 packs the client, installs the tarball with TypeScript and matching Node
 types in a temporary application outside the repository, checks declarations

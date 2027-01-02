@@ -9,25 +9,29 @@ const { spawn, execFileSync } = require('node:child_process')
 const { createHash, randomUUID } = require('node:crypto')
 const { once } = require('node:events')
 const { mkdirSync, readFileSync, readdirSync, realpathSync } = require('node:fs')
-const { basename, delimiter, join, sep } = require('node:path')
+const { basename, delimiter, isAbsolute, join } = require('node:path')
 const { createInterface } = require('node:readline')
 const { fileURLToPath } = require('node:url')
 const { ports } = require('./ports.cjs')
 
-const root = realpathSync(process.argv[2])
+const home = process.env.JAVA_HOME
+assert.ok(home && isAbsolute(home), 'Set JAVA_HOME to an absolute JDK 21 installation directory')
+const java = realpathSync(join(home, 'bin/java'))
+const javac = realpathSync(join(home, 'bin/javac'))
 const classes = join(__dirname, 'classes')
-const fixtures = join(root, 'test/extend/java')
-const consumer = join(root, 'test/consumer')
+const fixtures = join(__dirname, 'fixtures')
 const jars = readFileSync('classpath', 'utf8').trim().split(delimiter).map(p => realpathSync(p))
 const digest = path => createHash('sha256').update(readFileSync(path)).digest('hex')
 
 function verifyPackage () {
-  assert.ok(!(__dirname + sep).startsWith(root + sep))
+  assert.equal(realpathSync('.'), __dirname)
   const [pack] = JSON.parse(readFileSync('pack.json'))
   const path = join(__dirname, 'node_modules/@oracle/coherence')
   assert.equal(pack.name, '@oracle/coherence')
   assert.equal(require.resolve(pack.name), join(path, 'lib/index.js'))
+  const hashes = new Map(JSON.parse(readFileSync('files.json')))
   const files = pack.files.map(f => f.path)
+  assert.equal(hashes.size, files.length)
   for (const file of ['lib/index.d.ts', 'lib/index.js', 'lib/transport.js',
     'lib/internal/extend/session.js', 'lib/internal/extend/queues.js', 'lib/internal/extend/topics.js']) {
     assert.ok(files.includes(file), file)
@@ -36,21 +40,21 @@ function verifyPackage () {
     assert.doesNotMatch(file, /^(test|node_modules|bin)\//)
     const installed = join(path, file)
     assert.equal(realpathSync(installed), installed)
-    assert.equal(digest(installed), digest(join(root, file)), file)
+    assert.equal(digest(installed), hashes.get(file), file)
   }
   console.log('PASS installed', process.version, pack.id, digest(pack.filename), files.length, 'files', path)
 }
 
 function compile () {
-  const expected = readFileSync(join(consumer, 'ce26.10.sha256'), 'utf8').trim().split('\n')
+  const expected = readFileSync(join(fixtures, 'ce26.10.sha256'), 'utf8').trim().split('\n')
   assert.equal(expected.length, 57)
   assert.deepEqual(jars.map(p => digest(p) + '  ' + basename(p)).sort(), expected.sort())
   mkdirSync(classes)
   const sources = readdirSync(fixtures).filter(n => n.endsWith('.java')).map(n => join(fixtures, n))
   const options = { stdio: 'inherit', timeout: 30000 }
-  execFileSync('javac', ['-proc:none', '-encoding', 'UTF-8', '-cp', jars.join(delimiter),
-    '-d', classes, ...sources, join(consumer, 'ConsumerPeer.java')], options)
-  execFileSync('java', ['-cp', jars.find(p => basename(p) === 'coherence-26.10.jar'),
+  execFileSync(javac, ['-proc:none', '-encoding', 'UTF-8', '-cp', jars.join(delimiter),
+    '-d', classes, ...sources], options)
+  execFileSync(java, ['-cp', jars.find(p => basename(p) === 'coherence-26.10.jar'),
     'com.tangosol.io.pof.generator.PortableTypeGenerator', classes], options)
 }
 
@@ -82,7 +86,7 @@ function origins (log, version) {
 async function run (version) {
   const [proxy, grpc, cluster] = await ports(0, 3)
   const log = 'classes-' + version + '.log'
-  const peer = spawn('java', [
+  const peer = spawn(java, [
     '-Xlog:class+load=info:file=' + log + ':none',
     '-Xmx384m', '-Djava.net.preferIPv4Stack=true', '-Dcoherence.localhost=127.0.0.1',
     '-Dcoherence.wka=127.0.0.1', '-Dcoherence.cluster=js-mixed-' + randomUUID(),

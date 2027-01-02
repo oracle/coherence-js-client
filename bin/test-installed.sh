@@ -22,8 +22,18 @@ version=$(node -p "require('./$types/node/package.json').version")
 compiler=$(node -p "require('./node_modules/typescript/package.json').version")
 
 npm pack --ignore-scripts --json --pack-destination "$app" > "$app/pack.json"
+# Record the build outputs here. The installed application needs no checkout paths.
+node -e '
+  const { readFileSync } = require("node:fs")
+  const { createHash } = require("node:crypto")
+  const [pack] = JSON.parse(readFileSync(0, "utf8"))
+  const files = pack.files.map(({ path }) => [path, createHash("sha256").update(readFileSync(path)).digest("hex")])
+  process.stdout.write(JSON.stringify(files))
+' < "$app/pack.json" > "$app/files.json"
 mvn -B -ntp -f test/consumer/pom.xml org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath \
   -Dmdep.outputFile="$app/classpath"
+mkdir "$app/fixtures"
+cp test/extend/java/*.{java,xml} test/consumer/{ConsumerPeer.java,ce26.10.sha256} "$app/fixtures/"
 cp test/consumer/{client,run}.cjs test/extend/{ports,relay}.cjs "$app/"
 sed "s|from '../../lib'|from '@oracle/coherence'|" test/extend/types.ts > "$app/types.ts"
 cd "$app"
@@ -34,4 +44,4 @@ npm ls --all
 echo "Checking installed declarations on $(node -v) with TypeScript $compiler and @types/node $version"
 node --no-global-search-paths node_modules/typescript/bin/tsc --noEmit --strict --module node16 \
   --target es2022 --lib es2022 --types node types.ts
-node --no-global-search-paths run.cjs "$root"
+node --no-global-search-paths run.cjs
