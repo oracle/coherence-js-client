@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -14,6 +14,7 @@ import { defaultPofLimits, extractionTypes, PofSerializer, PofValue } from './po
 import { processor } from './processors'
 import { EventProjection } from './event-projection'
 import { CacheEventFilter, ConditionalExtractor, PriorityFilter, PriorityProcessor, SemiLiteEventFilter, ValueChangeEventFilter } from './extend-controls'
+import { validEventMask, validEventOrigin } from './event-mask'
 import { FrozenOrder, PageFilter } from './query-pager'
 import { ViewPredicate } from './view-predicate'
 
@@ -380,6 +381,8 @@ export class PofControls {
       return control(88, this.eventFilter(new filter.MapEventFilter(value.mask, value.filter!)), control(120))
     }
     if (exact(value, CacheEventFilter)) {
+      if (!validEventMask(value.mask)) throw new TypeError('Invalid POF event mask')
+      if (!validEventOrigin(value.syntheticMask)) throw new TypeError('Invalid POF event origin')
       const child = this.predicate(value.filter, false)
       const result = control(203, { type: 'Integer', value: value.mask }, child)
       const explicit = child.type === 'UserType' && !child.fields.length
@@ -393,7 +396,7 @@ export class PofControls {
     }
     if (!exact(value, filter.MapEventFilter)) throw new TypeError('Unsupported POF event filter')
     const { mask, filter: predicate } = value
-    if (!Number.isInteger(mask) || mask <= 0 || mask > 0x3f) throw new TypeError('Invalid POF event mask')
+    if (!validEventMask(mask)) throw new TypeError('Invalid POF event mask')
     return control(79, { type: 'Integer', value: mask }, predicate == null ? { type: 'null' } : this.predicate(predicate, true))
   }
 

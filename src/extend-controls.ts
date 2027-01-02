@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027, Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -8,12 +8,9 @@ import { extractor } from './extractors'
 import { filter, Filters } from './filters'
 import { processor } from './processors'
 import { validateViewPredicate, validateValueExtractor } from './view-predicate'
+import { validEventOrigin } from './event-mask'
 
 type Value = extractor.ValueExtractor
-
-function validateMask (mask: number): void {
-  if (!Number.isInteger(mask) || mask < 1 || mask > 63) throw new RangeError('Invalid event mask')
-}
 
 /** Match updates that change an extracted property of the value. Listener use only. */
 export class ValueChangeEventFilter extends filter.MapEventFilter<unknown, unknown> {
@@ -37,9 +34,8 @@ export enum EventOrigin { Synthetic = 1, Natural = 2, Both = 3 }
 export class CacheEventFilter extends filter.MapEventFilter<unknown, unknown> {
   constructor (mask: number, predicate: filter.Filter | null, readonly syntheticMask: EventOrigin) {
     super(mask, predicate ?? Filters.always())
-    validateMask(mask)
     validateViewPredicate(this.filter!)
-    if (![1, 2, 3].includes(syntheticMask)) throw new RangeError('Invalid event origin')
+    if (!validEventOrigin(syntheticMask)) throw new RangeError('Invalid event origin')
     this['@class'] = 'util.filter.CacheEventFilter'
     Object.freeze(this)
   }
@@ -54,7 +50,6 @@ export class CacheEventFilter extends filter.MapEventFilter<unknown, unknown> {
 export class SemiLiteEventFilter extends filter.MapEventFilter<unknown, unknown> {
   constructor (mask = filter.MapEventFilter.ALL, predicate: filter.Filter = Filters.always()) {
     super(mask, predicate)
-    validateMask(mask)
     validateViewPredicate(predicate)
     this['@class'] = 'util.filter.MapEventTransformerFilter'
     Object.freeze(this)
