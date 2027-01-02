@@ -13,6 +13,7 @@ import {MapEventResponse, MapListenerRequest, MapListenerResponse} from './grpc/
 import {NamedCache, NamedMap} from './named-cache-client'
 import {util} from './util'
 import {ListenerStream, type ListenerCall, type ListenerClient} from './listener-stream'
+import {primeListener} from './listener-prime'
 import {deserializeKey, type KeyIdentity, type KeySpace} from './key-identity'
 import type {Session} from './session'
 
@@ -68,6 +69,10 @@ export namespace event {
     captureRejections?: boolean
     /** Ask for the current value on each server subscription for a single key. */
     priming?: boolean
+    /** gRPC: refresh each new listener privately, or retain shared subscription
+     * priming (the default). Requires priming: true. Native Extend already
+     * refreshes each new owner independently. */
+    primingMode?: 'shared' | 'listener'
   }
 
   /**
@@ -75,6 +80,7 @@ export namespace event {
    */
   export class MapListener<K, V> extends EventEmitter {
     private readonly requestPriming: boolean
+    private readonly mode: 'shared' | 'listener'
 
     constructor (options: MapListenerOptions = {}) {
       super(options)
@@ -82,10 +88,16 @@ export namespace event {
         throw new TypeError('priming must be a boolean')
       }
       this.requestPriming = options.priming ?? false
+      if (options.primingMode !== undefined &&
+          (!this.requestPriming || !['shared', 'listener'].includes(options.primingMode))) {
+        throw new TypeError('primingMode must be shared or listener and requires priming: true')
+      }
+      this.mode = options.primingMode ?? 'shared'
     }
 
     /** Whether this listener requests a priming event on a key subscription. */
     get priming (): boolean { return this.requestPriming }
+    get primingMode (): 'shared' | 'listener' { return this.mode }
   }
 
   export class MapEvent<K = any, V = any> {
@@ -334,6 +346,7 @@ export namespace event {
     private readonly reqFactory: util.RequestFactory<K, V>
     private readonly groups = new Map<string, Group<K, V>>()
     private readonly routes = new Map<string, Group<K, V>>()
+    private readonly primes = new Set<ListenerStream>()
     private current?: ListenerStream
     private restored = false
     private retry?: NodeJS.Timeout
@@ -370,6 +383,7 @@ export namespace event {
     }
 
     private lost (error: Error): void {
+      this.cancelPrimes(error)
       this.current = undefined
       this.restored = false
       this.routes.clear()
@@ -392,9 +406,24 @@ export namespace event {
       for (const group of this.routes.values()) {
         if (!group.listeners.size) await this.unsubscribe(stream, group)
       }
+      // All ordinary subscriptions are acknowledged before refreshing active
+      // owners. Keep samples private until the whole generation is restored.
+      const samples: Array<[Group<K, V>, MapEventResponse]> = []
+      for (const group of this.groups.values()) {
+        if ([...group.listeners.keys()].some(listener => this.targeted(listener))) {
+          samples.push([group, await this.prime(stream, group.target)])
+        }
+      }
       stream.check()
       this.restored = true
       this.retryDelay = 100
+      for (const [group, change] of samples) {
+        const owners = [...group.listeners.keys()]
+        for (const listener of owners) {
+          if (this.targeted(listener)) this.deliverPrime(stream, group, listener, change)
+        }
+      }
+      stream.check()
       this.signal(this.groups.values(), ListenerLifecycleEvent.READY)
     }
 
@@ -412,8 +441,10 @@ export namespace event {
       if (change) {
         this.dispatch(change)
       } else if (response.getDestroyed()?.getCache() === name) {
+        this.cancelPrimes(new Error('Cache destroyed during targeted priming'))
         this.emitter.emit(MapLifecycleEvent.DESTROYED, name)
       } else if (response.getTruncated()?.getCache() === name) {
+        this.cancelPrimes(new Error('Cache truncated during targeted priming'))
         this.emitter.emit(MapLifecycleEvent.TRUNCATED, name)
       } else {
         this.current?.acknowledge(response)
@@ -447,7 +478,9 @@ export namespace event {
       // routes, including a subscription still awaiting acknowledgement.
       const listeners = new Set<MapListener<K, V>>()
       for (const target of targets) {
-        for (const listener of this.routes.get(target)?.listeners.keys() ?? []) listeners.add(listener)
+        for (const listener of this.routes.get(target)?.listeners.keys() ?? []) {
+          if (!change.getPriming() || !this.targeted(listener)) listeners.add(listener)
+        }
       }
       this.deliver(listeners, type, () => new MapEvent(this.namedMap, change, this.serializer))
     }
@@ -572,20 +605,48 @@ export namespace event {
       return stream.run(async () => {
         const prior = this.groups.get(id)
         if (prior?.listeners.get(listener) === lite) return
+        const refresh = lite !== undefined && !prior?.listeners.has(listener) && this.targeted(listener)
         const listeners = new Map(prior?.listeners)
         if (lite === undefined) listeners.delete(listener)
         else listeners.set(listener, lite)
         const next = {
           target, listeners, filterId: 0,
           lite: !Array.from(listeners.values()).includes(false),
-          priming: Array.from(listeners.keys()).some(member => member.priming)
+          priming: Array.from(listeners.keys()).some(member => member.priming && !this.targeted(member))
         }
         if (prior && listeners.size && prior.lite === next.lite && prior.priming === next.priming) {
+          const sample = refresh ? await this.prime(stream, target) : undefined
+          stream.check()
           prior.listeners = listeners
+          if (sample) this.deliverPrime(stream, prior, listener, sample)
           return
         }
-        await this.replace(stream, id, prior, next)
+        await this.replace(stream, id, prior, next, refresh ? listener : undefined)
       }, signal)
+    }
+
+    private targeted (listener: MapListener<K, V>): boolean {
+      return listener.priming && listener.primingMode === 'listener'
+    }
+
+    private cancelPrimes (error: Error): void {
+      for (const stream of this.primes) stream.fail(error)
+    }
+
+    private async prime (stream: ListenerStream, target: util.ListenerTarget): Promise<MapEventResponse> {
+      stream.check()
+      const { readyTimeoutInMillis, requestTimeoutInMillis } = this.session.options
+      const sample = await primeListener(this.client, readyTimeoutInMillis, requestTimeoutInMillis,
+        this.reqFactory.mapEventSubscribe(), this.reqFactory.listenerRequest(target, true, false, undefined, true), this.primes)
+      stream.check()
+      return sample
+    }
+
+    private deliverPrime (stream: ListenerStream, group: Group<K, V>, listener: MapListener<K, V>, change: MapEventResponse): void {
+      stream.check()
+      if (this.current !== stream || !group.listeners.has(listener) ||
+          this.groups.get('key:' + group.target.bytes.toString('base64')) !== group) return
+      this.deliver([listener], MapEventType.UPDATE, () => new MapEvent(this.namedMap, change, this.serializer))
     }
 
     private async unsubscribe (stream: ListenerStream, group: Group<K, V>): Promise<void> {
@@ -610,7 +671,7 @@ export namespace event {
       }
     }
 
-    private async replace (stream: ListenerStream, id: string, prior: Group<K, V> | undefined, next: Group<K, V>): Promise<void> {
+    private async replace (stream: ListenerStream, id: string, prior: Group<K, V> | undefined, next: Group<K, V>, refresh?: MapListener<K, V>): Promise<void> {
       if (prior) {
         await this.unsubscribe(stream, prior)
         if (!next.listeners.size) {
@@ -619,16 +680,40 @@ export namespace event {
         }
         this.signal([prior], ListenerLifecycleEvent.RESET)
       }
+      let subscribed = false
+      // A new targeted owner is not committed, or eligible for ordinary events,
+      // until its private refresh succeeds. Existing owners keep their route.
+      const proposed = next.listeners
+      if (refresh) {
+        next.listeners = new Map(proposed)
+        next.listeners.delete(refresh)
+      }
       try {
         await this.subscribe(stream, next)
+        subscribed = true
+        const sample = refresh ? await this.prime(stream, next.target) : undefined
         stream.check()
+        next.listeners = proposed
         this.groups.set(id, next)
+        if (refresh && sample) this.deliverPrime(stream, next, refresh, sample)
         if (prior) this.signal([next], ListenerLifecycleEvent.READY)
       } catch (error) {
+        // Retire an acknowledged provisional ordinary route before restoring
+        // prior state. An unconfirmed cleanup requires a new stream generation.
+        if (refresh && subscribed) await this.discardProvisional(stream, next)
         // If the proxy rejected a mode change after removing the old route,
         // restore the previously acknowledged membership before returning.
         if (prior && this.current === stream) await this.rollback(stream, prior)
         throw error
+      }
+    }
+
+    private async discardProvisional (stream: ListenerStream, group: Group<K, V>): Promise<void> {
+      if (this.current !== stream) return
+      try {
+        await this.unsubscribe(stream, group)
+      } catch (error) {
+        stream.fail(error as Error)
       }
     }
 
@@ -666,6 +751,7 @@ export namespace event {
       this.session.removeListener(SessionLifecycleEvent.RECONNECTED, this.onReconnect)
       this.session.removeListener(SessionLifecycleEvent.DISCONNECTED, this.onDisconnect)
       this.current?.fail(new Error('Listener manager closed'))
+      this.cancelPrimes(new Error('Listener manager closed'))
       this.groups.clear()
     }
   }

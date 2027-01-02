@@ -433,7 +433,8 @@ subscription. They also interrupt the stream, deliberately miss writes, refresh
 from a filtered snapshot after each of three reconnects, then recreate the cache.
 The [event metadata tests](event-metadata-live-tests.js) exercise JSON and POF clients
 against both stores. They check single-key priming and ordinary updates across
-reconnects, TTL and explicit deletion on lite and shared full subscriptions, and
+reconnects, opt-in per-owner gRPC refreshes with exact ordinary old/new values,
+active-only restoration, TTL and explicit deletion on lite and shared full subscriptions, and
 near-cache invalidation. The v0 protocol reports synthetic and priming flags
 independently and leaves expiry unknown.
 The [listener lifecycle tests](../listener-lifecycle-tests.js) check exact UID and filter ID handling.

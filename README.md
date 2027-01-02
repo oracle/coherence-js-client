@@ -1875,13 +1875,30 @@ prices.on(event.MapEventType.UPDATE, change => {
 await map.addMapListener(prices, '0001')
 ```
 
-Priming applies to the shared key subscription. Adding the first priming listener
+By default, gRPC priming applies to the shared key subscription. Adding the first priming listener
 or removing the last one changes the server registration. All listeners on that
 key can receive a priming event at registration and after reconnect. Joining an
 already primed subscription doesn't request another initial value. While priming
 is enabled for a key, the v0 proxy can omit `oldValue` even on ordinary updates
 to full listeners sharing that key. Use a separate session if a listener needs
 the old value. All-entry and filter listeners reject the priming option.
+
+For an initial value targeted to each new gRPC listener, opt in with
+`new event.MapListener({ priming: true, primingMode: 'listener' })`. The client
+acknowledges the ordinary key subscription, then uses a temporary full-value
+subscription to refresh just that new owner, including a lite owner. It waits for
+both the matching acknowledgment and one validated priming event before delivery.
+Re-adding the same owner does not refresh it. A failed addition discards its
+initial event and leaves previously acknowledged owners registered.
+
+This mode keeps the ordinary subscription free of the server's priming flag, so
+full listeners retain ordinary old and new values. A legacy shared priming owner
+on the same key still has the shared behavior described above; its initial events
+do not refresh targeted owners. After a gap, ordinary registrations are
+acknowledged before active targeted owners are refreshed. Removed owners stay
+removed. Refreshes are weak observations, not an atomic snapshot or replay of
+missed events. Native Extend already refreshes each new priming owner privately;
+`primingMode` changes only the gRPC behavior.
 
 Listener changes use the session's readiness and request timeouts. To cancel
 a pending change, pass an `AbortSignal` as the fourth argument to `addMapListener`

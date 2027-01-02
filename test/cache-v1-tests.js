@@ -97,6 +97,43 @@ describe('CacheService protocol 1', function () {
     assert.equal(cache.mapEventsHandler.routes.size, 0)
   })
 
+  for (const before of [true, false]) {
+    it('keeps targeted priming private until Complete with event ' + (before ? 'before' : 'after'), async () => {
+      let held, request
+      const waiting = Promise.withResolvers()
+      await start(rpc => {
+        assert.equal(rpc.type, 'MapListener')
+        const change = unpack(ns + 'MapListenerRequest', rpc.message)
+        if (!change.priming) return finish(rpc)
+        assert.equal(change.lite, false)
+        assert.notEqual(rpc.call, listener)
+        held = rpc; request = change
+        if (before) prime()
+        else finish(rpc)
+        waiting.resolve()
+      })
+      const codec = cache.getSerializer(), values = []
+      function prime () {
+        const change = pack(ns + 'MapEventMessage', {
+          id: 2, key: codec.serialize('k'), newValue: codec.serialize(41), priming: true, synthetic: true
+        })
+        send({ ...held, id: 0 }, change, 18, 'MapEvent') // foreign cache cannot provide the refresh
+        send({ ...held, id: 0 }, change, 17, 'MapEvent')
+      }
+      const user = new event.MapListener({ priming: true, primingMode: 'listener' })
+      user.on(event.MapEventType.UPDATE, change => values.push(change.newValue))
+      const added = cache.addMapListener(user, 'k', true)
+      await waiting.promise
+      assert.deepEqual(request.keyOrFilter.key, codec.serialize('k'))
+      assert.deepEqual(values, [])
+      if (before) finish(held)
+      else prime()
+      await added
+      assert.deepEqual(values, [41])
+      await cache.removeMapListener(user, 'k')
+    })
+  }
+
   it('accepts only completed typed empty JSON numeric scalars as null', async () => {
     let answer
     await start(rpc => {
