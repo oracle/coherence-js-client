@@ -13,6 +13,12 @@ const { MapListenerRequest, MapListenerResponse, MapListenerSubscribedResponse,
 const { UPDATE } = event.MapEventType
 const codec = new util.JSONSerializer()
 
+function observe (listener) {
+  const values = []
+  listener.on(UPDATE, e => values.push([e.key, e.oldValue, e.newValue, e.priming]))
+  return values
+}
+
 class Stream extends EventEmitter {
   writes = []
   cancelled = 0
@@ -57,12 +63,7 @@ describe('Targeted gRPC key priming', () => {
     return streams[0]
   }
   const targeted = () => new event.MapListener({ priming: true, primingMode: 'listener' })
-  function observe (listener) {
-    const values = []
-    listener.on(UPDATE, e => values.push([e.key, e.oldValue, e.newValue, e.priming]))
-    return values
-  }
-  function add (listener, lite = false, signal) {
+  function add (listener, lite, signal) {
     const task = manager.registerKeyListener(listener, 'k', lite, signal)
     task.catch(() => {}); pending.push(task); return task
   }

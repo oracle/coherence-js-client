@@ -25,7 +25,7 @@ export function listen (map: NamedMap<string, number>) {
   const listener = new event.MapListener<string, number>(options)
   const mode: 'shared' | 'listener' = listener.primingMode
   // @ts-expect-error only the two explicit priming modes are accepted
-  new event.MapListener({ priming: true, primingMode: 'all' })
+  options.primingMode = 'all'
   // @ts-expect-error the selected mode is immutable
   listener.primingMode = mode
   listener.on(event.MapEventType.UPDATE, (change: event.MapEvent<string, number>) => {

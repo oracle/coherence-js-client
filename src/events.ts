@@ -418,7 +418,8 @@ export namespace event {
       this.restored = true
       this.retryDelay = 100
       for (const [group, change] of samples) {
-        for (const listener of [...group.listeners.keys()]) {
+        const owners = [...group.listeners.keys()]
+        for (const listener of owners) {
           if (this.targeted(listener)) this.deliverPrime(stream, group, listener, change)
         }
       }
@@ -699,13 +700,20 @@ export namespace event {
       } catch (error) {
         // Retire an acknowledged provisional ordinary route before restoring
         // prior state. An unconfirmed cleanup requires a new stream generation.
-        if (refresh && subscribed && this.current === stream) {
-          try { await this.unsubscribe(stream, next) } catch (cleanup) { stream.fail(cleanup as Error) }
-        }
+        if (refresh && subscribed) await this.discardProvisional(stream, next)
         // If the proxy rejected a mode change after removing the old route,
         // restore the previously acknowledged membership before returning.
         if (prior && this.current === stream) await this.rollback(stream, prior)
         throw error
+      }
+    }
+
+    private async discardProvisional (stream: ListenerStream, group: Group<K, V>): Promise<void> {
+      if (this.current !== stream) return
+      try {
+        await this.unsubscribe(stream, group)
+      } catch (error) {
+        stream.fail(error as Error)
       }
     }
 
