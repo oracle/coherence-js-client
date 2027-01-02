@@ -26,6 +26,8 @@ export interface CacheChannel {
   fail (reason: unknown): void
   keys: Keys
   check (): void
+  guard (): () => void
+  invalidateReads (): void
   lifecycle?: (kind: 'closed' | 'truncate' | 'destroy') => void
   execute<T> (action: (send: Send, limit: AbortSignal, prime: Prime) => Promise<T>, signal?: AbortSignal): Promise<T>
   destroy (signal?: AbortSignal): Promise<void>
@@ -234,6 +236,7 @@ export class Connection {
   channel (name: string): CacheChannel {
     let binding: { generation: number, id: number } | undefined
     let released = false
+    let readEpoch = 0
     const check = () => {
       this.closed.signal.throwIfAborted()
       if (released) throw new Error('Extend cache released')
@@ -255,6 +258,7 @@ export class Connection {
               return
             }
             if (notice.kind === 'no-storage') throw new Error('Extend storage coverage lost')
+            if (notice.kind === 'truncate') readEpoch++
             if (notice.kind === 'closed') released = true
             handle.lifecycle?.(notice.kind)
           }, this.#route.identity)
@@ -274,6 +278,19 @@ export class Connection {
       })
     const handle: CacheChannel = {
       keys, execute, check, timeout: this.timeout,
+      invalidateReads: () => { readEpoch++ },
+      guard: () => {
+        const expected = binding
+        const peer = this.current
+        const epoch = readEpoch
+        return () => {
+          check()
+          if (!expected || !peer || binding !== expected || this.current !== peer || epoch !== readEpoch) {
+            throw new Error('Extend query generation changed')
+          }
+          peer.stopped.throwIfAborted()
+        }
+      },
       fail: reason => {
         if (!released && binding?.generation === this.generation) this.current?.stop(reason)
       },

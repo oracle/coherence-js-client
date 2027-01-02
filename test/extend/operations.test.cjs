@@ -38,6 +38,8 @@ function scripted (answer) {
   const channel = {
     keys: new Keys(codec),
     check () {},
+    guard () { return () => {} },
+    invalidateReads () {},
     async execute (action, signal = new AbortController().signal) {
       admissions++
       return action(async (build, mutation) => {

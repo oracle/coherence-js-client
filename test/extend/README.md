@@ -113,6 +113,34 @@ is returned at request property 3. The final reply omits that cookie. Page
 sizes depend on the server. The last invocation is deliberately canceled
 between fragments. Java must find a nonempty strict subset updated.
 
+[JS #360](https://github.com/oracle/coherence-js-client/issues/360) also uses
+`membership.cjs` and independent Java-seeded caches. Query 41 sets property 2 on
+every key-only fragment, including those with cookie 3. Its response has format 1
+and a Binary collection at property 4. The test records complete type 1000 body
+bytes, excluding framing, ACKs and notifications: 257 rows with 4 KiB values
+compare full entries with keys, and 257 large keys require multiple fragments.
+These are measured sizes, not fixed wire-size or page-size guarantees.
+
+`readiness.cjs` also runs `restricted-keys.cjs` on stock CE14.1.1, CE14.1.2
+and CE26.10. Java places a mapped-null key and a survivor in the same partition
+as a requested missing key. Restricted scans retain the original InKeySet
+entry transfer, validate every value frame and discard it before application
+decoding. A deletion during a held initial image requires a restricted repair
+before either a key or extracted view may publish. Integer/Long key widths,
+null/missing membership and the final storage state have independent controls.
+This avoids the server's restricted keys-only candidate-set optimization;
+it does not turn arbitrary Java key equality into binary key identity.
+
+A relay holds only the reader while an independent writer removes a key and
+adds a Long key mapped to null. Both key and extracted views must withdraw all
+resident entries, reject reads during the gap and rebuild exact membership on
+a new connection after both filter ACKs. The Java owner verifies the final
+storage. Scripted peers check duplicate/foreign keys, malformed collections,
+widths, cancellation, local truncate ACK before notification, same-chunk
+invalidation and late close before reused-channel acceptance. Every buffered
+row is checked against its producing cache/channel/epoch. The deadline bounds
+the transfer; consuming a completed image does not acquire a new deadline.
+
 The test also exercises expiry, mapping comparisons, selected and associated
 filters, nested aggregators, local tie ordering and ordered indexes. Two
 sessions witness the truncate marker. A subsequent destroy returns true to

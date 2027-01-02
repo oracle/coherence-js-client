@@ -15,7 +15,8 @@ const { createInterface } = require('node:readline')
 const { ports } = require('./ports.cjs')
 const { Session, UnsupportedOperationError } = require('../../lib')
 
-// Same stock artifacts and unchanged Java peer as Go #486 / Python #604.
+// Stock artifacts follow Go #486 / Python #604; this peer also witnesses
+// restricted membership and final storage after key/extracted-view repair.
 const profiles = [
   ['14.1.1-0-29', 'EXTEND_COHERENCE_V10_JAR', 10, 'a8fd356687c41e3654edf6b549badbe1e93a6bc4d251d74438a731a71a6efa9a'],
   ['14.1.2-0-10', 'EXTEND_COHERENCE_V11_JAR', 11, '4353be734cad788209355a5f369e5551d5bbb43ec9d02d731791e0258063b403'],
@@ -43,6 +44,9 @@ async function run (classes, [version, env, namedCache, sha]) {
   let session
   try {
     assert.equal((await lines.next()).value, 'READY')
+    const discriminator = (await lines.next()).value.split(' ')
+    assert.equal(discriminator[0], 'KEYS')
+    assert.equal(discriminator.length, 3)
     session = await Session.connect({ transport: 'extend', format: 'pof', plaintext: true, address: '127.0.0.1:' + proxy })
     const capabilities = session.capabilities
     assert.deepEqual(capabilities.negotiated, { messaging: 3, cacheService: 1, namedCache })
@@ -52,10 +56,14 @@ async function run (classes, [version, env, namedCache, sha]) {
       if (namedCache === 10) await assert.rejects(cache.ready, UnsupportedOperationError)
       else assert.equal(await cache.ready, cache === available)
     }
+    // The intentionally ownerless channel is only a readiness control.
+    // Retire it before the longer membership/listener qualification.
+    await empty.release()
     assert.equal(await available.get('key'), 42)
     assert.equal(await available.set('key', 43), 42)
     assert.equal(await available.get('key'), 43)
     assert.deepEqual(session.capabilities, capabilities)
+    await require('./restricted-keys.cjs')(session, proxy, discriminator.slice(1))
     await available.release()
     await assert.rejects(available.ready, /released/)
     const fresh = session.getCache('available')

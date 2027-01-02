@@ -69,6 +69,20 @@ public final class Peer {
         pages.putAll(rows);
     }
 
+    private static void seedMembership() {
+        NamedCache<Object, Object> values = CacheFactory.getCache("membership-values");
+        NamedCache<String, Integer> keys = CacheFactory.getCache("membership-keys");
+        var strategy = ((PartitionedService) values.getCacheService()).getKeyPartitioningStrategy();
+        var small = new java.util.HashSet<Integer>();
+        var large = new java.util.HashSet<Integer>();
+        for (int key = 100; key < 50000 && (small.size() < 257 || large.size() < 257); key++) {
+            if (small.add(strategy.getKeyPartition(key))) values.put(key, "x".repeat(4096));
+            String big = key + "-" + "k".repeat(4096);
+            if (large.add(strategy.getKeyPartition(big))) keys.put(big, key);
+        }
+        if (values.size() != 257 || keys.size() != 257) throw new AssertionError("Membership partitions");
+    }
+
     private static void verifyOperations(String name) {
         NamedCache<String, Object> data = CacheFactory.getCache(name);
         if (data.size() != 5 || !data.containsKey("nullable") || data.get("nullable") != null
@@ -96,6 +110,7 @@ public final class Peer {
             cache.put("nullable", null);
             cache.put("zero", 0);
             seedPages();
+            seedMembership();
             NamedCache<Associated, Long> related = CacheFactory.getCache("associated");
             related.put(new Associated("north", 100L), 71L);
             System.out.println("READY");
@@ -123,6 +138,12 @@ public final class Peer {
             long changes = pages.values().stream().filter(marker::equals).count();
             if (pages.size() != 257 || changes == 0 || changes >= pages.size()) {
                 throw new AssertionError("Expected a partially applied invocation");
+            }
+            NamedCache<Object, Object> membership = CacheFactory.getCache("membership-values");
+            if (membership.size() != 257 || !membership.containsKey(9000000001L)
+                    || membership.get(9000000001L) != null
+                    || membership.values().stream().filter(java.util.Objects::isNull).count() != 1) {
+                throw new AssertionError("Membership recovery storage readback");
             }
             verifyOperations("operations");
             System.out.println("VERIFIED");

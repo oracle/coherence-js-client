@@ -69,6 +69,8 @@ function fixture (answer) {
   const calls = []
   const channel = {
     keys: new Keys(codec), timeout: 3000, check () {},
+    guard () { return () => {} },
+    invalidateReads () {},
     async execute (action, signal = new AbortController().signal) {
       return action(async build => {
         const id = BigInt(calls.length + 1)
@@ -78,7 +80,9 @@ function fixture (answer) {
         const result = await answer(msg, id)
         const partial = msg.typeId === 41
         return req.read(raw(frame(7, partial ? 1000 : 0, 10, [[0, { type: 'Long', value: id }],
-          ...(partial ? [[2, { type: 'Compact', value: 2 }], [5, result], [7, absent], [8, absent]] : [[3, result]])])))
+          ...(partial ? (new Map(msg.fields).get(2)?.value === true
+            ? [[2, { type: 'Compact', value: 1 }], [4, { type: 'List', value: result.value.map(([key]) => key) }], [7, absent], [8, absent]]
+            : [[2, { type: 'Compact', value: 2 }], [5, result], [7, absent], [8, absent]]) : [[3, result]])])))
       }, signal)
     }
   }

@@ -156,6 +156,7 @@ async function run (classes) {
   try {
     assert.equal((await lines.next()).value, 'READY')
     const expected = await exercise(proxy)
+    await require('./membership.cjs')(proxy)
     await require('./operations.cjs')(proxy)
     await require('./events.cjs')(proxy)
     peer.stdin.end(expected + '\n')

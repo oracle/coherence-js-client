@@ -150,7 +150,10 @@ export function createCache<K, V> (name: string, channel: CacheChannel, pof: Pof
     hasEntry: (key, value, signal) => requests.hasEntry(key, value, signal),
     async hasValue (value, signal) { return requests.call(contains(pof.serialize(value)), false, signal) },
     clear: signal => requests.call(clear(false), true, signal),
-    truncate: signal => requests.call(clear(true), true, signal),
+    async truncate (signal) {
+      await requests.call(clear(true), true, signal)
+      channel.invalidateReads()
+    },
     destroy: signal => fenced(channel, undefined, () => channel.destroy(signal)),
     keys: (f?: filter.Filter) => query.collection(keyOf, sameKey, f, undefined, true),
     entries: (f?: filter.Filter, order?: util.Comparator) => query.collection(entry,
@@ -163,7 +166,11 @@ export function createCache<K, V> (name: string, channel: CacheChannel, pof: Pof
         for (const [k, v] of map) action.call(context, v, k, cache)
       } else {
         const predicate = source instanceof filter.Filter ? source : undefined
-        for (const row of await query.read(predicate)) action.call(predicate ? context : source, row.value, row.key, cache)
+        const result = await query.read(predicate)
+        for (const row of result.rows) {
+          result.check()
+          action.call(predicate ? context : source, row.value, row.key, cache)
+        }
       }
     },
     aggregate: (first: unknown, second?: unknown) => requests.aggregate(first, second) as Promise<any>,
