@@ -72,6 +72,9 @@ public final class ConsumerPeer {
             }
             check(Integer.valueOf(78).equals(CacheFactory.getCache("routes").get("lost")), "unconfirmed write");
             check(Integer.valueOf(78).equals(CacheFactory.getCache("routes").get("grpc-lost")), "unconfirmed gRPC write");
+            var pages = CacheFactory.getCache("shared-pages");
+            check(pages.size() == 8 && pages.containsKey("0") && pages.get("0") == null
+                    && Integer.valueOf(43).equals(pages.get("7")), "numbered pages storage");
             System.out.println("VERIFIED");
         } finally {
             CacheFactory.shutdown();

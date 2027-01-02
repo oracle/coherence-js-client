@@ -21,6 +21,7 @@ import { fenced, type CacheChannel, type Command } from './connection'
 import type { Key } from './keys'
 import { binary } from './protocol'
 import * as op from './operations'
+import { pageCommand, type PageSpec, type PageState } from './pages'
 
 export class Requests<K, V> {
   readonly space: KeySpace
@@ -108,6 +109,21 @@ export class Requests<K, V> {
       check()
       return { rows, check }
     }, view ? undefined : signal)
+  }
+
+  page (spec: PageSpec, previous?: PageState, signal?: AbortSignal) {
+    signal?.throwIfAborted()
+    this.channel.check()
+    previous?.check()
+    return this.channel.execute(async (send, limit) => {
+      previous?.check()
+      const guard = this.channel.guard()
+      const check = () => { guard(); limit.throwIfAborted() }
+      check()
+      const result = await send(pageCommand(this.space, spec, previous?.cookie))
+      check()
+      return { rows: result.rows, check, state: { check: guard, cookie: result.cookie } }
+    }, signal)
   }
 
   private map<R> (rows: op.Row[], read: (frame: PofFrame) => R) {

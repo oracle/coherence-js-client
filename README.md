@@ -348,8 +348,8 @@ succeed or proof of listener coverage, application types or deployment fixes.
 It does not enable queue readiness. Stock CE 14.1.1-0-29 was verified at v10;
 14.1.2-0-10 and 26.10 were verified at v11 with and without storage.
 
-Numbered pagers, continuous aggregation and paged queues remain
-unsupported on Extend and fail locally.
+Native [numbered pagers](#server-offset-pages) use the bounded POF profile below.
+Continuous aggregation and paged queues remain unsupported on Extend and fail locally.
 A lost or malformed reply retires the connection. A dispatched mutation
 without confirmation rejects with `UncertainMutationError`, even when
 canceled locally. Earlier fragments can already have changed storage. Check
@@ -945,7 +945,7 @@ omitted by an older proxy.
 ### Server offset pages
 
 Use `entryPager`, `valuePager` or `keyPager` with a stateless filter and a positive page size.
-Each navigation request uses a fresh Java LimitFilter. Deploy the fixes for
+Each navigation request uses a fresh Java LimitFilter. For gRPC, deploy the fixes for
 [ordered queries](https://github.com/oracle/coherence/issues/228) and
 [page boundaries](https://github.com/oracle/coherence/issues/248) first.
 The client cannot infer these capabilities from a version string. Older proxies
@@ -963,6 +963,32 @@ Writes, partition movement and ties can shift rows between requests. Use a singl
 stream when you need to consume every response from one query. Only a successful
 page advances the cursor. After a short page, `next()` stays empty until you move
 explicitly. Pass an AbortSignal as the last argument to cancel a request.
+
+Native Extend supports these methods on pass-through POF proxies. Its LimitFilter
+member/skip state belongs to one pager and cache binding, separately from ordinary
+query transfer cookies. Key pages request keys only. The stateless predicate rules
+are the same as the gRPC pager; key restrictions, associated-partition selectors and
+nested LimitFilters are rejected. Associated application keys retain their complete
+serialized identity. Ordinary restricted key queries retain their checked entry
+transfer compatibility behavior.
+
+Native entry/value ordering accepts only natural `new SafeComparator()` (ascending,
+nulls first) or `new InverseComparator()` (descending, nulls last), with homogeneous
+Java Short, Integer, Long, Boolean or String values plus null. The client validates
+and stably sorts all returned candidates, then applies the requested offset once.
+Duplicate values are retained; encounter order resolves ties within a reply only.
+Ascending nulls-last and custom/property comparators are rejected because the server
+may omit candidates that local sorting cannot recover. Each response, including the
+ordered prefix, is bounded to 16 MiB and 1,048,576 rows. Ordering does not decode
+application objects from discarded candidates.
+
+Native pages require an unchanged channel and cache generation through final
+validation and application decoding. After connection loss or observed truncate,
+explicitly call `page(0)` to restart. After release or destroy, acquire a new handle
+and pager. Cancellation does not advance state or replay the request. These are
+weakly consistent offset pages, without snapshot or reconnect-resume guarantees.
+Stock CE 14.1.1-0-29, 14.1.2-0-10, 15.1.1-0-6 and 26.10 are compared with Java remote
+Extend in [the paging proof](test/extend/paging.cjs).
 
 ### Associated-key queries
 

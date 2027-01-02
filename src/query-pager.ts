@@ -9,7 +9,8 @@ import { PofSerializer } from './pof'
 import type { util } from './util'
 import { ViewPredicate } from './view-predicate'
 
-/** Each call starts a fresh LimitFilter query. Requires the server paging fixes. */
+/** Each call starts a fresh LimitFilter query. gRPC requires the server paging fixes;
+ * native Extend supports the bounded pass-through POF profile documented in README. */
 export interface QueryPager<T> {
   page (number: number, signal?: AbortSignal): Promise<T[]>
   next (signal?: AbortSignal): Promise<T[]>

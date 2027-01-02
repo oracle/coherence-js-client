@@ -291,8 +291,7 @@ test('unsupported paths, formats and lossy targets fail before cache acquisition
   const unsupported = UnsupportedOperationError
   assert.throws(() => session.getMap('test', 'json'), unsupported)
   assert.throws(() => cache.on('unknown', () => {}), unsupported)
-  for (const method of ['readBundler', 'continuousAggregation',
-    'entryPager', 'keyPager', 'valuePager']) {
+  for (const method of ['readBundler', 'continuousAggregation']) {
     assert.throws(() => cache[method](), e => e instanceof unsupported && e.operation === method)
   }
   assert.ok(session.capabilities.operations.includes('getTopic'))
