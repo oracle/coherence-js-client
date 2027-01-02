@@ -20,16 +20,40 @@ public final class ReadyPeer {
         try {
             var factory = CacheFactory.getConfigurableCacheFactory();
             new DefaultCacheServer(factory).startServices();
-            NamedCache<String, Integer> cache = factory.ensureCache("available", null);
+            NamedCache<Object, Object> cache = factory.ensureCache("available", null);
             NamedCache<String, Integer> empty = factory.ensureCache("no-storage", null);
             if (!((PartitionedService) empty.getCacheService()).getOwnershipEnabledMembers().isEmpty()) {
                 throw new AssertionError("unexpected storage owner");
             }
             cache.put("key", 42);
+            var strategy = ((PartitionedService) cache.getCacheService()).getKeyPartitioningStrategy();
+            int partition = strategy.getKeyPartition("nullable");
+            String missing = null;
+            String anchor = null;
+            for (int n = 0; n < 50000 && (missing == null || anchor == null); n++) {
+                String key = "absent-" + n;
+                if (strategy.getKeyPartition(key) == partition) {
+                    if (missing == null) missing = key;
+                    else anchor = key;
+                }
+            }
+            if (missing == null || anchor == null || cache.containsKey(missing)) {
+                throw new AssertionError("missing partition discriminator");
+            }
+            cache.put("nullable", null);
+            cache.put(anchor, "anchor");
             System.out.println("READY");
+            System.out.println("KEYS " + missing + " " + anchor);
+
             if (!"verify".equals(new BufferedReader(new InputStreamReader(System.in)).readLine())
                     || !Integer.valueOf(43).equals(cache.get("key"))) {
                 throw new AssertionError("missing client write");
+            }
+            if (cache.containsKey(missing) || cache.containsKey("nullable")
+                    || !"anchor".equals(cache.get(anchor))
+                    || !"int".equals(cache.get(Integer.valueOf(42)))
+                    || !"long".equals(cache.get(Long.valueOf(42)))) {
+                throw new AssertionError("key membership storage readback");
             }
             System.out.println("VERIFIED");
         } finally {

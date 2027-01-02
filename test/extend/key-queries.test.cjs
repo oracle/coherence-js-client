@@ -5,7 +5,7 @@
  */
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { Filters, Processors } = require('../../lib')
+const { Filters, Processors, Extractors } = require('../../lib')
 const { PofContext } = require('../../lib/pof-context')
 const { PofSerializer } = require('../../lib/pof')
 const { Keys } = require('../../lib/internal/extend/keys')
@@ -15,6 +15,8 @@ const wire = new PofSerializer()
 const nil = { type: 'null' }
 const body = data => new FrameReader().push(data)
 const compact = value => ({ type: 'Compact', value })
+const entryPartial = (pairs, cookie) => [[2, compact(2)], [5, { type: 'Map', value: pairs }],
+  ...(cookie ? [[6, binary(cookie)]] : []), [7, nil], [8, nil]]
 const partial = (keys, cookie) => [[2, compact(1)], [4, { type: 'List', value: keys }],
   ...(cookie ? [[6, binary(cookie)]] : []), [7, nil], [8, nil]]
 
@@ -69,8 +71,8 @@ test('key streams and collections request only keys on every fragment and retain
 
 test('restricted membership distinguishes absent and mapped null without reading any values', async () => {
   const s = scripted((request, id, mutation, codec) => {
-    assert.deepEqual(request.fields.find(([n]) => n === 2), [2, yes])
-    return partial([binary(codec.serialize('mapped-null'))])
+    assert.equal(new Map(request.fields).has(2), false)
+    return entryPartial([[binary(codec.serialize('mapped-null')), binary(codec.serialize(null))]])
   })
   const reads = []
   const decode = s.codec.deserialize.bind(s.codec)
@@ -82,12 +84,14 @@ test('restricted membership distinguishes absent and mapped null without reading
 for (const kind of ['duplicate', 'decorated duplicate', 'unrequested', 'map', 'array', 'wrong format', 'wrong property', 'nonbinary', 'cookie repeat', 'cookie oversize']) {
   test('key transfer rejects ' + kind + ' before application projection', async () => {
     const s = scripted((request, id, mutation, codec) => {
-      if (id === 1n) return partial([binary(codec.serialize('a'))], Buffer.of(1))
+      if (id === 1n) return kind === 'unrequested'
+        ? entryPartial([[binary(codec.serialize('a')), binary(codec.serialize(null))]], Buffer.of(1))
+        : partial([binary(codec.serialize('a'))], Buffer.of(1))
       const b = binary(codec.serialize('b'))
       switch (kind) {
         case 'duplicate': return partial([binary(codec.serialize('a'))])
         case 'decorated duplicate': return partial([binary(new Keys(new PofContext(), () => 'tenant').freeze('a').routed)])
-        case 'unrequested': return partial([binary(codec.serialize('foreign'))])
+        case 'unrequested': return entryPartial([[binary(codec.serialize('foreign')), binary(codec.serialize(null))]])
         case 'map': return [[2, compact(1)], [4, { type: 'Map', value: [] }], [7, nil], [8, nil]]
         case 'array': return [[2, compact(1)], [4, { type: 'Object[]', value: [b] }], [7, nil], [8, nil]]
         case 'wrong format': return [[2, compact(2)], [4, { type: 'List', value: [b] }], [7, nil], [8, nil]]
@@ -100,7 +104,7 @@ for (const kind of ['duplicate', 'decorated duplicate', 'unrequested', 'map', 'a
     let reads = 0
     const read = s.codec.deserialize.bind(s.codec)
     s.codec.deserialize = bytes => { reads++; return read(bytes) }
-    await assert.rejects(s.cache.streamKeys(Filters.always().forKeys(new Set(['a', 'b']))).next())
+    await assert.rejects(s.cache.streamKeys(kind === 'unrequested' ? Filters.always().forKeys(new Set(['a', 'b'])) : undefined).next())
     assert.equal(reads, 0)
   })
 }
@@ -149,4 +153,60 @@ test('a changed query epoch prevents the next opaque continuation from dispatchi
   })
   await assert.rejects(s.cache.streamKeys().next(), /generation/)
   assert.equal(s.calls.length, 1)
+})
+
+// Legacy storage can expand an InKeySetFilter's optimized candidate set with
+// requested-but-absent keys. Retain the existing bounded entry selection.
+test('restricted key scans freeze operands, transfer entries and never decode discarded values', async () => {
+  const bytes = Buffer.of(1, 2)
+  const keys = new Set([42, 42n, bytes, 'missing'])
+  const predicate = Filters.isNull(Extractors.identity()).forKeys(keys)
+  let frozen
+  const unknown = binary(wire.serialize({ type: 'UserType', typeId: 9999, version: 0, fields: [] }))
+  const s = scripted((request, id, mutation, codec) => {
+    assert.deepEqual(new Map(request.fields).get(1), frozen)
+    assert.equal(new Map(request.fields).has(2), false)
+    if (id === 1n) return entryPartial([[binary(codec.serialize(42)), unknown], [binary(codec.serialize(42n)), unknown]], Buffer.of(3))
+    return entryPartial([[binary(new Keys(codec, () => 'tenant').freeze(Buffer.of(1, 2)).routed), binary(codec.serialize(null))]])
+  })
+  let writes = 0
+  const encode = s.codec.serializeControl.bind(s.codec)
+  s.codec.serializeControl = (...args) => {
+    writes++
+    const result = encode(...args)
+    frozen = wire.deserialize(result)
+    keys.clear(); bytes.fill(9)
+    return result
+  }
+  assert.deepEqual(await collect(s.cache.streamKeys(predicate)), [42, 42n, Buffer.of(1, 2)])
+  assert.equal(writes, 1)
+  assert.equal(s.calls.length, 2)
+})
+
+for (const fault of ['duplicate', 'undecorated duplicate', 'nonbinary value', 'malformed frame']) {
+  test('restricted discarded values retain transfer validation: ' + fault, async () => {
+    const s = scripted((request, id, mutation, codec) => {
+      if (id === 1n) return entryPartial([[binary(codec.serialize('a')), binary(codec.serialize(null))]], Buffer.of(1))
+      if (fault === 'duplicate') return entryPartial([[binary(codec.serialize('a')), binary(codec.serialize(1))]])
+      if (fault === 'undecorated duplicate') return entryPartial([[binary(new Keys(new PofContext(), () => 'tenant').freeze('a').routed), binary(codec.serialize(1))]])
+      return entryPartial([[binary(codec.serialize('b')), fault === 'nonbinary value' ? nil : binary(Buffer.of(21))]])
+    })
+    let reads = 0
+    s.codec.deserialize = () => { reads++; throw new Error('application decode') }
+    await assert.rejects(s.cache.streamKeys(Filters.always().forKeys(new Set(['a', 'b']))).next())
+    assert.equal(reads, 0)
+    assert.equal(s.calls.length, 2)
+  })
+}
+
+test('restricted entry and processor queries retain their original InKeySet control', async () => {
+  const s = scripted((request, id, mutation, codec) => {
+    assert.equal(new Map(request.fields).get(1).typeId, 72)
+    const map = { type: 'Map', value: [[binary(codec.serialize('a')), binary(codec.serialize(null))]] }
+    return request.typeId === 41 ? [[2, compact(2)], [5, map], [7, nil], [8, nil]]
+      : [[3, map], [7, nil], [8, nil]]
+  })
+  const predicate = Filters.always().forKeys(new Set(['a', 'missing']))
+  assert.deepEqual(await collect(s.cache.streamEntries(predicate)), [{ key: 'a', value: null }])
+  assert.equal((await s.cache.invokeAll(predicate, Processors.extract())).get('a'), null)
 })

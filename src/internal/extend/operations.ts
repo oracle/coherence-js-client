@@ -131,11 +131,16 @@ export class Transfer<K extends boolean = false> {
   private readonly seen = new Set<KeyIdentity>()
   private readonly cookies = new Set<string>()
   private bytes = 0
+  private readonly keyResponse: boolean
 
   constructor (private readonly space: KeySpace, private readonly target: Selection,
                private readonly processor?: PofValue, private readonly noRows = false,
                private readonly keysOnly: K = false as K) {
     if (keysOnly && (processor || target.keys || noRows)) throw new TypeError('Key-only transfer requires a query')
+    // InKeySetFilter can return requested-but-absent candidate keys on stock
+    // storage. Keep its bounded entry transfer for explicit restrictions, then
+    // discard validated values without invoking application readers.
+    this.keyResponse = keysOnly && target.expected === undefined
   }
 
   private key (key: PofValue) {
@@ -150,13 +155,15 @@ export class Transfer<K extends boolean = false> {
   }
 
   private accept (entries: PofValue) {
-    if (this.keysOnly) {
+    if (this.keyResponse) {
       requireWire(entries.type === 'List')
       for (const key of entries.value) this.rows.push({ key: this.key(key) } as TransferRow<K>)
     } else {
       requireWire(entries.type === 'Map' && (!this.noRows || !entries.value.length))
       for (const [key, data] of entries.value) {
-        this.rows.push({ key: this.key(key), value: value(data) } as TransferRow<K>)
+        const bytes = this.key(key)
+        const frame = value(data)
+        this.rows.push((this.keysOnly ? { key: bytes } : { key: bytes, value: frame }) as TransferRow<K>)
       }
     }
   }
@@ -166,10 +173,10 @@ export class Transfer<K extends boolean = false> {
     // (format 2). InvokeFilter retains map 3. No LimitFilter state.
     if (!this.processor) {
       const format = fields.shift()
-      requireWire(format?.[0] === 2 && format[1].type === 'Compact' && format[1].value === (this.keysOnly ? 1 : 2))
+      requireWire(format?.[0] === 2 && format[1].type === 'Compact' && format[1].value === (this.keyResponse ? 1 : 2))
     }
     const entries = fields.shift()
-    requireWire(entries?.[0] === (this.processor ? 3 : this.keysOnly ? 4 : 5))
+    requireWire(entries?.[0] === (this.processor ? 3 : this.keyResponse ? 4 : 5))
     this.accept(entries[1])
     const cookie = fields[0]?.[0] === 6 ? fields.shift()![1] : undefined
     requireWire(fields.length === 2 && fields.every(([i, v], offset) => i === offset + 7 && v.type === 'null'))
@@ -185,7 +192,7 @@ export class Transfer<K extends boolean = false> {
   private page (cookie?: Buffer): Command<Buffer | undefined> {
     const fields: Fields = [[1, this.target.selector]]
     if (this.processor) fields.push([2, this.processor])
-    else if (this.keysOnly) fields.push([2, yes])
+    else if (this.keyResponse) fields.push([2, yes])
     if (cookie) fields.push([3, binary(cookie)])
     if (this.target.keys) {
       return simple(this.processor ? 54 : 21, fields, v => {

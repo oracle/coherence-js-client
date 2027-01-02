@@ -43,6 +43,9 @@ async function run (classes, [version, env, namedCache, sha]) {
   let session
   try {
     assert.equal((await lines.next()).value, 'READY')
+    const discriminator = (await lines.next()).value.split(' ')
+    assert.equal(discriminator[0], 'KEYS')
+    assert.equal(discriminator.length, 3)
     session = await Session.connect({ transport: 'extend', format: 'pof', plaintext: true, address: '127.0.0.1:' + proxy })
     const capabilities = session.capabilities
     assert.deepEqual(capabilities.negotiated, { messaging: 3, cacheService: 1, namedCache })
@@ -52,10 +55,14 @@ async function run (classes, [version, env, namedCache, sha]) {
       if (namedCache === 10) await assert.rejects(cache.ready, UnsupportedOperationError)
       else assert.equal(await cache.ready, cache === available)
     }
+    // The intentionally ownerless channel is only a readiness control.
+    // Retire it before the longer membership/listener qualification.
+    await empty.release()
     assert.equal(await available.get('key'), 42)
     assert.equal(await available.set('key', 43), 42)
     assert.equal(await available.get('key'), 43)
     assert.deepEqual(session.capabilities, capabilities)
+    await require('./restricted-keys.cjs')(session, proxy, discriminator.slice(1))
     await available.release()
     await assert.rejects(available.ready, /released/)
     const fresh = session.getCache('available')

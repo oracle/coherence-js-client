@@ -302,7 +302,11 @@ cookies on one channel within one request budget. The client validates the
 complete transfer before yielding results. The limits are 4096 replies, 64 KiB
 per cookie, 16 MiB per frame, 128 MiB total response bodies and 1048576 rows.
 A stream starts on first iteration. Pass `{ signal }` in its options to cancel.
-`keys`, `streamKeys` and view membership scans request only keys; entry,
+`keys`, `streamKeys` and full view membership scans request only keys. Explicit
+`forKeys` restrictions and dirty-key repairs retain bounded entry transfers:
+stock servers can include absent candidates in a restricted keys-only result.
+The client validates and discards those value frames without application value
+decoding. Full key identity and mapped-null membership are preserved. Entry,
 value and processor queries retain their distinct result shapes. Both view
 subscription acknowledgements precede initial and repair scans on that channel.
 The unfiltered collection interfaces support async iteration. Treat collection
