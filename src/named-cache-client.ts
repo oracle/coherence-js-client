@@ -277,8 +277,9 @@ export interface NamedMap<K, V> {
    * keys reject the entire request before dispatch.
    *
    * @param map the map to copy from
+   * @param ttl gRPC accepts only zero or omission for the cache default expiry
    */
-  setAll(map: Map<K, V>): Promise<void>
+  setAll(map: Map<K, V>, ttl?: 0): Promise<void>
 
   /**
    * If the specified key is not already associated with a value (or is mapped to `null`) associates
@@ -1578,7 +1579,7 @@ export class NamedCacheClient<K = any, V = any>
       getAll: keys => this.readAll(keys, frame),
       set: (key, value, ttl) => this.write(requests, key, value, ttl)
         .then(bytes => bytes.length ? frame(bytes) : null),
-      setAll: entries => this.writeAll(requests, entries)
+      setAll: (entries, ttl) => this.writeAll(requests, entries, ttl)
     }
   }
 
@@ -1704,11 +1705,13 @@ export class NamedCacheClient<K = any, V = any>
   /**
    * @inheritDoc
    */
-  setAll (map: Map<K, V>): Promise<void> {
-    return this.writeAll(this.requestFactory, map)
+  setAll (map: Map<K, V>, ttl?: 0): Promise<void> {
+    return this.writeAll(this.requestFactory, map, ttl)
   }
 
-  private async writeAll<T> (requests: RequestFactory<K, T>, map: Map<K, T>): Promise<void> {
+  private async writeAll<T> (requests: RequestFactory<K, T>, map: Map<K, T>, ttl?: 0): Promise<void> {
+    // Check plain JavaScript callers before encoding, readiness or mutation fences.
+    if (ttl !== undefined && ttl !== 0) throw new TypeError('Nonzero bulk expiry is unsupported by gRPC setAll')
     const request = requests.putAll(map)
     return this.mutateUnary<void>(() => request.getEntryList().map(entry => entry.getKey_asU8()), (resolve, reject) => {
       this.client.putAll(request, new Metadata(), this.session.callOptions(), (err: ServiceError | null) => {

@@ -362,6 +362,13 @@ Affected servers can acknowledge writes that change keys or store null values.
 The [strict bulk regressions](test/pof/README.md#cacheservice-protocol-1) qualify
 the deployed server without changing the client write path.
 
+On both gRPC cache protocols, `setAll(map, ttl?)` and
+`encoded().setAll(map, ttl?)` accept an omitted TTL, `undefined` or zero for
+the cache default. Other arguments, including positive expiry and `-1`,
+reject with `TypeError` before serialization, readiness or near-cache
+invalidation. TypeScript declares the optional parameter as `0`.
+Native Extend has its own [bulk expiry support](#choosing-a-session-transport).
+
 On v1, use `set(key, value, ttl)` for single-entry expiry. Supply zero or
 omit the TTL for `setIfAbsent`. The client rejects nonzero conditional and
 bulk expiry, including `-1`, because negotiating version 1 cannot establish

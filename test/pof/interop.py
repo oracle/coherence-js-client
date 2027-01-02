@@ -224,6 +224,7 @@ def conformance_tests(core, env, deps):
     files.append("test/pof/versioned-values-live-tests.js")
     files.append("test/pof/json-target-live-tests.js")
     files.append("test/pof/bulk-target-live-tests.js")
+    files.append("test/pof/bulk-expiry-live-tests.js")
     files.append("test/pof/required-extractor-live-tests.js")
     files.append("test/pof/reducer-key-live-tests.js")
     files.append("test/pof/aggregate-integrity-live-tests.js")
