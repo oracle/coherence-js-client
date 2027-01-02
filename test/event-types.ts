@@ -21,8 +21,13 @@ export async function listenForLengths (map: NamedMap<string, string>, signal: A
 }
 
 export function listen (map: NamedMap<string, number>) {
-  const options: event.MapListenerOptions = { priming: true, captureRejections: true }
+  const options: event.MapListenerOptions = { priming: true, primingMode: 'listener', captureRejections: true }
   const listener = new event.MapListener<string, number>(options)
+  const mode: 'shared' | 'listener' = listener.primingMode
+  // @ts-expect-error only the two explicit priming modes are accepted
+  new event.MapListener({ priming: true, primingMode: 'all' })
+  // @ts-expect-error the selected mode is immutable
+  listener.primingMode = mode
   listener.on(event.MapEventType.UPDATE, (change: event.MapEvent<string, number>) => {
     const priming: boolean = change.priming
     const synthetic: boolean = change.synthetic

@@ -83,6 +83,47 @@ async function priming ({ cache, source, listener, reconnect, next }) {
   await cache.removeMapListener(ordinary, 'k')
 }
 
+async function targeted ({ cache, source, listener, reconnect, next }) {
+  const options = { priming: true, primingMode: 'listener' }
+  const ordinary = listener('ordinary'), one = listener('one', options), two = listener('two', options)
+  await source.set('k', 41)
+  await cache.addMapListener(ordinary, 'k')
+  await cache.addMapListener(one, 'k')
+  let initial = await next(2, true, true)
+  assert.equal(initial.label, 'one'); assert.equal(initial.change.newValue, 41)
+  await cache.addMapListener(two, 'k', true)
+  initial = await next(2, true, true)
+  assert.equal(initial.label, 'two'); assert.equal(initial.change.newValue, 41)
+  // Re-adding an existing owner is not a refresh. The next callbacks must all
+  // be ordinary full updates, including the lite peer on this shared route.
+  await cache.addMapListener(one, 'k')
+  async function update (before, after, owners) {
+    await source.set('k', after)
+    const remaining = new Set(owners)
+    while (remaining.size) {
+      const { label, change } = await next(2, false, false)
+      assert.ok(remaining.delete(label), 'one update per active owner: ' + label)
+      assert.equal(change.oldValue, before); assert.equal(change.newValue, after)
+    }
+  }
+  await update(41, 42, ['ordinary', 'one', 'two'])
+  await reconnect(one)
+  const restored = new Set(['one', 'two'])
+  while (restored.size) {
+    const { label, change } = await next(2, true, true)
+    assert.ok(restored.delete(label)); assert.equal(change.newValue, 42)
+  }
+  await update(42, 43, ['ordinary', 'one', 'two'])
+  await cache.removeMapListener(two, 'k')
+  await reconnect(one)
+  initial = await next(2, true, true)
+  assert.equal(initial.label, 'one'); assert.equal(initial.change.newValue, 43)
+  await update(43, 44, ['ordinary', 'one'])
+  await cache.removeMapListener(one, 'k')
+  await update(44, 45, ['ordinary'])
+  await cache.removeMapListener(ordinary, 'k')
+}
+
 function deletions (target) {
   return async ({ cache, source, listener, reconnect, next }) => {
     const near = target === null ? await cache.near() : undefined
@@ -144,7 +185,7 @@ describe('Map event flags and key priming', function () {
           const reader = new Session({ format, cacheProtocol })
           const writer = new Session({ format })
           try {
-            await Promise.all([priming, deletions('k'), deletions(null)]
+            await Promise.all([priming, targeted, deletions('k'), deletions(null)]
               .map(run => observe(reader, writer, storage, run)))
           } finally {
             await Promise.all([reader.close(), writer.close()])
