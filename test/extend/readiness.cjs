@@ -15,7 +15,8 @@ const { createInterface } = require('node:readline')
 const { ports } = require('./ports.cjs')
 const { Session, UnsupportedOperationError } = require('../../lib')
 
-// Same stock artifacts and unchanged Java peer as Go #486 / Python #604.
+// Stock artifacts follow Go #486 / Python #604; this peer also witnesses
+// restricted membership and final storage after key/extracted-view repair.
 const profiles = [
   ['14.1.1-0-29', 'EXTEND_COHERENCE_V10_JAR', 10, 'a8fd356687c41e3654edf6b549badbe1e93a6bc4d251d74438a731a71a6efa9a'],
   ['14.1.2-0-10', 'EXTEND_COHERENCE_V11_JAR', 11, '4353be734cad788209355a5f369e5551d5bbb43ec9d02d731791e0258063b403'],
