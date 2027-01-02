@@ -11,12 +11,8 @@ import { checkServerIdentity, connect as secure } from 'node:tls'
 import { checked, label, type Endpoint, type Route } from './route'
 import * as protocol from './protocol'
 
-export class UncertainMutationError extends Error {
-  constructor (cause: unknown) {
-    super('Extend mutation outcome is unknown', { cause })
-    this.name = 'UncertainMutationError'
-  }
-}
+import { UncertainMutationError } from '../../mutation'
+export { UncertainMutationError } from '../../mutation'
 
 class DialFailure extends Error {}
 type Track = (socket: Socket) => void
@@ -28,10 +24,10 @@ async function dial (target: Endpoint, tls: Route['tls'], limit: AbortSignal, tr
   try {
     raw.connect(target.port, target.host)
     await once(raw, 'connect', { signal: limit })
-  } catch {
+  } catch (cause) {
     raw.destroy()
     limit.throwIfAborted()
-    throw new DialFailure('Cannot reach Extend endpoint')
+    throw new DialFailure('Cannot reach Extend endpoint', { cause })
   }
   try {
     if (target.subport) {
@@ -51,10 +47,10 @@ async function dial (target: Endpoint, tls: Route['tls'], limit: AbortSignal, tr
     track(socket)
     await once(socket, 'secureConnect', { signal: limit })
     return socket
-  } catch {
+  } catch (cause) {
     raw.destroy()
     limit.throwIfAborted()
-    throw new Error('Extend secure connection failed')
+    throw new Error('Extend secure connection failed', { cause })
   }
 }
 
@@ -75,7 +71,7 @@ export class Peer {
 
   private constructor (private readonly socket: Socket, subport?: number) {
     this.endpoint = label({ host: socket.remoteAddress!, port: socket.remotePort!, subport })
-    socket.on('error', () => this.stop(new Error('Extend socket failed')))
+    socket.on('error', error => this.stop(error))
     socket.on('close', () => this.stop())
     const reader = new protocol.FrameReader()
     socket.on('data', (data: Buffer) => {

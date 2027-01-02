@@ -456,6 +456,18 @@ describe('CacheService protocol 1', function () {
     assert.deepEqual(received, ['Destroy'])
   })
 
+  it('retires the old data namespace on connection loss before reusing the cache', async () => {
+    await start(rpc => success(rpc, int(4)))
+    assert.equal(await cache.size, 4)
+    const previous = cache.client.data
+    session.emit(event.SessionLifecycleEvent.DISCONNECTED)
+    assert.equal(previous.closed, true)
+    await assert.rejects(previous.execute('Put', undefined, {}), /disconnected/)
+    assert.equal(await cache.size, 4)
+    assert.notEqual(cache.client.data, previous)
+    assert.deepEqual(received, ['Size', 'Size'])
+  })
+
   it('releasing a handle retires pending reads while the session stays reusable', async () => {
     const waiting = Promise.withResolvers()
     await start(rpc => {

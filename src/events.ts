@@ -14,6 +14,7 @@ import {NamedCache, NamedMap} from './named-cache-client'
 import {util} from './util'
 import {ListenerStream, type ListenerCall, type ListenerClient} from './listener-stream'
 import {primeListener} from './listener-prime'
+import {onConnectionLoss, afterWithdrawal, withdraw} from './connection-lifecycle'
 import {deserializeKey, type KeyIdentity, type KeySpace} from './key-identity'
 import type {Session} from './session'
 
@@ -353,12 +354,13 @@ export namespace event {
     private retryDelay = 100
     private closed = false
     private generation = 0
+    private readonly detachLoss: () => void
 
     constructor (private readonly namedMap: NamedMap<K, V>, private readonly session: Session,
                  private readonly client: ListenerClient, private readonly serializer: util.Serializer,
                  private readonly emitter: EventEmitter) {
       this.reqFactory = new util.RequestFactory(namedMap.name, session.scope, serializer)
-      session.on(SessionLifecycleEvent.DISCONNECTED, this.onDisconnect)
+      this.detachLoss = onConnectionLoss(session, this.onDisconnect)
       session.on(SessionLifecycleEvent.RECONNECTED, this.onReconnect)
       this.open()
     }
@@ -392,8 +394,10 @@ export namespace event {
       this.retry = setTimeout(this.onReconnect, this.retryDelay)
       this.retry.unref()
       this.retryDelay = Math.min(this.retryDelay * 2, 5000)
-      this.emitter.emit(ListenerLifecycleEvent.RESET, error)
-      this.signal(this.groups.values(), ListenerLifecycleEvent.RESET)
+      withdraw(this.session, () => {
+        this.emitter.emit(ListenerLifecycleEvent.RESET, error)
+        this.signal(this.groups.values(), ListenerLifecycleEvent.RESET)
+      })
     }
 
     private async restore (stream: ListenerStream): Promise<void> {
@@ -459,7 +463,15 @@ export namespace event {
         if (listener instanceof InvalidationListener) notify(listener, type, value())
         else users.push(listener)
       }
-      for (const listener of users) notify(listener, type, value())
+      const generation = this.generation
+      const deliver = () => {
+        for (const listener of users) {
+          if (this.closed || generation !== this.generation) return
+          notify(listener, type, value())
+        }
+      }
+      if (type === ListenerLifecycleEvent.RESET) afterWithdrawal(this.session, deliver)
+      else deliver()
     }
 
     private dispatch (change: MapEventResponse): void {
@@ -749,7 +761,7 @@ export namespace event {
       this.closed = true
       clearTimeout(this.retry)
       this.session.removeListener(SessionLifecycleEvent.RECONNECTED, this.onReconnect)
-      this.session.removeListener(SessionLifecycleEvent.DISCONNECTED, this.onDisconnect)
+      this.detachLoss()
       this.current?.fail(new Error('Listener manager closed'))
       this.cancelPrimes(new Error('Listener manager closed'))
       this.groups.clear()

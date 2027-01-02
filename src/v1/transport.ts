@@ -7,6 +7,8 @@
 import { addAbortListener } from 'node:events'
 import { type CallOptions, status } from '@grpc/grpc-js'
 import type { Session } from '../session'
+import { cacheMutations, mutationAttempt, UncertainMutationError } from '../mutation'
+import { onConnectionLoss } from '../connection-lifecycle'
 import { decode, encode, type Envelope, openStream, type Payload, type Protocol, type Reply, type SubChannel } from './protocol'
 
 export const MAX_PENDING = 256
@@ -29,6 +31,8 @@ export class ContinuousAggregationUnsupportedError extends Error {
 type RequestOptions = { signal?: AbortSignal, deadline?: number | Date, callOptions?: CallOptions }
 
 interface Request {
+  mutation: boolean
+  attempt?: { sent: boolean }
   deadline: number
   target?: number
   queued?: Payload
@@ -115,6 +119,8 @@ export class Service {
     const abort = signal && addAbortListener(signal, () => this.reject(id, signal.reason))
     this.pending.set(id, {
       deadline, queued, target, consume, resolve: result.resolve, reject: result.reject,
+      mutation: this.protocol === 'CacheService' && cacheMutations.has(type),
+      attempt: options.callOptions && mutationAttempt(options.callOptions),
       cleanup () {
         stop()
         abort?.[Symbol.dispose]()
@@ -168,6 +174,7 @@ export class Service {
       }
       request.queued = undefined
       this.buffered -= message.value.length
+      if (request.mutation && request.attempt) request.attempt.sent = true
       try {
         if (!this.stream!.write({ id, message })) {
           this.blocked = true
@@ -266,8 +273,10 @@ export class Service {
   private reject (id: string, error: unknown): void {
     const request = this.pending.get(id)
     if (request) {
+      const failure = request.mutation && !request.queued && !(error instanceof RequestError)
+        ? new UncertainMutationError(error, 'gRPC') : error
       this.retire(id, request)
-      request.reject(error)
+      request.reject(failure)
     }
   }
 
@@ -298,7 +307,8 @@ export function trackService (session: Session, service: Service): () => void {
   const services = activeServices(session)
   const id = Symbol()
   services.set(id, service)
-  return () => services.delete(id)
+  const detach = onConnectionLoss(session, () => service.close(new Error('gRPC channel disconnected')))
+  return () => { detach(); services.delete(id) }
 }
 
 /** A private protocol-2 cache ID namespace for one continuous aggregation call. */
