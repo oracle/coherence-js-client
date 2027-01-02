@@ -5,6 +5,7 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
+import { legacyMutation, mutationFailure, mutationAttempt, UncertainMutationError } from './mutation'
 import { hasReducer, pofAggregatePlan } from './aggregate-result'
 import { processorResultPlan, type ProcessorResultPlan, validateProcessorJson } from './processor-result'
 import { aggregateReader, processorResult } from './pof-operation-result'
@@ -854,7 +855,8 @@ export class NamedCacheClient<K = any, V = any>
     this.requestFactory = new RequestFactory(this.cacheName, this.session.scope, this.serializer)
     this.client = session.options.cacheProtocol === 'v1'
       ? new CacheClient(session, cacheName, serializer.format, this.keySpace, () => this.notifyDestroyed())
-      : new NamedCacheServiceClient(session.address, session.channelCredentials, session.clientOptions)
+      : new NamedCacheServiceClient(session.address, session.channelCredentials,
+        { ...session.clientOptions, callInvocationTransformer: legacyMutation })
 
     // We maintain two separate EventEmitters;
     //
@@ -1817,9 +1819,11 @@ export class NamedCacheClient<K = any, V = any>
   // Require both, with a single timeout and no replay on stream loss.
   private async lifecycle (type: MapLifecycleEvent,
                            send: (options: CallOptions, done: (error: ServiceError | null) => void) => void): Promise<void> {
-    const options = this.client instanceof CacheClient ? this.session.callOptions() : undefined
+    const initial = this.client instanceof CacheClient ? this.session.callOptions() : undefined
     await this.mapEventsHandler.ensureStream()
     if (!this.active) throw new Error('Cache closed during ' + type)
+    const options = { ...(initial ?? this.session.callOptions()) }
+    const attempt = mutationAttempt(options)
     return new Promise<void>((resolve, reject) => {
       const events = this.internalEmitter
       const timeout = Math.min(this.session.options.requestTimeoutInMillis, Number(options?.deadline ?? Infinity) - Date.now())
@@ -1832,20 +1836,26 @@ export class NamedCacheClient<K = any, V = any>
         events.off(MapLifecycleEvent.RELEASED, closed)
         events.off(MapLifecycleEvent.DESTROYED, closed)
       }
-      let acknowledged = !(this.client instanceof CacheClient)
+      let acknowledged = false
+      let responded = false
       let notified = false
       const complete = () => {
         notified = true
         if (acknowledged) { cleanup(); resolve() }
       }
-      const fail = (error: unknown) => { cleanup(); reject(error) }
+      const fail = (error: unknown) => {
+        cleanup()
+        reject(!responded && attempt.sent && !(error instanceof UncertainMutationError)
+          ? new UncertainMutationError(error, 'gRPC') : error)
+      }
       const closed = () => fail(new Error('Cache closed during ' + type))
       events.once(type, complete)
       events.once(event.ListenerLifecycleEvent.RESET, fail)
       events.once(MapLifecycleEvent.RELEASED, closed)
       if (type !== MapLifecycleEvent.DESTROYED) events.once(MapLifecycleEvent.DESTROYED, closed)
       try {
-        send(options ?? this.session.callOptions(), error => {
+        send(options, error => {
+          responded = true
           if (error) return fail(error)
           acknowledged = true
           if (notified) complete()
@@ -1876,6 +1886,8 @@ export class NamedCacheClient<K = any, V = any>
     const finish = this.fronts?.begin(this.keySpace, keys)
     try {
       return await send()
+    } catch (error) {
+      throw mutationFailure(error)
     } finally {
       finish?.()
     }
@@ -1904,7 +1916,7 @@ export class NamedCacheClient<K = any, V = any>
         }
         // wrap reject with custom logic for handling unsupported gRPC operations
         let rejectWrapper: (reason?: any) => void = (reason?: any) => {
-          if (!(self.client instanceof CacheClient) && reason?.code === 12) {
+          if (!(self.client instanceof CacheClient) && reason?.code === 12 && !reason?.cause) {
             reject(new Error("This operation is not supported by the current gRPC proxy. " +
             "Either upgrade the version of Coherence on the gRPC proxy or connect to" +
             " a gRPC proxy that supports the operation"))

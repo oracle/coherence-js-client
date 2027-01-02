@@ -100,6 +100,40 @@ describe('Acknowledged v0 listener lifecycle', () => {
     assert.equal(manager.groups.size, 0)
   })
 
+  it('withdraws every cache before reentrant session and listener reset callbacks', async () => {
+    const first = await setup()
+    first.ack()
+    first.onWrite = r => first.ack(r)
+    const resident = [true, true]
+    const observations = []
+    // Public session callbacks also observe the complete withdrawal.
+    session.on(DISCONNECTED, () => observations.push(['session', ...resident]))
+    const sibling = new event.MapEventsManager(cache, session, cache.client, json, new EventEmitter())
+    await tick()
+    const second = streams[1]
+    second.ack()
+    second.onWrite = r => second.ack(r)
+    try {
+      const user = listener()
+      user.on(RESET, () => observations.push(['listener', ...resident]))
+      await subscribed(first, user, 'k')
+      for (const [i, owner] of [[0, manager], [1, sibling]]) {
+        const front = new InvalidationListener()
+        front.on(RESET, () => { resident[i] = false })
+        await owner.registerKeyListener(front, 'k', true)
+      }
+      session.emit(DISCONNECTED)
+      assert.deepEqual(observations, [['listener', false, false], ['session', false, false]])
+      assert.equal(first.cancelled, 1)
+      assert.equal(second.cancelled, 1)
+      first.update()
+      assert.equal(observations.length, 2)
+    } finally {
+      sibling.closeEventStream()
+      session.removeAllListeners(DISCONNECTED)
+    }
+  })
+
   async function subscribed (stream, user, target = selector(), lite = false) {
     const done = cache.addMapListener(user, target, lite)
     await tick()
@@ -913,6 +947,20 @@ describe('Acknowledged v0 listener lifecycle', () => {
     }
     assert.equal(updates, 1)
     assert.deepEqual(warnings.toSorted((a, b) => a.localeCompare(b)), ['async user', 'async user', 'user', 'user'])
+  })
+
+  it('does not treat a v0 lifecycle notice as the matching mutation confirmation', async () => {
+    const stream = await setup(30)
+    stream.ack()
+    const { mutationAttempt } = require('../lib/mutation')
+    const { UncertainMutationError } = require('../lib')
+    cache.client.truncate = (_request, _headers, options) => {
+      mutationAttempt(options).sent = true
+      cache.internalEmitter.emit(event.MapLifecycleEvent.TRUNCATED, cache.name)
+    }
+    await assert.rejects(cache.truncate(), error => error instanceof UncertainMutationError &&
+      /timed out/.test(error.cause.message))
+    assert.equal(cache.active, true)
   })
 
   it('waits for INIT before truncate and releases waiters on a transport gap', async () => {

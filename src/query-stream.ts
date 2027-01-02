@@ -7,6 +7,7 @@
 
 import type { ClientReadableStream } from '@grpc/grpc-js'
 import { addAbortListener } from 'node:events'
+import { mutationFailure } from './mutation'
 
 /**
  * A single, lazy query. Closing also interrupts a pending next() and makes
@@ -73,7 +74,7 @@ export async function * readQuery<T> (call: ClientReadableStream<T>, signal?: Ab
     }
   }
   const fail = (error: Error) => {
-    failure = error
+    failure = mutationFailure(error) as Error
     if (discardOnError) {
       abort?.[Symbol.dispose]()
       discard()

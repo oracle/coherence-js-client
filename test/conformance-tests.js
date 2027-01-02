@@ -10,7 +10,8 @@ const { spawnSync } = require('node:child_process')
 const { describe, it } = require('mocha')
 
 const { ViewInvalidation } = require('../lib/view-generation')
-const { classify } = require('./conformance/json-lists')
+const { classify, observe } = require('./conformance/json-lists')
+const { UncertainMutationError } = require('../lib')
 const { Evidence, Subscription } = require('./conformance/subscription')
 const { balance, decode, encode, entries } = require('./conformance/values')
 
@@ -133,6 +134,20 @@ describe('JSON list regression classification', () => {
   const error = '2 UNKNOWN: internal gRPC request failed'
   const broken = { get: error, single: {}, mixed: { b: 7 }, previous: error, removed: error,
     full: marker, key: marker, shared: marker, near: 32 }
+
+  it('checks only the exact original status through an uncertainty wrapper', async () => {
+    const known = Object.assign(new Error(error), { code: 2 })
+    for (const failure of [known, new UncertainMutationError(known, 'gRPC')]) {
+      assert.equal(await observe(Promise.reject(failure)), error)
+    }
+    for (const original of [new Error(error), Object.assign(new Error('different failure'), { code: 2 }),
+      Object.assign(new Error(error), { code: 14 })]) {
+      const failure = new UncertainMutationError(original, 'gRPC')
+      await assert.rejects(observe(Promise.reject(failure)), e => e === failure)
+    }
+    const unrelated = new Error('other wrapper', { cause: known })
+    await assert.rejects(observe(Promise.reject(unrelated)), e => e === unrelated)
+  })
 
   it('requires an exact legacy image and complete POF failure signature for #233', () => {
     assert.equal(classify('pof', image, broken), 'known-issue-233')

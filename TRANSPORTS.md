@@ -19,7 +19,7 @@ second run. Both serve gRPC v0.
 | --- | --- | --- |
 | Default gRPC | NamedCacheService v0, JSON | Reads a Java string and exchanges string values with Extend. Stays usable after both POF sessions close. |
 | Explicit gRPC POF | v0 on the first member, ProxyService v1 and CacheService 1 on the second | Shares records, keys, events and cache lifecycle with Extend. An explicit v1 request on the first member returns UNIMPLEMENTED. |
-| Native Extend | Messaging 3, CacheService 1, NamedCache 10, POF | Uses the same caches as gRPC. Rejects cache readiness locally. An interrupted write reports uncertainty and a later read can rebind with reconnect enabled. |
+| Native Extend | Messaging 3, CacheService 1, NamedCache 11–10, POF | Uses the same caches as gRPC. Cache readiness requires the currently negotiated v11 channel. An interrupted write reports uncertainty and a later read can rebind with reconnect enabled. |
 
 The mixed test checks a newer Java parcel with older JS readers, including
 an unread intermediate type and a nested future field. Java reads the final
@@ -27,6 +27,33 @@ object. Both POF readers distinguish absent, null and zero. They keep
 Integer 42 and Long 42 separate and preserve two associated keys in one
 tenant. Each provider observes the other's update with old and new values,
 filters entries, returns an exact wide Long sum and sees peer deactivation.
+
+## Connection loss and mutation outcomes
+
+`UncertainMutationError` means a cache mutation may have taken effect without
+its confirmation reaching the caller. Its `cause` is the original error; gRPC
+status codes remain available through `code`. Inspect storage or use an
+application-specific reconciliation policy. The client does not replay the
+mutation or switch transports. Multi-entry operations can have partial effects.
+
+Local validation, readiness refusal, and v1 work canceled while waiting for
+Init, Ensure or writer admission remain ordinary failures. After v1 writer
+handoff, cancellation, deadline, malformed replies and stream loss are uncertain.
+A matching v1 Error is reported as a remote rejection; it does not imply rollback.
+For v0, grpc-js exposes successful serialization before transport handoff, but
+no public outbound-payload/trailer evidence. Classification is conservative:
+a failure after that boundary is uncertain, including a remote failure. This
+is not proof that bytes reached the server. Known expired calls and serialization
+failures before handoff are ordinary failures. Native Extend retains its existing
+conservative treatment after a possible socket write, including TLS buffering.
+
+A session connection event reports connectivity, not subscription coverage or
+view readiness. On a gRPC channel disconnect, all affected near readers and
+views withdraw before public listener reset callbacks. Stream-only gaps remain
+local to their owner. Active subscriptions need fresh acknowledgments and views
+need a fresh image on that generation. There is no durable event replay or
+snapshot guarantee. Existing gRPC v0 JSON defaults, readiness/request timeouts,
+fail-fast behavior and caller call options remain unchanged.
 
 ## Additional profiles and limits
 
@@ -64,6 +91,10 @@ mixed test pins the 57 CE 26.10 classpath artifacts separately.
    uncertain mutation. In the installed test, gRPC observes an applied
    Extend write before its reply reaches JS. After cancellation, gRPC writes
    a newer value. The recovered Extend handle and Java both see that value.
+   The reverse check holds each gRPC protocol’s reply until Extend observes
+   the write, cancels that call, then verifies a newer value through the retained
+   gRPC handle and Java. The fixture observes physical disconnection before
+   issuing the next fail-fast read.
 
 ## Reproducing the qualification
 

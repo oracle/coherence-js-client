@@ -9,6 +9,7 @@ const assert = require('node:assert/strict')
 const { realpathSync } = require('node:fs')
 const { join, sep } = require('node:path')
 const { setTimeout: delay } = require('node:timers/promises')
+const { once } = require('node:events')
 const { relay } = require('./relay.cjs')
 const { Aggregators, Extractors, Filters, Session, UnsupportedOperationError,
   UncertainMutationError, event, pof } = require('@oracle/coherence')
@@ -171,6 +172,54 @@ async function lostReply (port, options, observer) {
   }
 }
 
+async function lostGrpcReply (port, version, observer) {
+  const grpcLibrary = require('@grpc/grpc-js')
+  const link = await relay(port)
+  let session, cancel
+  const intercept = (options, next) => {
+    const call = new grpcLibrary.InterceptingCall(next(options), {
+      sendMessage (message, send) {
+        // Select the stream that actually writes, not the last stream opened:
+        // the eager listener and cache data stream can initialize concurrently.
+        cancel = () => call.cancelWithStatus(grpcLibrary.status.CANCELLED, 'installed caller cancellation')
+        send(message)
+      }
+    })
+    return call
+  }
+  try {
+    session = new Session({ address: '127.0.0.1:' + link.port, cacheProtocol: version, format: 'pof', pofTypes,
+      callOptions: () => ({ deadline: Date.now() + 10000, interceptors: [intercept] }) })
+    const cache = session.getCache('routes')
+    assert.equal(await cache.has('grpc-lost'), false)
+    const held = link.hold()
+    const pending = cache.set('grpc-lost', 77)
+    const failed = assert.rejects(pending, error => error instanceof UncertainMutationError &&
+      error.cause.code === grpcLibrary.status.CANCELLED)
+    await held
+    const end = Date.now() + 5000
+    while (await observer.get('grpc-lost') !== 77) {
+      if (Date.now() >= end) throw new Error('Missing independently applied gRPC write')
+      await delay(10)
+    }
+    cancel()
+    await failed
+    assert.equal(await observer.set('grpc-lost', 78), 77)
+    // Observe the physical loss before making a new fail-fast call. Calling
+    // immediately after closing the relay can still see the old READY state.
+    const disconnected = once(session, event.SessionLifecycleEvent.DISCONNECTED,
+      { signal: AbortSignal.timeout(10000) })
+    link.interrupt()
+    await disconnected
+    assert.equal(await cache.get('grpc-lost'), 78)
+    assert.equal(await observer.get('grpc-lost'), 78)
+    console.log('PASS Extend observed applied 77, canceled gRPC', version, 'confirmation, retained cache read 78 without replay')
+  } finally {
+    await session?.close()
+    await link.close()
+  }
+}
+
 module.exports = async function exercise (proxy, port, version) {
   const address = '127.0.0.1:' + port
   const defaults = new Session({ address })
@@ -211,6 +260,7 @@ module.exports = async function exercise (proxy, port, version) {
     await direction(native, grpc)
     await direction(grpc, native)
     await lostReply(proxy, options, grpc.getCache('routes'))
+    await lostGrpcReply(port, version, native.getCache('routes'))
     await grpc.close()
     assert.equal(await shared.set('hello', 'survivor'), 'native')
     await native.close()

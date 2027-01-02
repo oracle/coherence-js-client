@@ -71,6 +71,7 @@ public final class ConsumerPeer {
                         && Long.valueOf(2).equals(rows.get("small")), name);
             }
             check(Integer.valueOf(78).equals(CacheFactory.getCache("routes").get("lost")), "unconfirmed write");
+            check(Integer.valueOf(78).equals(CacheFactory.getCache("routes").get("grpc-lost")), "unconfirmed gRPC write");
             System.out.println("VERIFIED");
         } finally {
             CacheFactory.shutdown();
