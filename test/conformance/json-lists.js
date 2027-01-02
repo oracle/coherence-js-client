@@ -9,7 +9,7 @@ const assert = require('node:assert/strict')
 const { randomUUID } = require('node:crypto')
 const { setTimeout: delay } = require('node:timers/promises')
 const { isDeepStrictEqual } = require('node:util')
-const { Session, event } = require('../../lib')
+const { Session, event, UncertainMutationError } = require('../../lib')
 const { PofSerializer } = require('../../lib/pof')
 
 // Only the exact stock images observed with oracle/coherence#233 can report
@@ -56,7 +56,8 @@ async function observe (operation) {
   try {
     return await operation
   } catch (error) {
-    if (error.code === 2 && [unknown, serializationError].includes(error.message)) return error.message
+    const original = error instanceof UncertainMutationError ? error.cause : error
+    if (original?.code === 2 && [unknown, serializationError].includes(original.message)) return original.message
     throw error
   }
 }
@@ -207,4 +208,4 @@ if (require.main === module) {
   })
 }
 
-module.exports = { classify }
+module.exports = { classify, observe }
