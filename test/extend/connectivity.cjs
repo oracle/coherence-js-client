@@ -134,7 +134,7 @@ async function uncertain (port, open, observer) {
 function check (s, port, generation) {
   assert.equal(s.capabilities.endpoint, address(port))
   assert.equal(s.capabilities.generation, generation)
-  assert.deepEqual(s.capabilities.negotiated, { messaging: 3, cacheService: 1, namedCache: 10 })
+  assert.deepEqual(s.capabilities.negotiated, { messaging: 3, cacheService: 1, namedCache: 11 })
   assert.equal(s.capabilities.deployment, 'unknown')
 }
 

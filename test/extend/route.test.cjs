@@ -183,7 +183,7 @@ async function welcome (peer, subport, redirected = false) {
   assert.equal(msg.typeId, 1)
   assert.equal(new Map(msg.fields).get(10).value, true)
   assert.equal(new Map(msg.fields).has(11), redirected)
-  peer.send(response(0, 1, redirected ? [[3, uuids], [10, yes]] : [[3, uuids]]))
+  peer.send(response(0, 1, [[3, uuids], [6, { type: 'Map', value: [[str('NamedCacheProtocol'), int(10)]] }], ...(redirected ? [[10, yes]] : [])]))
   assert.equal((await peer.request()).typeId, 11)
   peer.send(response(0, 2, [[3, int(9)]], 12))
 }
@@ -213,6 +213,10 @@ test('one ordered list advances on an unavailable TCP endpoint and sends a subpo
   await welcome(await second, 8, true)
   const session = await opening
   assert.equal(session.capabilities.endpoint, to.address + '/8')
+  assert.equal(session.capabilities.negotiated.namedCache, 10)
+  const readiness = assert.rejects(session.getCache('test').ready, require('../../lib').UnsupportedOperationError)
+  await accepted(await second)
+  await readiness
   await session.close()
 })
 

@@ -96,6 +96,21 @@ jobs:
         node test/extend/connectivity.cjs
         node test/extend/topics.cjs
         node test/extend/queues.cjs
+    - name: Verify native cache readiness on v10 and v11
+      if: matrix.coherence-version == '27.01-SNAPSHOT'
+      timeout-minutes: 3
+      env:
+        EXTEND_COHERENCE_JAR: ${{ runner.temp }}/coherence-26.10.jar
+        EXTEND_COHERENCE_V10_JAR: ${{ runner.temp }}/coherence-14.1.1-0-29.jar
+        EXTEND_COHERENCE_V11_JAR: ${{ runner.temp }}/coherence-14.1.2-0-10.jar
+      run: |
+        export JAVA_HOME="$JAVA_HOME_21_X64"
+        for version in 14.1.1-0-29 14.1.2-0-10; do
+          curl --fail --silent --show-error --retry 3 --max-time 60 --proto '=https' \
+            "https://repo.maven.apache.org/maven2/com/oracle/coherence/ce/coherence/$version/coherence-$version.jar" \
+            --output "$RUNNER_TEMP/coherence-$version.jar"
+        done
+        node test/extend/readiness.cjs
     # The test cycle compiled the client. Check its declarations once per Node version.
     - name: Check the near cache and continuous query cache APIs
       if: matrix.coherence-version == '27.01-SNAPSHOT'

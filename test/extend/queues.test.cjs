@@ -89,7 +89,7 @@ async function open (t, handler, verifiedQueues = [spec]) {
       const props = new Map(fields)
       const send = (...frames) => socket.write(Buffer.concat(frames))
       const response = (value, type = 0) => frame(ch, type, ch === 0 ? 4 : ch === 9 ? 1 : 10,
-        [[0, props.get(0)], [3, value]])
+        [[0, props.get(0)], [3, value], ...(ch === 0 && typeId === 1 ? [[6, { type: 'Map', value: [[{ type: 'String', value: 'NamedCacheProtocol' }, int(10)]] }]] : [])])
       const reply = (value, type) => send(response(value, type))
       if (ch === 0 && typeId === 1) return reply({ type: 'Object[]', value: [uuid, uuid] })
       if (ch === 0 && typeId === 11) return reply(int(9), 12)

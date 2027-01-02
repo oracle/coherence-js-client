@@ -115,7 +115,7 @@ export const basicOperations: readonly TransportOperation[] = Object.freeze([
 ])
 
 export const extendOperations: readonly TransportOperation[] = Object.freeze([
-  ...basicOperations, 'getTopic', 'size', 'empty', 'hasEntry', 'hasValue', 'clear', 'truncate', 'destroy',
+  ...basicOperations, 'getTopic', 'ready', 'size', 'empty', 'hasEntry', 'hasValue', 'clear', 'truncate', 'destroy',
   'getAll', 'setAll', 'encoded.getAll', 'encoded.setAll', 'setWithExpiry', 'setIfAbsent',
   'replace', 'replaceMapping', 'removeMapping', 'invoke', 'invokeAll', 'aggregate', 'addIndex', 'removeIndex',
   'entries', 'keys', 'values', 'forEach', 'streamEntries', 'streamKeys', 'streamValues',

@@ -53,7 +53,7 @@ async function exercise (port) {
   let second
   try {
     second = await Session.connect(options)
-    assert.deepEqual(first.capabilities.negotiated, { messaging: 3, cacheService: 1, namedCache: 10 })
+    assert.deepEqual(first.capabilities.negotiated, { messaging: 3, cacheService: 1, namedCache: 11 })
     const a = first.getCache('parcels')
     const alias = first.getMap('parcels')
     assert.equal(alias, a)
@@ -69,7 +69,7 @@ async function exercise (port) {
     assert.deepEqual((await raw.get('nullable')).toBuffer(), pof.encode(null).toBuffer())
     assert.deepEqual((await raw.get('zero')).toBuffer(), pof.encode(0).toBuffer())
     await assert.rejects(a.set('zero', 7, -2), RangeError)
-    await assert.rejects(a.ready, UnsupportedOperationError)
+    assert.equal(await a.ready, true)
     assert.equal(await a.get('zero'), 0)
     assert.equal(await a.set('temp', false), null)
     assert.equal(await a.set('temp', ''), false)
@@ -161,7 +161,7 @@ async function run (classes) {
     peer.stdin.end(expected + '\n')
     assert.equal((await lines.next()).value, 'VERIFIED')
     assert.deepEqual(await closed, [0, null])
-    console.log('PASS', process.version, 'CE 26.10', sha, 'Messaging 3 CacheService 1 NamedCache 10',
+    console.log('PASS', process.version, 'CE 26.10', sha, 'Messaging 3 CacheService 1 NamedCache 11',
       'public POF presence, previous values, release, session isolation and Java readback:', expected, 'peer', peer.pid, 'exited 0')
   } finally {
     peer.stdin.end()

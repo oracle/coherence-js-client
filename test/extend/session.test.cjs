@@ -64,7 +64,9 @@ async function connect (t, open = port => Session.connect(options(port))) {
   })
   assert.match(await request(), /^000103004201/)
   const uuid = '0e0000420140'
-  send('000004004201035702' + uuid + uuid + '40')
+  // This scripted peer selects the legacy factory for its retained v10 vectors.
+  const selection = '065b014e12' + Buffer.from('NamedCacheProtocol').toString('hex') + '410a'
+  send('000004004201035702' + uuid + uuid + selection + '40')
   assert.match(await request(), /^000b03004202/)
   send('000c0400420203410940')
   session = await opening
@@ -260,7 +262,7 @@ test('capabilities report local support and negotiated versions, never readiness
     assert.equal(Object.isFrozen(v), true)
   }
   assert.ok(info.operations.includes('get'))
-  assert.ok(!info.operations.includes('ready'))
+  assert.ok(info.operations.includes('ready'))
   assert.equal(session.channel, undefined)
   const cache = session.getCache('test')
   const other = session.getMap('other')
@@ -305,7 +307,6 @@ test('unsupported paths, formats and lossy targets fail before cache acquisition
   await assert.rejects(encoded.near({ maxEntries: 0 }), RangeError)
   await assert.rejects(cache.addMapListener(new event.MapListener({ priming: true })), /single key/)
   await assert.rejects(cache.removeMapListener({}), TypeError)
-  await assert.rejects(cache.ready, unsupported)
   for (const ttl of [-2, 1.5, 2147483648, NaN]) {
     await assert.rejects(cache.set('k', 3, ttl), RangeError)
     await assert.rejects(encoded.set('k', value, ttl), RangeError)

@@ -15,7 +15,7 @@ import { PofFrame } from '../../pof-frame'
 import * as protocol from './protocol'
 export { UncertainMutationError } from './peer'
 
-export type Command<T> = (channel: number, id: bigint) => protocol.Request<T>
+export type Command<T> = (channel: number, id: bigint, version: number) => protocol.Request<T>
 export type Send = <T>(command: Command<T>, mutation?: boolean) => Promise<T>
 export type Prime = (request: Command<void>, key: Buffer) => Promise<protocol.Change>
 export interface CacheChannel {
@@ -86,7 +86,7 @@ export class Connection {
   get whenClosed (): Promise<void> { return this.ended.promise }
   get profile () {
     if (this.stopped.aborted || !this.current) return undefined
-    return { endpoint: this.current.endpoint, generation: this.generation, negotiated: protocol.versions }
+    return { endpoint: this.current.endpoint, generation: this.generation, negotiated: this.current.negotiated }
   }
 
   private readonly track = (socket: Socket) => {
@@ -281,21 +281,21 @@ export class Connection {
         check()
         signal?.throwIfAborted()
         const target = keys.freeze(key)
-        return execute(send => send((ch, seq) => protocol.lookup(ch, seq, target.routed)), signal)
+        return execute(send => send((ch, seq, version) => protocol.lookup(ch, seq, target.routed, version)), signal)
       },
       put: async (key, value, signal, ttl) => {
         check()
         signal?.throwIfAborted()
         const target = keys.freeze(key)
         const bytes = PofFrame.prototype.toBuffer.call(value())
-        const command = (ch: number, seq: bigint) => protocol.put(ch, seq, target.routed, bytes, ttl)
+        const command = (ch: number, seq: bigint, version: number) => protocol.put(ch, seq, target.routed, bytes, ttl, version)
         return fenced(handle, [target.frame], () => execute(send => send(command, true), signal))
       },
       remove: async (key, signal) => {
         check()
         signal?.throwIfAborted()
         const target = keys.freeze(key)
-        const command = (ch: number, seq: bigint) => protocol.remove(ch, seq, target.routed)
+        const command = (ch: number, seq: bigint, version: number) => protocol.remove(ch, seq, target.routed, version)
         return fenced(handle, [target.frame], () => execute(send => send(command, true), signal))
       },
       destroy: signal => this.run(signal, async limit => {
