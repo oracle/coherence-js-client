@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2022, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -1104,22 +1104,18 @@ export namespace util {
     putAll(map: Map<K, V>): PutAllRequest {
       const request = new PutAllRequest()
       this.initRequest(request)
+      // Key factories can edit the map, and value encoders can mutate later
+      // keys. Capture the pairs first, then bind every key before any value.
+      const entries = Array.from(map, ([key, value]) => [key, value] as const)
       const encode = batchKeyEncoder(this._serializer)
-      const add = (key: Buffer, value: V) => {
+      const keys = entries.map(([key]) => encode(key))
+      entries.forEach(([, value], index) => {
         const e = new Entry()
-        e.setKey(key)
+        e.setKey(keys[index])
         const data = this.encodePutValue(value)
         if (data !== undefined) e.setValue(data)
         request.addEntry(e)
-      }
-      if (this._serializer.format === 'json') {
-        // A value's toJSON can mutate the input map or a later key. Bind
-        // each value to its original key bytes before encoding any values.
-        const targets = Array.from(map, ([key, value]) => [encode(key), value] as const)
-        for (const [key, value] of targets) add(key, value)
-      } else {
-        map.forEach((value, key) => add(encode(key), value))
-      }
+      })
 
       return request
     }
