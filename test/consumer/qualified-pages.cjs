@@ -11,11 +11,8 @@ const { readFileSync, realpathSync } = require('node:fs')
 const { isAbsolute } = require('node:path')
 const allowed = new Map([
   ['6d7cdfaaea13be6fef4e5b163765e933de4e5a91482f9c98c013b4fc8cdd6a79',
-    ['ce10','26.10.1-20270102.023226-82','6f9e16f51fb78ae903c24ead983cc3f47a345660']],
-  ['b0c34a7fd1eae393b04d5fcf223af58d26ab545495750577086aa11e77b88fb3',
-    ['ce26','26.1.0-0-1-20270102.034757-77','fa5263a364d6d6d5d243ccb8c81d95b36926c958']],
-  ['5a7bf08cfe2fc64babee3d64767b7a82ce818fd3649cba43ea4e430dad910888',
-    ['cem','27.01-20270102.042541-104','a0a8074bbc24eb62ed9ebeab2b8152103498db82']]
+    ['ce10','26.10.1-20270102.023226-82','6f9e16f51fb78ae903c24ead983cc3f47a345660']]
+
 ])
 const sha = bytes => createHash('sha256').update(bytes).digest('hex')
 module.exports = path => {

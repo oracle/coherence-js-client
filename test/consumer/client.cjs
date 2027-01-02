@@ -37,7 +37,7 @@ const pofTypes = [
   ] }
 ]
 
-async function records (native, grpc) {
+async function records (native, grpc, levels = [5, 5, 5]) {
   const left = native.getCache('parcels')
   const right = grpc.getCache('parcels')
   for (const cache of [left, right]) {
@@ -62,7 +62,7 @@ async function records (native, grpc) {
   // Each registration owns its own read. Keep the unregistered Tracked level.
   const current = await right.get(key)
   assert.equal(current.name, 'updated')
-  assert.deepEqual([8101, 8102, 8103].map(id => pof.dataVersion(current, id)), [5, 5, 5])
+  assert.deepEqual([8101, 8102, 8103].map(id => pof.dataVersion(current, id)), levels)
   await right.set(key, pof.withChanges(current, { weight: 29 }))
   assert.equal((await left.get(key)).weight, 29)
   assert.deepEqual((await left.encoded().get(key)).toBuffer(), (await right.encoded().get(key)).toBuffer())
@@ -277,7 +277,7 @@ module.exports = async function exercise (proxy, port, version, compareGrpcPages
       assert.equal(await shared.get('hello'), 'native')
       console.log('PASS gRPC v1 unavailable without fallback')
     }
-    await records(native, grpc)
+    await records(native, grpc, compareGrpcPages ? [3, 4, 5] : undefined)
     await keys(native, grpc)
     await pages(native, grpc, compareGrpcPages)
     await direction(native, grpc)

@@ -273,7 +273,9 @@ installed consumer verifies native pages alongside gRPC v0/v1 POF against
 shared stock storage, including associated keys and independent Java readback.
 Set `JS_QUALIFIED_PAGES` to an exact accepted handoff for the separate gRPC
 numbered-page comparison; `test/consumer/qualified-pages.cjs` pins the eligible
-development artifacts. Stock 26.10 gRPC ordered numbered pages failed the pilot;
+development artifact (CE26.10 build82). Its portable generator preserves levels
+3/4/5; the separate stock profile retains its observed 5/5/5. Both require exact
+Java future-field readback. Stock 26.10 gRPC ordered numbered pages failed the pilot;
 no retry or inference from native support enables them.
 
 Scripted controls validate the returned LimitFilter, structured member cookie,
