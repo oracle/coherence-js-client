@@ -381,12 +381,13 @@ export class PofControls {
       return control(88, this.eventFilter(new filter.MapEventFilter(value.mask, value.filter!)), control(120))
     }
     if (exact(value, CacheEventFilter)) {
-      if (!validEventMask(value.mask)) throw new TypeError('Invalid POF event mask')
-      if (!validEventOrigin(value.syntheticMask)) throw new TypeError('Invalid POF event origin')
-      const child = this.predicate(value.filter, false)
-      const result = control(203, { type: 'Integer', value: value.mask }, child)
+      const { mask, syntheticMask, filter: predicate } = value
+      if (!validEventMask(mask)) throw new TypeError('Invalid POF event mask')
+      if (!validEventOrigin(syntheticMask)) throw new TypeError('Invalid POF event origin')
+      const child = this.predicate(predicate, false)
+      const result = control(203, { type: 'Integer', value: mask }, child)
       const explicit = child.type === 'UserType' && !child.fields.length
-      result.fields.push([10, { type: explicit ? 'Integer' : 'Compact', value: value.syntheticMask }])
+      result.fields.push([10, { type: explicit ? 'Integer' : 'Compact', value: syntheticMask }])
       return result
     }
     if (exact(value, EventProjection)) {

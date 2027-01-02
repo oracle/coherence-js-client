@@ -9,6 +9,7 @@ const { util, filter, Filters: F, Extractors: E, Processors: P, CacheEventFilter
   SemiLiteEventFilter, ValueChangeEventFilter } = require('../lib')
 const { EventProjection } = require('../lib/event-projection')
 const { PofContext } = require('../lib/pof-context')
+const { PofSerializer } = require('../lib/pof')
 
 const invalid = [0, 64, -1, 1.5, NaN, Infinity, -Infinity, '1', null, undefined, false, true, {}, [], 0x100000001]
 const json = new util.JSONSerializer()
@@ -97,6 +98,23 @@ describe('Event selector mask validation', () => {
         assert.throws(() => requests.eventTarget(selector), /event mask|event origin/)
       }
     }
+  })
+
+  it('encodes the exact POF mask values that were validated', () => {
+    let masks = 0
+    let origins = 0
+    const selector = Object.create(CacheEventFilter.prototype)
+    Object.defineProperties(selector, {
+      mask: { get: () => ++masks === 1 ? 7 : 0 },
+      syntheticMask: { get: () => ++origins === 1 ? 3 : 0 },
+      filter: { value: F.always() }
+    })
+    const bytes = new PofContext().serializeControl('event', selector)
+    const fields = new Map(new PofSerializer().deserialize(bytes).fields)
+    assert.equal(fields.get(0).value, 7)
+    assert.equal(fields.get(10).value, 3)
+    assert.equal(masks, 1)
+    assert.equal(origins, 1)
   })
 
   it('preserves all valid event combinations, origins and defaults', () => {
