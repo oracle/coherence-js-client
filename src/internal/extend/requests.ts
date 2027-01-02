@@ -86,6 +86,30 @@ export class Requests<K, V> {
     return fenced(this.channel, keys, run)
   }
 
+  // A scan's buffered rows belong to the connection and cache epoch that
+  // produced them. Hold that identity through application decoding/delivery.
+  scan<K extends boolean> (selection: op.Selection, keysOnly: K, agent?: PofValue,
+                           signal?: AbortSignal, view = false) {
+    signal?.throwIfAborted()
+    this.channel.check()
+    const transfer = new op.Transfer(this.space, selection, agent, false, keysOnly)
+    if (selection.expected?.size === 0) return Promise.resolve({
+      rows: transfer.rows, check: () => { this.channel.check(); signal?.throwIfAborted() }
+    })
+    return this.channel.execute(async (send, limit) => {
+      const guard = this.channel.guard()
+      const check = () => { guard(); signal?.throwIfAborted() }
+      check()
+      const rows = await transfer.run((command, mutation) => {
+        check()
+        return send(command, mutation)
+      }, signal && view ? AbortSignal.any([signal, limit]) : limit)
+      limit.throwIfAborted()
+      check()
+      return { rows, check }
+    }, view ? undefined : signal)
+  }
+
   private map<R> (rows: op.Row[], read: (frame: PofFrame) => R) {
     const result = new WireKeyMap<K, R>(this.space)
     for (const row of rows) result.setFromBytes(row.key, () => read(row.value))

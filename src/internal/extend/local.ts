@@ -72,8 +72,11 @@ export class Local<K, V> {
   }
 
   async * streamViewKeys (predicate: filter.Filter, signal?: AbortSignal) {
-    const rows = await this.requests.rows(this.requests.select(predicate, true), undefined, signal, false, true)
-    for (const row of rows) yield this.keySpace.fromBytes(row.key)
+    const result = await this.requests.scan(this.requests.select(predicate, true), true, undefined, signal, true)
+    for (const row of result.rows) {
+      result.check()
+      yield this.keySpace.fromBytes(row.key)
+    }
   }
 
   streamViewExtraction (predicate: filter.Filter, property: extractor.ValueExtractor, signal: AbortSignal) {
@@ -84,11 +87,14 @@ export class Local<K, V> {
                              property?: extractor.ValueExtractor): AsyncGenerator<ViewEntry<K, V>> {
     const codec = this.requests.codec
     const agent = property && inline(codec.serializeControl('processor', Processors.extract(property)))
-    const rows = await this.requests.rows(this.requests.select(predicate, true), agent, signal, false, true)
-    for (const row of rows) {
+    const result = await this.requests.scan(this.requests.select(predicate, true), false, agent, signal, true)
+    for (const row of result.rows) {
+      result.check()
       const [identity, key] = this.keySpace.read<K>(row.key)
       const valueBytes = row.value.toBuffer()
-      yield { key, identity, valueBytes, value: codec.deserialize(valueBytes) as V }
+      const value = codec.deserialize(valueBytes) as V
+      result.check()
+      yield { key, identity, valueBytes, value }
     }
   }
 }

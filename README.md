@@ -275,7 +275,7 @@ extractor and aggregator. Protocol negotiation alone cannot establish this.
 | `setIfAbsent`, `replace`, `replaceMapping`, `removeMapping` | Server entry processors. A mapped null can be replaced by `setIfAbsent`. Conditional removal requires presence even for a null comparison. |
 | `invoke`, `invokeAll`, `aggregate` | Supported [POF controls](test/pof/README.md#supported-controls). Processor result maps can omit keys. Use `bigint` for Long operands. |
 | `addIndex`, `removeIndex` | Remote indexes with supported POF extractors and optional ordered index comparator. |
-| `entries`, `keys`, `values`, `forEach`, `streamEntries`, `streamKeys`, `streamValues` | Bounded entry queries. Each iterator over an unfiltered collection starts a fresh transfer. Filtered collections materialize once. |
+| `entries`, `keys`, `values`, `forEach`, `streamEntries`, `streamKeys`, `streamValues` | Bounded key-only or entry queries. Each iterator over an unfiltered collection starts a fresh transfer. Filtered collections materialize once. |
 | `addMapListener`, `removeMapListener`, `listenProjected` | Key, all-entry, filtered and server-transformed events. A priming owner requests a current value for one key. |
 | `near`, `encoded().near` | Independent bounded readers. Choose all-entry invalidation or present-key subscriptions. |
 | `view`, `keyView`, `projectedView`, `extractedView`, `writableView` | Local continuous views with filtered repair reads. Writable views require a key-only predicate. |
@@ -302,8 +302,15 @@ cookies on one channel within one request budget. The client validates the
 complete transfer before yielding results. The limits are 4096 replies, 64 KiB
 per cookie, 16 MiB per frame, 128 MiB total response bodies and 1048576 rows.
 A stream starts on first iteration. Pass `{ signal }` in its options to cancel.
+`keys`, `streamKeys` and view membership scans request only keys; entry,
+value and processor queries retain their distinct result shapes. Both view
+subscription acknowledgements precede initial and repair scans on that channel.
 The unfiltered collection interfaces support async iteration. Treat collection
-results as read-only.
+results as read-only. Buffered rows, including materialized filtered collections,
+remain bound to their original cache and connection. Release, destroy, a truncate
+acknowledgement or notification, connection loss and caller cancellation stop
+further delivery. A new operation may use a replacement connection; an old
+iterator never resumes on it.
 
 Ordering entries or values sorts the bounded result locally. Safe, inverse,
 chained and extractor comparators support comparable scalar values and own

@@ -37,7 +37,7 @@ does not establish messaging, security or storage support.
 | --- | --- | --- |
 | Events and local reads | Key and filter listeners, near caches and continuous views on v0 and v1 | NamedCache 10 listeners, priming, near caches and views. Wait for subscription acknowledgments before filling. Coverage loss invalidates local state. No durable event replay or snapshot guarantee. |
 | Routing | Existing direct and NameService routes, plaintext and TLS tests | Direct or scoped NameService v1, bounded redirect, verified TLS and mutual TLS. Discovery uses a separate cleartext connection. |
-| Queries | Cache queries and aggregations. Continuous aggregation requires a separate CacheService 2 stream and a compatible server. | Bounded NamedCache 10 transfers on the original channel. No continuous aggregation or resumable ordered cursor. |
+| Queries | Cache queries and aggregations. Continuous aggregation requires a separate CacheService 2 stream and a compatible server. | Bounded NamedCache 10–11 transfers on the original channel, with keys-only membership scans and buffered-row lifetime checks. No continuous aggregation or resumable ordered cursor. |
 | [Topics](README.md#native-extend-topics) | ProxyService v1, JSON or POF. CE 14.1.2-0-10 rejects Topics. | Separate Messaging 3, TopicService 1 and NamedTopic 1 connections with POF. Commit the original delivery while assigned. No seek, head or tail queries. |
 | [Queues](README.md#native-extend-queues) | ProxyService v1, JSON or POF, FIFO, deque and paged queue | Only explicitly declared, indexed simple Java FIFO and deque caches with POF. Verify nonzero expiry independently. No paged queues or queue readiness. |
 

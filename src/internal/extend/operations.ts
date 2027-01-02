@@ -110,10 +110,9 @@ export function conditional (bytes: Buffer, absent = false) {
   return v.value as boolean
 }
 
-export interface Row {
-  key: Buffer
-  value: PofFrame
-}
+export interface KeyRow { key: Buffer }
+export interface Row extends KeyRow { value: PofFrame }
+type TransferRow<K extends boolean> = K extends true ? KeyRow : Row
 
 export interface Selection {
   selector: PofValue
@@ -127,38 +126,50 @@ export function checkBudget (count: number, bytes: number) {
 
 /** One selection, seen-key set and cookie history for the entire transfer.
  * Stage all rows before any projection or application reader is called. */
-export class Transfer {
-  readonly rows: Row[] = []
+export class Transfer<K extends boolean = false> {
+  readonly rows: TransferRow<K>[] = []
   private readonly seen = new Set<KeyIdentity>()
   private readonly cookies = new Set<string>()
   private bytes = 0
 
   constructor (private readonly space: KeySpace, private readonly target: Selection,
-               private readonly processor?: PofValue, private readonly noRows = false) {}
+               private readonly processor?: PofValue, private readonly noRows = false,
+               private readonly keysOnly: K = false as K) {
+    if (keysOnly && (processor || target.keys || noRows)) throw new TypeError('Key-only transfer requires a query')
+  }
+
+  private key (key: PofValue) {
+    requireWire(key.type === 'Binary')
+    const bytes = canonical(key.value)
+    const id = this.space.wireIdentity(bytes)
+    if (this.target.expected && !this.target.expected.has(id)) throw new Error('Unexpected Extend result key')
+    if (this.seen.has(id)) throw new Error('Duplicate Extend result key')
+    this.seen.add(id)
+    if (this.seen.size > maxRows) throw new RangeError('Extend row limit exceeded')
+    return bytes
+  }
 
   private accept (entries: PofValue) {
-    requireWire(entries.type === 'Map' && (!this.noRows || !entries.value.length))
-    if (this.rows.length + entries.value.length > maxRows) throw new RangeError('Extend row limit exceeded')
-    for (const [key, data] of entries.value) {
-      requireWire(key.type === 'Binary')
-      const bytes = canonical(key.value)
-      const id = this.space.wireIdentity(bytes)
-      if (this.target.expected && !this.target.expected.has(id)) throw new Error('Unexpected Extend result key')
-      if (this.seen.has(id)) throw new Error('Duplicate Extend result key')
-      this.seen.add(id)
-      this.rows.push({ key: bytes, value: value(data) })
+    if (this.keysOnly) {
+      requireWire(entries.type === 'List')
+      for (const key of entries.value) this.rows.push({ key: this.key(key) } as TransferRow<K>)
+    } else {
+      requireWire(entries.type === 'Map' && (!this.noRows || !entries.value.length))
+      for (const [key, data] of entries.value) {
+        this.rows.push({ key: this.key(key), value: value(data) } as TransferRow<K>)
+      }
     }
   }
 
   private next (fields: Fields): Buffer | undefined {
-    // Query returns an entry set (format 2, property 5). InvokeFilter
-    // returns a generic map at property 3. Neither accepts LimitFilter state.
+    // Key Query returns collection 4 (format 1); entries use map 5
+    // (format 2). InvokeFilter retains map 3. No LimitFilter state.
     if (!this.processor) {
       const format = fields.shift()
-      requireWire(format?.[0] === 2 && format[1].type === 'Compact' && format[1].value === 2)
+      requireWire(format?.[0] === 2 && format[1].type === 'Compact' && format[1].value === (this.keysOnly ? 1 : 2))
     }
     const entries = fields.shift()
-    requireWire(entries?.[0] === (this.processor ? 3 : 5))
+    requireWire(entries?.[0] === (this.processor ? 3 : this.keysOnly ? 4 : 5))
     this.accept(entries[1])
     const cookie = fields[0]?.[0] === 6 ? fields.shift()![1] : undefined
     requireWire(fields.length === 2 && fields.every(([i, v], offset) => i === offset + 7 && v.type === 'null'))
@@ -174,6 +185,7 @@ export class Transfer {
   private page (cookie?: Buffer): Command<Buffer | undefined> {
     const fields: Fields = [[1, this.target.selector]]
     if (this.processor) fields.push([2, this.processor])
+    else if (this.keysOnly) fields.push([2, yes])
     if (cookie) fields.push([3, binary(cookie)])
     if (this.target.keys) {
       return simple(this.processor ? 54 : 21, fields, v => {

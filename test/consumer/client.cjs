@@ -49,6 +49,9 @@ async function records (native, grpc) {
     assert.equal(await cache.getOrDefault('nullable', 9), null)
     assert.deepEqual((await cache.encoded().get('nullable')).toBuffer(), pof.encode(null).toBuffer())
   }
+  const membership = []
+  for await (const key of left.streamKeys(Filters.always().forKeys(new Set(['missing', 'nullable', 'zero'])))) membership.push(key)
+  assert.deepEqual(new Set(membership), new Set(['nullable', 'zero']))
   const key = new Key('shipment', 9000000001n)
   const original = await left.get(key)
   assert.deepEqual(original, Object.assign(new Parcel(), {
@@ -77,6 +80,8 @@ async function keys (native, grpc) {
     assert.equal(rows.get(new Associated('north', 100n)), 73n)
     assert.equal(rows.get(new Associated('north', 200n)), 79n)
   }
+  const associated = await left.keys(Filters.always().associatedWith('north'))
+  assert.deepEqual(new Set(Array.from(associated, key => key.id)), new Set([100n, 200n]))
   // Outside POF's compact integer range, the Integer and Long tags differ.
   const ints = native.getCache('shared-widths')
   const longs = grpc.getCache('shared-widths')
@@ -84,6 +89,9 @@ async function keys (native, grpc) {
   assert.equal(await longs.set(42n, 'long'), null)
   assert.equal(await ints.get(42n), 'long')
   assert.equal(await longs.get(42), 'int')
+  const queried = []
+  for await (const key of ints.streamKeys()) queried.push(key)
+  assert.deepEqual(new Set(queried), new Set([42, 42n]))
 }
 
 async function until (condition, label) {

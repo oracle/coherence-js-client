@@ -12,6 +12,7 @@ import type { MapEntry, QueryStreamOptions } from '../../named-cache-client'
 import { queryIterator } from '../../query-stream'
 import type { util } from '../../util'
 import type { Requests } from './requests'
+import type { Row } from './operations'
 import { Float32, Float64, Int16, Octet } from '../../pof-values'
 
 type Compare = (left: unknown, right: unknown) => number
@@ -80,7 +81,7 @@ function compare (order?: util.Comparator): Compare {
 
 export type QueryRow<K, V> = MapEntry<K, V> & { bytes: Buffer }
 
-/** Query 41 transfers entries. Retain key bytes for membership and deterministic
+/** Query 41 transfers keys or entries. Retain key bytes for membership and deterministic
  * local ties, including when the caller asks for values alone. */
 export class Queries<K, V> {
   constructor (private readonly requests: Requests<K, V>, private readonly active: () => boolean) {}
@@ -93,25 +94,33 @@ export class Queries<K, V> {
     if (comparator !== undefined) validateValueComparator(comparator)
     const order = comparator === undefined ? undefined : compare(comparator)
     const target = this.requests.select(predicate, true)
-    const raw = await this.requests.rows(target, undefined, signal)
-    const rows = raw.map(({ key: bytes, value }) => {
+    const result = keysOnly ? await this.requests.scan(target, true, undefined, signal)
+      : await this.requests.scan(target, false, undefined, signal)
+    const rows = result.rows.map(row => {
+      result.check()
+      const bytes = row.key
       const [, key] = this.requests.space.read<K>(bytes)
-      const v = keysOnly ? undefined : this.requests.codec.deserialize(value.toBuffer())
+      const v = keysOnly ? undefined : this.requests.codec.deserialize((row as Row).value.toBuffer())
+      result.check()
       return { key, value: v as V, bytes }
     })
     if (order) {
       for (const row of rows) order(row.value, row.value)
       rows.sort((a, b) => order(a.value, b.value) || a.bytes.compare(b.bytes))
     }
-    return rows
+    result.check()
+    return { rows, check: result.check }
   }
 
   stream<T> (project: (row: QueryRow<K, V>) => T, predicate?: filter.Filter, options: QueryStreamOptions = {}, keysOnly = false) {
     if (keysOnly && options.comparator !== undefined) throw new TypeError('Key queries do not support a comparator')
     const read = this.read.bind(this)
     return queryIterator(async function * (signal) {
-      const rows = await read(predicate, { comparator: options.comparator, signal }, keysOnly)
-      for (const row of rows) yield project(row)
+      const result = await read(predicate, { comparator: options.comparator, signal }, keysOnly)
+      for (const row of result.rows) {
+        result.check()
+        yield project(row)
+      }
     }, options.signal)
   }
 
@@ -123,16 +132,35 @@ export class Queries<K, V> {
     // starts a fresh transfer and does not share cookie state.
     const local = predicate === undefined ? undefined : await read()
     const iterator = (options?: { signal?: AbortSignal }) => queryIterator(async function * (signal) {
-      for (const row of local ?? await read(signal)) yield project(row)
+      const result = local ?? await read(signal)
+      for (const row of result.rows) {
+        result.check()
+        yield project(row)
+      }
     }, options?.signal)
     return {
-      get size () { return local ? Promise.resolve(local.length) : read().then(rows => rows.length) },
-      async has (value) { return (local ?? await read()).some(row => matches(row, value)) },
+      get size () {
+        return Promise.resolve(local ?? read()).then(result => { result.check(); return result.rows.length })
+      },
+      async has (value) {
+        const result = local ?? await read()
+        result.check()
+        return result.rows.some(row => {
+          result.check()
+          const found = matches(row, value)
+          result.check()
+          return found
+        })
+      },
       clear: () => Promise.resolve(false),
       delete: () => Promise.resolve(false),
       * [Symbol.iterator] () {
         if (!local) throw new TypeError('Use async iteration for unfiltered Extend collections')
-        for (const row of local) yield project(row)
+        local.check()
+        for (const row of local.rows) {
+          local.check()
+          yield project(row)
+        }
       },
       iterator,
       [Symbol.asyncIterator]: iterator
