@@ -34,7 +34,7 @@ mvn -B -ntp -f test/consumer/pom.xml org.apache.maven.plugins:maven-dependency-p
   -Dmdep.outputFile="$app/classpath"
 mkdir "$app/fixtures"
 cp test/extend/java/*.{java,xml} test/consumer/{ConsumerPeer.java,ce26.10.sha256} "$app/fixtures/"
-cp test/consumer/{client,run}.cjs test/extend/{ports,relay}.cjs "$app/"
+cp test/consumer/{client,run,qualified-pages}.cjs test/extend/{ports,relay}.cjs "$app/"
 sed "s|from '../../lib'|from '@oracle/coherence'|" test/extend/types.ts > "$app/types.ts"
 cd "$app"
 printf '%s\n' '{"name":"installed-consumer","private":true,"version":"1.0.0"}' > package.json

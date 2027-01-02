@@ -16,6 +16,7 @@ import type { processor } from '../../processors'
 import type { util } from '../../util'
 import { Requests } from './requests'
 import { Queries, type QueryRow } from './query'
+import { nativePager } from './pages'
 import { clear, contains, expiry, size } from './operations'
 import { fenced, type CacheChannel } from './connection'
 import { Listeners } from './listeners'
@@ -135,9 +136,9 @@ export function createCache<K, V> (name: string, channel: CacheChannel, pof: Pof
     get empty () { return requests.call(size).then(count => count === 0) },
     readBundler: unsupported('readBundler'),
     continuousAggregation: unsupported('continuousAggregation'),
-    entryPager: unsupported('entryPager'),
-    keyPager: unsupported('keyPager'),
-    valuePager: unsupported('valuePager'),
+    entryPager: (f, size, order) => nativePager(requests, active, entry, f, size, order, false),
+    keyPager: (f, size) => nativePager(requests, active, keyOf, f, size, undefined, true),
+    valuePager: (f, size, order) => nativePager(requests, active, valueOf, f, size, order, false),
     streamEntries: (f, opts) => query.stream(entry, f, opts),
     streamKeys: (f, opts) => query.stream(keyOf, f, opts, true),
     streamValues: (f, opts) => query.stream(valueOf, f, opts),

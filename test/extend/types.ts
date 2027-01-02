@@ -74,6 +74,10 @@ async function example (options: SessionOptions) {
   await Session.connect({ ...direct, keyAssociation: key => key instanceof Uint8Array ? key[0] : null })
   // @ts-expect-error Extended key routing does not apply to gRPC.
   Session.connect({ transport: 'grpc', keyAssociation: () => 'tenant' })
+  const pageKeys: string[] = await handle.keyPager(Filters.always(), 2).next(cancel.signal)
+  const pageValues: bigint[] = await handle.valuePager(Filters.always(), 2).page(0)
+  void pageKeys
+  void pageValues
   const batch: Map<string, bigint> = await handle.getAll(['a'], cancel.signal)
   await handle.setAll(batch, 1000, cancel.signal)
   const frames: Map<string, PofFrame> = await handle.encoded().getAll(['a'], cancel.signal)

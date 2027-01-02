@@ -253,3 +253,34 @@ head. A transparent relay withholds offer and poll replies until Java sees
 the effects. Cancel both requests and check the remaining record after
 fresh acquisition. Scripted peers additionally control the order of close
 notifications and service replies during destroy.
+
+
+## Native numbered pages
+
+`node test/extend/paging.cjs` uses `JAVA_HOME` (JDK21), the same three JAR
+variables as `readiness.cjs`, plus `EXTEND_COHERENCE_V12_JAR` pointing to stock
+15.1.1-0-6. All four artifact hashes are pinned in the runner. The independent
+Java remote client and XML come from Go PR493 (2eeeff1); the local PagePeer
+seeds data and verifies storage after JS navigation. Each run uses fresh ports,
+cluster and bounded JVMs, then checks normal exits. No shared fixture is edited.
+
+The proof covers key, entry and value pages, mapped null, duplicate value ranks,
+exact full and empty boundaries, forward/backward/page-zero navigation, Integer
+versus Long key identity, release, truncate and destroy. An opaque loopback relay
+holds a real page reply before caller cancellation, then drops a later connection.
+The retained pager rejects continuation and requires explicit page zero. The
+installed consumer verifies native pages alongside gRPC v0/v1 POF against
+shared stock storage, including associated keys and independent Java readback.
+Set `JS_QUALIFIED_PAGES` to an exact accepted handoff for the separate gRPC
+numbered-page comparison; `test/consumer/qualified-pages.cjs` pins the eligible
+development artifact (CE26.10 build82). Its portable generator preserves levels
+3/4/5; the separate stock profile retains its observed 5/5/5. Both require exact
+Java future-field readback. Stock 26.10 gRPC ordered numbered pages failed the pilot;
+no retry or inference from native support enables them.
+
+Scripted controls validate the returned LimitFilter, structured member cookie,
+complete raw value frames, duplicate full key identities, bounds, queued admission,
+cancellation and buffered lifetime. Ordinary Query41 transfers, InvokeFilter and
+restricted InKeySet compatibility remain separate. These pages have weak ties and
+no snapshot or reconnect continuation guarantee. GH290's original raw keys-only
+publication verifier and all release holds remain independent.

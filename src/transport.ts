@@ -118,7 +118,7 @@ export const extendOperations: readonly TransportOperation[] = Object.freeze([
   ...basicOperations, 'getTopic', 'ready', 'size', 'empty', 'hasEntry', 'hasValue', 'clear', 'truncate', 'destroy',
   'getAll', 'setAll', 'encoded.getAll', 'encoded.setAll', 'setWithExpiry', 'setIfAbsent',
   'replace', 'replaceMapping', 'removeMapping', 'invoke', 'invokeAll', 'aggregate', 'addIndex', 'removeIndex',
-  'entries', 'keys', 'values', 'forEach', 'streamEntries', 'streamKeys', 'streamValues',
+  'entryPager', 'keyPager', 'valuePager', 'entries', 'keys', 'values', 'forEach', 'streamEntries', 'streamKeys', 'streamValues',
   'addMapListener', 'removeMapListener', 'listenProjected', 'near', 'encoded.near',
   'view', 'keyView', 'projectedView', 'extractedView', 'writableView'
 ])

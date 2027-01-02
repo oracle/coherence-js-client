@@ -11,7 +11,7 @@ const { join, sep } = require('node:path')
 const { setTimeout: delay } = require('node:timers/promises')
 const { once } = require('node:events')
 const { relay } = require('./relay.cjs')
-const { Aggregators, Extractors, Filters, Session, UnsupportedOperationError,
+const { Aggregators, Extractors, Filters, SafeComparator, InverseComparator, Session, UnsupportedOperationError,
   UncertainMutationError, event, pof } = require('@oracle/coherence')
 
 class Key {
@@ -37,7 +37,7 @@ const pofTypes = [
   ] }
 ]
 
-async function records (native, grpc) {
+async function records (native, grpc, levels = [5, 5, 5]) {
   const left = native.getCache('parcels')
   const right = grpc.getCache('parcels')
   for (const cache of [left, right]) {
@@ -62,7 +62,7 @@ async function records (native, grpc) {
   // Each registration owns its own read. Keep the unregistered Tracked level.
   const current = await right.get(key)
   assert.equal(current.name, 'updated')
-  assert.deepEqual([8101, 8102, 8103].map(id => pof.dataVersion(current, id)), [5, 5, 5])
+  assert.deepEqual([8101, 8102, 8103].map(id => pof.dataVersion(current, id)), levels)
   await right.set(key, pof.withChanges(current, { weight: 29 }))
   assert.equal((await left.get(key)).weight, 29)
   assert.deepEqual((await left.encoded().get(key)).toBuffer(), (await right.encoded().get(key)).toBuffer())
@@ -93,6 +93,28 @@ async function keys (native, grpc) {
   const queried = []
   for await (const key of ints.streamKeys()) queried.push(key)
   assert.deepEqual(new Set(queried), new Set([42, 42n]))
+}
+
+async function pages (native, grpc, compareGrpc) {
+  const values = [null,1,2,2,2,3,4,43]
+  await grpc.getCache('shared-pages').setAll(new Map(values.map((v,i)=>[String(i),v])))
+  for (const session of compareGrpc ? [native,grpc] : [native]) {
+    const cache=session.getCache('shared-pages')
+    for (const [order,expected] of [[new SafeComparator(),values],[new InverseComparator(),values.slice().reverse()]]) {
+      const pager=cache.valuePager(Filters.always(),3,order), actual=[]
+      for(let i=0;i<3;i++) actual.push(...await pager.next())
+      assert.deepEqual(actual,expected)
+      assert.deepEqual(await pager.next(),[])
+    }
+    const keys=cache.keyPager(Filters.always(),2), all=[]
+    for(let i=0;i<4;i++) all.push(...await keys.next())
+    assert.deepEqual(new Set(all),new Set(values.map((_,i)=>String(i))))
+    assert.deepEqual(await keys.next(),[])
+    const associated=session.getCache('shared-associated').entryPager(Filters.always(),1)
+    const rows=[...await associated.next(),...await associated.next()]
+    assert.deepEqual(new Map(rows.map(row=>[row.key.id,row.value])),new Map([[100n,73n],[200n,79n]]))
+  }
+  console.log('PASS installed numbered pages', compareGrpc ? 'qualified gRPC and native' : 'native', 'null/ties, complete/empty and associated identity')
 }
 
 async function until (condition, label) {
@@ -220,7 +242,7 @@ async function lostGrpcReply (port, version, observer) {
   }
 }
 
-module.exports = async function exercise (proxy, port, version) {
+module.exports = async function exercise (proxy, port, version, compareGrpcPages = false) {
   const address = '127.0.0.1:' + port
   const defaults = new Session({ address })
   const options = { transport: 'extend', address: '127.0.0.1:' + proxy, plaintext: true,
@@ -255,8 +277,9 @@ module.exports = async function exercise (proxy, port, version) {
       assert.equal(await shared.get('hello'), 'native')
       console.log('PASS gRPC v1 unavailable without fallback')
     }
-    await records(native, grpc)
+    await records(native, grpc, compareGrpcPages ? [3, 4, 5] : undefined)
     await keys(native, grpc)
+    await pages(native, grpc, compareGrpcPages)
     await direction(native, grpc)
     await direction(grpc, native)
     await lostReply(proxy, options, grpc.getCache('routes'))

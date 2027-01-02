@@ -20,7 +20,8 @@ const java = realpathSync(join(home, 'bin/java'))
 const javac = realpathSync(join(home, 'bin/javac'))
 const classes = join(__dirname, 'classes')
 const fixtures = join(__dirname, 'fixtures')
-const jars = readFileSync('classpath', 'utf8').trim().split(delimiter).map(p => realpathSync(p))
+const qualified = process.env.JS_QUALIFIED_PAGES ? require('./qualified-pages.cjs')(process.env.JS_QUALIFIED_PAGES) : undefined
+const jars = qualified ? qualified.map(p => realpathSync(p.path)) : readFileSync('classpath', 'utf8').trim().split(delimiter).map(p => realpathSync(p))
 const digest = path => createHash('sha256').update(readFileSync(path)).digest('hex')
 
 function verifyPackage () {
@@ -46,7 +47,8 @@ function verifyPackage () {
 }
 
 function compile () {
-  const expected = readFileSync(join(fixtures, 'ce26.10.sha256'), 'utf8').trim().split('\n')
+  const expected = qualified ? qualified.map(p => p.sha256 + '  ' + basename(p.path))
+    : readFileSync(join(fixtures, 'ce26.10.sha256'), 'utf8').trim().split('\n')
   assert.equal(expected.length, 57)
   assert.deepEqual(jars.map(p => digest(p) + '  ' + basename(p)).sort(), expected.sort())
   mkdirSync(classes)
@@ -54,13 +56,13 @@ function compile () {
   const options = { stdio: 'inherit', timeout: 30000 }
   execFileSync(javac, ['-proc:none', '-encoding', 'UTF-8', '-cp', jars.join(delimiter),
     '-d', classes, ...sources], options)
-  execFileSync(java, ['-cp', jars.find(p => basename(p) === 'coherence-26.10.jar'),
+  execFileSync(java, ['-cp', jars.find(p => /^coherence-[0-9]/.test(basename(p))),
     'com.tangosol.io.pof.generator.PortableTypeGenerator', classes], options)
 }
 
 // Check loaded providers, in addition to the available classpath.
 function origins (log, version) {
-  const jar = name => jars.find(p => basename(p) === name + '-26.10.jar')
+  const jar = name => jars.find(p => new RegExp('^' + name + '-[0-9]').test(basename(p)))
   const expected = new Map([
     ['sample.ConsumerPeer', classes],
     ['sample.Parcel', classes],
@@ -100,12 +102,12 @@ async function run (version) {
   const closed = once(peer, 'close')
   try {
     assert.equal((await lines.next()).value, 'READY')
-    await require('./client.cjs')(proxy, grpc, version)
+    await require('./client.cjs')(proxy, grpc, version, !!qualified)
     peer.stdin.end('verify\n')
     assert.equal((await lines.next()).value, 'VERIFIED')
     assert.deepEqual(await closed, [0, null])
     origins(log, version)
-    console.log('PASS CE 26.10', version, '57 JARs, provider origins and Java readback, peer', peer.pid, 'exited 0')
+    console.log('PASS', qualified ? 'qualified paging snapshot' : 'CE 26.10', version, '57 JARs, provider origins and Java readback, peer', peer.pid, 'exited 0')
   } finally {
     peer.stdin.end()
     await closed
