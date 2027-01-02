@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -76,5 +76,6 @@ export interface EncodedPofMap<K> {
   getAll (keys: Iterable<K>): Promise<Map<K, PofFrame>>
   /** Return the previous frame, or null for an empty previous-value response. */
   set (key: K, value: PofFrame, ttl?: number): Promise<PofFrame | null>
-  setAll (entries: Map<K, PofFrame>): Promise<void>
+  /** gRPC accepts only zero or omission for the cache default expiry. */
+  setAll (entries: Map<K, PofFrame>, ttl?: 0): Promise<void>
 }
