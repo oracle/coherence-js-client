@@ -417,6 +417,13 @@ reproduce its exact bytes, including keys in events and similarity results.
 Ordinary application values remain readable across compatible bindings.
 A mismatch raises `TypeError`. Bulk requests and key restrictions reject
 duplicate POF wire keys. Near-cache reads coalesce repeated identities.
+
+For gRPC, `setAll` and `encoded().setAll` capture entries in iteration order
+before calling key factories. They encode and validate every key before
+encoding any value. Editing the input map during serialization cannot
+redirect a write or replace a later value. The client retains references
+to the original values, so keep their contents stable during serialization.
+
 For [associated queries](README.md#associated-key-queries), the anchor uses
 the same boxed or registered POF type as a cache key. When a registered Java key
 implements `KeyAssociation` or `PartitionAwareKey`, use its ordinary fields in

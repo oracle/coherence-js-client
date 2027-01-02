@@ -1,4 +1,4 @@
-# Copyright (c) 2026 Oracle and/or its affiliates.
+# Copyright (c) 2026, 2027 Oracle and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
@@ -223,6 +223,7 @@ def conformance_tests(core, env, deps):
     files.append("test/pof/empty-processor-map-live-tests.js")
     files.append("test/pof/versioned-values-live-tests.js")
     files.append("test/pof/json-target-live-tests.js")
+    files.append("test/pof/bulk-target-live-tests.js")
     files.append("test/pof/required-extractor-live-tests.js")
     files.append("test/pof/reducer-key-live-tests.js")
     files.append("test/pof/aggregate-integrity-live-tests.js")
