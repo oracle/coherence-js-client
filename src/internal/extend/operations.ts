@@ -12,6 +12,7 @@ import { UncertainMutationError } from './peer'
 import { PofFrame } from '../../pof-frame'
 import { PofSerializer, type PofValue } from '../../pof'
 import type { KeyIdentity, KeySpace } from '../../key-identity'
+import { UnsupportedOperationError } from '../../transport'
 
 const cache = versions.namedCache
 const codec = new PofSerializer()
@@ -26,7 +27,15 @@ export function expiry (ttl = 0) {
 }
 
 function simple<T> (code: number, fields: Fields, result: (v: PofValue) => T): Command<T> {
-  return (channel, id) => request(channel, cache, code, id, fields, result)
+  return (channel, id, version = cache) => request(channel, version, code, id, fields, result)
+}
+
+export const ready: Command<boolean> = (channel, id, version = cache) => {
+  if (version < 11) throw new UnsupportedOperationError('ready on NamedCache ' + version)
+  return request(channel, version, 61, id, [], value => {
+    requireWire(value.type === 'Boolean')
+    return value.value
+  })
 }
 
 function ack (v: PofValue) {
@@ -172,12 +181,12 @@ export class Transfer {
         return undefined
       })
     }
-    return (channel, id) => ({
-      bytes: frame(channel, this.processor ? 55 : 41, cache, [[0, { type: 'Long', value: id }], ...fields]),
+    return (channel, id, version = cache) => ({
+      bytes: frame(channel, this.processor ? 55 : 41, version, [[0, { type: 'Long', value: id }], ...fields]),
       read: body => {
         this.bytes += body.length
         if (this.bytes > maxResponse) throw new RangeError('Extend response byte limit exceeded')
-        const result = reply(body, channel, cache, id, 1000)
+        const result = reply(body, channel, version, id, 1000)
         if (flag(result[0], 1)) rejection()
         return this.next(result)
       }

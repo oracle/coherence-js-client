@@ -249,7 +249,10 @@ is idle. Other handles remain lazy.
 local operation names. On gRPC, `configuredCacheProtocol` describes the selected
 cache API. On Extend, `connect` waits for protocol negotiation and opens the
 cache service. The `negotiated` object then reports Messaging 3, CacheService 1
-and NamedCache 10. The first supported operation acquires the cache channel.
+and the selected NamedCache version (11 or 10). The client offers 11 through 10;
+an omitted selection uses the offered current version. Every new connection,
+including redirects and recovery, binds requests and events to its selection.
+The first supported operation acquires the cache channel.
 The active `endpoint`, `generation` and `negotiated` fields are present
 only while the native connection is live. The generation starts at 1 and
 increases on each successful reconnect.
@@ -325,7 +328,16 @@ physical connection. [Local readers and views](VIEWS.md) discard untrusted
 state. Use `await view.whenReady()` for a rebuilt image. Neither missed
 events nor uncertain writes are replayed.
 
-`ready`, numbered pagers, continuous aggregation and paged queues remain
+`await cache.ready` asks the current cache channel for storage readiness on
+NamedCache 11. `false` is a successful not-ready observation; transport failures
+reject the promise. NamedCache 10 rejects readiness locally with
+`UnsupportedOperationError` while ordinary cache operations remain available.
+Readiness is a fresh observation, not a promise that the next operation will
+succeed or proof of listener coverage, application types or deployment fixes.
+It does not enable queue readiness. Stock CE 14.1.1-0-29 was verified at v10;
+14.1.2-0-10 and 26.10 were verified at v11 with and without storage.
+
+Numbered pagers, continuous aggregation and paged queues remain
 unsupported on Extend and fail locally.
 A lost or malformed reply retires the connection. A dispatched mutation
 without confirmation rejects with `UncertainMutationError`, even when
@@ -555,7 +567,7 @@ to a fresh stream and leaves other active queues on their original stream.
 ### Native Extend queues
 
 A native Extend session can access Java `SimpleNamedMapQueue` and
-`SimpleNamedMapDeque` through NamedCache 10. Use a dedicated distributed
+`SimpleNamedMapDeque` through NamedCache 10–11. Use a dedicated distributed
 POF cache for each name. Provision it in Java first, with the same name
 for the queue and its backing cache. Verify the ordered queue index and
 system POF processors on the proxy and all eligible storage members.

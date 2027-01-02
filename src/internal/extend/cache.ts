@@ -130,7 +130,7 @@ export function createCache<K, V> (name: string, channel: CacheChannel, pof: Pof
       retire()
     },
 
-    get ready () { return Promise.reject(new UnsupportedOperationError('ready')) },
+    get ready () { return requests.ready() },
     get size () { return requests.call(size) },
     get empty () { return requests.call(size).then(count => count === 0) },
     readBundler: unsupported('readBundler'),

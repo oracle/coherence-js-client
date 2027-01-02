@@ -19,6 +19,10 @@ async function example (options: SessionOptions) {
   const grpc: Session = await Session.connect({ transport: 'grpc', tls: { enabled: false } })
   const old: Session = await Session.connect(new Options())
   const extend: ExtendSession = await Session.connect(direct)
+  const storageReady: boolean = await extend.getCache('available').ready
+  const mapReady: Promise<boolean> = extend.getMap('available').ready
+  void storageReady
+  void mapReady
   const secure = { transport: 'extend', address: 'coherence:///localhost:7574/cluster', format: 'pof',
     tls: { serverName: 'proxy.example.com' }, proxy: 'SecureProxy', scope: 'tenant', reconnect: true } as const
   const routed = await Session.connect(secure)

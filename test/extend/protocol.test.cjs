@@ -17,7 +17,7 @@ const hex = text => Buffer.from(text, 'hex')
 const handshake = hex('0000040042010357020e000042bbfa8896da680141b4f096aa090241ebeed3230341acc5b5d3080441b3e1ddac0f0541c5c88a920e0641ed80c7f40c400e000042bcfa8896da680141baf494c50a024197def6e80f0341978ce0f0070441f9a49ae7050541facaf0d90e0641ec80c7f40c4040')
 const key = codec.serialize('k')
 
-test('open offers exactly three fixed ranges and accepts the pre-negotiation v4 factory', () => {
+test('open offers exactly fixed Messaging/service and cache 11–10 ranges and accepts the pre-negotiation v4 factory', () => {
   const open = p.openConnection(1n)
   const body = new p.FrameReader().push(open.bytes)
   assert.equal(body[0], 0)
@@ -25,7 +25,7 @@ test('open offers exactly three fixed ranges and accepts the pre-negotiation v4 
   assert.equal(record.typeId, 1)
   assert.equal(record.version, 3)
   assert.deepEqual(record.fields[3][1].value.map(([k, v]) => [k.value, v.value]), [
-    ['MessagingProtocol', [3, 3]], ['CacheServiceProtocol', [1, 1]], ['NamedCacheProtocol', [10, 10]]
+    ['MessagingProtocol', [3, 3]], ['CacheServiceProtocol', [1, 1]], ['NamedCacheProtocol', [11, 10]]
   ])
   open.read(handshake)
   for (const i of [2, 8, 9, handshake.length - 1]) {

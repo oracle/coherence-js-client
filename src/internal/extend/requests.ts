@@ -34,6 +34,17 @@ export class Requests<K, V> {
     return mutation ? fenced(this.channel, keys, run) : run()
   }
 
+  ready () {
+    return this.channel.execute(async (send, limit) => {
+      const value = await send(op.ready)
+      // A close or connection loss can follow the reply in the same chunk.
+      // Never return a readiness observation for a retired channel.
+      this.channel.check()
+      limit.throwIfAborted()
+      return value
+    })
+  }
+
   private batch (items: Iterable<K>) {
     this.channel.check()
     const keys: Key[] = []

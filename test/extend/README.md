@@ -52,8 +52,20 @@ A second JS session observes its edit before Java verifies storage.
 
 ## Protocol and lifetime
 
+`node test/extend/readiness.cjs` checks stock CE 14.1.1-0-29, 14.1.2-0-10 and
+26.10 with their pinned core JARs. Set `EXTEND_COHERENCE_V10_JAR`,
+`EXTEND_COHERENCE_V11_JAR` and `EXTEND_COHERENCE_JAR` respectively.
+The unchanged [Go #486](https://github.com/oracle/coherence-go-client/pull/486)
+`ReadyPeer.java` and `readiness.xml` start independent storage-backed and
+no-storage services on the same member. The client checks v10 unsupported
+readiness, v11 true/false, ordinary operations, release/reacquisition and
+independent Java readback. Each member must exit normally.
+The scripted tests cover invalid selections, redirects, 11 → 10 → 11
+recovery, listeners and mismatched response/event versions. Readiness never
+enables queue operations or substitutes for listener acknowledgment.
+
 * Each session owns one foreground connection. It offers Messaging 3, CacheService 1
-  and NamedCache 10. Channel zero can use the server's initial v4 factory.
+  and NamedCache 11 through 10. Channel zero can use the server's initial v4 factory.
   Open the service channel, ensure the cache, then accept its exact channel
   before using it. The raw POF message codec never uses application bindings.
 * Ordinary keys use the existing lossless key serializer. Binary properties
@@ -85,8 +97,8 @@ use the POF message representation.
 | Channel | Requests checked on CE 26.10 |
 | --- | --- |
 | CacheService 1 | EnsureCache 1, DestroyCache 2 after closing the local cache channel |
-| NamedCache 10 | Size 1, ContainsValue 3, Put 5, Remove 6, PutAll 7, Clear 8 with optional truncate flag, GetAll 21 |
-| NamedCache 10 controls | Query 41, Index 42, Aggregate 51/52, Invoke 53, InvokeAll 54, InvokeFilter 55 |
+| NamedCache 10–11 | Size 1, ContainsValue 3, Put 5, Remove 6, PutAll 7, Clear 8 with optional truncate flag, GetAll 21 |
+| NamedCache 10–11 controls | Query 41, Index 42, Aggregate 51/52, Invoke 53, InvokeAll 54, InvokeFilter 55 |
 
 The proxy routes decorated keys with a packed integer partition hint.
 Tests use tenant `north` and Long IDs 100 and 200 (type 10004). Java seeds
@@ -125,7 +137,7 @@ matches an associated key by its full POF value. These cases align with
 [Go #469](https://github.com/oracle/coherence-go-client/pull/469) and
 [Python #586](https://github.com/oracle/coherence-py-client/pull/586).
 
-On NamedCache 10 the native client uses ListenerKey 11, ListenerFilter 12
+On NamedCache 10–11 the native client uses ListenerKey 11, ListenerFilter 12
 and MapEvent 13. Request priming starts at v6, the event priming flag at v7
 and expiry at v9. The client negotiates v10 only. A zero filter ID is a
 placeholder. Only registered positive IDs route to filters. Dedicated
@@ -199,7 +211,7 @@ adapt the exchanges from [Go #471](https://github.com/oracle/coherence-go-client
 and [Python #588](https://github.com/oracle/coherence-py-client/pull/588).
 The test shares the Java Key registration with the cache exchange.
 
-Each declared queue uses a separate NamedCache 10 channel. Invoke 53 runs
+Each declared queue uses a separate NamedCache 10–11 channel. Invoke 53 runs
 MaybePagedQueueProcessor 792 and Peek 846 before use. Only framed false and
 a valid peek qualify the name. Verify ordinary and paged caches remain
 untouched. QueueKey 840 routes on the boxed Integer hash of the UTF-8 name.

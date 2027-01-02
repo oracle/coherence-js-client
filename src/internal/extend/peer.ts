@@ -63,6 +63,7 @@ async function dial (target: Endpoint, tls: Route['tls'], limit: AbortSignal, tr
 export class Peer {
   private next = BigInt(0)
   private service = 0
+  private selected: protocol.Selection = Object.freeze({})
   private readonly channels = new Map<number, (event: protocol.Notification) => void>()
   private readonly closed = new AbortController()
   // A close or truncate can trail release or an acknowledged destroy.
@@ -97,7 +98,7 @@ export class Peer {
 
   private dispatchLifecycle (body: Buffer): boolean {
     if (this.topicNotice) return this.topicNotice(body)
-    const event = protocol.lifecycle(body)
+    const event = protocol.lifecycle(body, this.selected.NamedCacheProtocol)
     if (!event) return false
     const handler = this.channels.get(event.id)
     if (!handler && this.retired.has(event.id)) return true
@@ -114,6 +115,10 @@ export class Peer {
   }
 
   get stopped (): AbortSignal { return this.closed.signal }
+  get negotiated () {
+    return Object.freeze({ messaging: this.selected.MessagingProtocol,
+      cacheService: this.selected.CacheServiceProtocol, namedCache: this.selected.NamedCacheProtocol })
+  }
 
   stop (error: unknown = new Error('Extend connection closed')): void {
     if (this.stopped.aborted) return
@@ -162,11 +167,12 @@ export class Peer {
     checked(target, !!route.tls)
     const peer = new Peer(await dial(target, route.tls, limit, track), target.subport)
     try {
-      const redirect = await peer.exchange(protocol.openConnection(++peer.next, route, false, redirected, profile), limit)
-      if (redirect) {
+      const selection = await peer.exchange(protocol.openConnection(++peer.next, route, false, redirected, profile), limit)
+      if (Array.isArray(selection)) {
         peer.stop()
-        return redirect
+        return selection
       }
+      peer.selected = selection
       peer.service = await peer.exchange(protocol.openService(++peer.next, route.identity, profile), limit)
       return peer
     } catch (err) {
@@ -210,7 +216,7 @@ export class Peer {
   // A Topics peer owns one dedicated channel in addition to its service.
   // Install the handler inside the ACK parser, before the next frame.
   async acquireTopic<T extends { id: number }> (
-    ensure: (ch: number, id: bigint) => protocol.Request<T>,
+    ensure: (ch: number, id: bigint, version: number) => protocol.Request<T>,
     notify: (channel: number, body: Buffer) => boolean, limit: AbortSignal, token?: Buffer
   ) {
     const info = await this.call(this.service, ensure, limit, false)
@@ -257,7 +263,7 @@ export class Peer {
     this.retire(channel)
   }
 
-  call<T> (channel: number, build: (ch: number, id: bigint) => protocol.Request<T>, limit: AbortSignal, mutation: boolean) {
-    return this.exchange(build(channel, ++this.next), limit, mutation)
+  call<T> (channel: number, build: (ch: number, id: bigint, version: number) => protocol.Request<T>, limit: AbortSignal, mutation: boolean) {
+    return this.exchange(build(channel, ++this.next, this.selected.NamedCacheProtocol), limit, mutation)
   }
 }

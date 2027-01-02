@@ -108,8 +108,9 @@ async function proxy (t, handler, options = {}) {
         topic = protocols[1][0] === 'TopicServiceProtocol'
         assert.deepEqual(protocols, [['MessagingProtocol', 3, 3], ...(topic
           ? [['TopicServiceProtocol', 1, 1], ['NamedTopicProtocol', 1, 1]]
-          : [['CacheServiceProtocol', 1, 1], ['NamedCacheProtocol', 10, 10]])])
-        return reply(array(uuid, uuid))
+          : [['CacheServiceProtocol', 1, 1], ['NamedCacheProtocol', 11, 10]])])
+        return send(frame(0, 0, 4, [[0, props.get(0)], [3, array(uuid, uuid)],
+          ...(!topic ? [[6, { type: 'Map', value: [[str('NamedCacheProtocol'), int(10)]] }]] : [])]))
       }
       if (ch === 0 && op === 11) {
         assert.equal(props.get(2).value, topic ? 'TopicServiceProxy' : 'CacheServiceProxy')

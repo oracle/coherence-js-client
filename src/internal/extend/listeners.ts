@@ -42,7 +42,7 @@ function registration (target: Target, id: bigint, add: boolean, lite: boolean, 
   if (add) fields.push([offset, yes])
   if (lite) fields.push([offset + 1, yes])
   if (prime) fields.push([5, yes])
-  return (channel, seq) => request(channel, versions.namedCache, target.key ? 11 : 12, seq, fields,
+  return (channel, seq, version = versions.namedCache) => request(channel, version, target.key ? 11 : 12, seq, fields,
     result => {
       requireWire(result.type === 'null')
       ack?.()

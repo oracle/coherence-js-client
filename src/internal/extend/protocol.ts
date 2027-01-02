@@ -22,6 +22,9 @@ const handshake = new PofSerializer({ maxBytes: maxFrame, maxDepth: 8, maxElemen
 const messaging = 3
 const service = 1
 const cache = 10
+const currentCache = 11
+// Minimum codec defaults for isolated wire vectors. Live peers always pass
+// their selected factory explicitly, including after redirects and recovery.
 export const versions = Object.freeze({ messaging, cacheService: service, namedCache: cache })
 export type Fields = [number, PofValue][]
 const int = (value: number): PofValue => ({ type: 'Integer', value })
@@ -181,14 +184,19 @@ function redirect (fields: Fields): Endpoint[] {
 }
 
 export type Profile = 'cache' | 'topic'
+export type Selection = Readonly<Record<string, number>>
 export function openConnection (id: bigint, route?: Route, discovery = false, redirected = false, profile: Profile = 'cache'):
-Request<Endpoint[] | undefined> {
-  const range = (name: string, v: number): [PofValue, PofValue] =>
-    [str(name + 'Protocol'), { type: 'int[]', value: [v, v] }]
+Request<Endpoint[] | Selection> {
+  const offered = new Map<string, [number, number]>()
+  const range = (name: string, current: number, minimum = current): [PofValue, PofValue] => {
+    const protocol = name + 'Protocol'
+    offered.set(protocol, [current, minimum])
+    return [str(protocol), { type: 'int[]', value: [current, minimum] }]
+  }
   const protocols: PofValue = { type: 'Map', value: [range('Messaging', messaging)] }
   if (discovery) protocols.value.push(range('NameService', 1))
   else if (profile === 'topic') protocols.value.push(range('TopicService', 1), range('NamedTopic', 1))
-  else protocols.value.push(range('CacheService', service), range('NamedCache', cache))
+  else protocols.value.push(range('CacheService', service), range('NamedCache', currentCache, cache))
   const fields: Fields = [[0, long(id)], [1, uuid()], [2, int(5)], [3, protocols]]
   if (!discovery) fields.push(...identity(4, route?.identity))
   if (route?.cluster) fields.push([6, str(route.cluster)])
@@ -204,12 +212,27 @@ Request<Endpoint[] | undefined> {
         if (discovery || redirected) rejection()
         return redirect(entries)
       }
-      requireWire(entries.length === (redirected ? 2 : 1) && entries[0][0] === 3)
-      if (redirected) requireWire(flag(entries[1], 10))
-      const value = entries[0][1]
+      const result = entries.shift()
+      requireWire(result?.[0] === 3)
+      const value = result[1]
       requireWire(value.type === 'Object[]' && value.value.length === 2)
       value.value.forEach(checkUUID)
-      return undefined
+      const selection = Object.fromEntries(Array.from(offered, ([name, [current]]) => [name, current]))
+      if (entries[0]?.[0] === 6) {
+        const map = entries.shift()![1]
+        requireWire(map.type === 'Map')
+        const seen = new Set<string>()
+        for (const [name, version] of map.value) {
+          requireWire(name.type === 'String' && version.type === 'Integer')
+          const range = offered.get(name.value)
+          requireWire(!!range && !seen.has(name.value) && version.value >= range[1] && version.value <= range[0])
+          seen.add(name.value)
+          selection[name.value] = version.value
+        }
+      }
+      requireWire(entries.length === (redirected ? 1 : 0))
+      if (redirected) requireWire(flag(entries[0], 10))
+      return Object.freeze(selection)
     }
   }
 }
@@ -252,8 +275,8 @@ export const closeChannel = (channel: number) => frame(0, 20, messaging, [[0, in
 
 // A singleton GetAll preserves membership in the same operation as the read.
 // Only Binary properties carry external application frames (including null).
-export const lookup = (channel: number, id: bigint, key: Buffer) =>
-  request(channel, cache, 21, id, [[1, { type: 'Object[]', value: [binary(key)] }]], value => {
+export const lookup = (channel: number, id: bigint, key: Buffer, version = cache) =>
+  request(channel, version, 21, id, [[1, { type: 'Object[]', value: [binary(key)] }]], value => {
     requireWire(value.type === 'Map' && value.value.length <= 1)
     if (!value.value.length) return undefined
     const [k, v] = value.value[0]
@@ -269,14 +292,14 @@ function previous (value: PofValue): PofFrame | null {
   return new PofFrame(value.value)
 }
 
-export const put = (channel: number, id: bigint, key: Buffer, value: Buffer, ttl = 0) => {
+export const put = (channel: number, id: bigint, key: Buffer, value: Buffer, ttl = 0, version = cache) => {
   const fields: Fields = [[1, binary(key)], [2, binary(value)]]
   if (ttl) fields.push([3, long(BigInt(ttl))])
   fields.push([4, yes])
-  return request(channel, cache, 5, id, fields, previous)
+  return request(channel, version, 5, id, fields, previous)
 }
-export const remove = (channel: number, id: bigint, key: Buffer) =>
-  request(channel, cache, 6, id, [[1, binary(key)], [2, yes]], previous)
+export const remove = (channel: number, id: bigint, key: Buffer, version = cache) =>
+  request(channel, version, 6, id, [[1, binary(key)], [2, yes]], previous)
 
 export function destroy (channel: number, id: bigint, name: string) {
   return request(channel, service, 2, id, [[1, str(name)]], value => requireWire(value.type === 'Boolean' && value.value))
@@ -303,7 +326,7 @@ function eventBytes (v?: PofValue): Buffer | undefined {
   return Buffer.from(v.value)
 }
 
-// NamedCache 10. Truncate is a lifecycle marker, never a keyless update.
+// NamedCache 10–11. Truncate is a lifecycle marker, never a keyless update.
 // Request priming requires v6. Event priming and expiry require v7 and v9.
 function mapEvent (channel: number, entries: Fields): Notification {
   const fields = new Map(entries)
@@ -341,13 +364,13 @@ function mapEvent (channel: number, entries: Fields): Notification {
   } }
 }
 
-export function lifecycle (body: Buffer): Notification | undefined {
+export function lifecycle (body: Buffer, version = cache): Notification | undefined {
   const ch = prefix(body)
   requireWire(!!ch)
   const type = body[ch[1]]
   if (ch[0] && (type === 13 || type === 56)) {
     const message = wire.deserializeRaw(body.subarray(ch[1]))
-    requireWire(message.type === 'UserType' && message.version === cache)
+    requireWire(message.type === 'UserType' && message.version === version)
     if (type === 13) return mapEvent(ch[0], message.fields)
     requireWire(message.fields.length === 0)
     return { id: ch[0], kind: 'no-storage' }
