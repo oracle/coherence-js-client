@@ -1881,6 +1881,13 @@ Synthetic events can have several causes, including expiry. For POF full
 listeners, `new SemiLiteEventFilter(2)` selects updates with the old value
 omitted. Remove each listener with the same selector.
 
+Event masks must be integers from 1 through 63. Cache-event origin masks must
+be 1 (synthetic), 2 (natural), or 3 (both). Invalid masks reject locally before
+a listener registration or removal enters the queue. JSON validates known
+aliases after custom handlers and `toJSON`, including transformed selectors.
+Unknown controls and application values retain their own serialization rules.
+Recovery uses the validated selector bytes captured at registration.
+
 Use `new ConditionalExtractor(predicate, extractor, forwardIndex)` as the
 extractor for **both** addIndex and removeIndex. An ordered partial index can
 still require a residual scan. To request scheduling from the server, wrap a

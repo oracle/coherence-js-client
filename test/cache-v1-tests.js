@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027, Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -70,6 +70,31 @@ describe('CacheService protocol 1', function () {
     await session?.close()
     server?.forceShutdown()
     server = session = listener = undefined
+  })
+
+  it('rejects final event masks before a v1 registration or removal reaches the wire', async () => {
+    const selectors = []
+    await start(rpc => {
+      assert.equal(rpc.type, 'MapListener')
+      selectors.push(unpack(ns + 'MapListenerRequest', rpc.message))
+      finish(rpc)
+    })
+    const user = new event.MapListener()
+    const target = Filters.event(Filters.always())
+    for (const mask of [0, 64, -1, 1.5]) {
+      target.toJSON = () => ({ '@class': 'filter.MapEventFilter', mask })
+      await assert.rejects(cache.addMapListener(user, target), /event mask/)
+      await assert.rejects(cache.removeMapListener(user, target), /event mask/)
+    }
+    assert.deepEqual(received, [])
+    assert.equal(cache.mapEventsHandler.groups.size, 0)
+    target.toJSON = () => ({ '@class': 'filter.CacheEventFilter', mask: 63, syntheticMask: 3 })
+    await cache.addMapListener(user, target)
+    await cache.removeMapListener(user, target)
+    assert.deepEqual(selectors.map(s => s.subscribe), [true, false])
+    assert.deepEqual(selectors[0].keyOrFilter.filter, selectors[1].keyOrFilter.filter)
+    assert.equal(cache.mapEventsHandler.groups.size, 0)
+    assert.equal(cache.mapEventsHandler.routes.size, 0)
   })
 
   it('accepts only completed typed empty JSON numeric scalars as null', async () => {

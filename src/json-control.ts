@@ -1,9 +1,10 @@
 /*
- * Copyright (c) 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027, Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
 import type { ControlKind } from './pof-controls'
+import { validEventMask, validEventOrigin } from './event-mask'
 
 type Kind = Exclude<ControlKind, 'recordFilter'> | 'transformer' | 'updater' | 'manipulator'
 type Pending = { value: unknown, kind: Kind, depth: number, eventPredicate?: boolean }
@@ -242,6 +243,10 @@ export function validateJsonControl (kind: ControlKind, bytes: Buffer, query = f
         break
       case 'filter.MapEventFilter':
       case 'filter.CacheEventFilter':
+        if (!validEventMask(node.mask)) throw new TypeError('Invalid JSON event mask')
+        if (type === 'filter.CacheEventFilter' && !validEventOrigin(node.syntheticMask)) {
+          throw new TypeError('Invalid JSON event origin')
+        }
         if (node.filter != null) pending.push({ value: node.filter, kind: 'filter', depth: next.depth + 1, eventPredicate: true })
         break
       case 'extractor.ConditionalExtractor':

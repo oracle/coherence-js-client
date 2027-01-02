@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027, Oracle and/or its affiliates.
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
@@ -103,7 +103,7 @@ describe('JSON filter roles', () => {
     projection.filter = F.event(eventOnly)
     assert.throws(() => factory.eventTarget(projection), rejected)
     assert.throws(() => factory.eventTarget({ ...projection, filter: eventOnly, transformer: eventOnly }), rejected)
-    assert.throws(() => factory.eventTarget({ '@class': 'util.filter.CacheEventFilter', filter: eventOnly }), rejected)
+    assert.throws(() => factory.eventTarget({ '@class': 'util.filter.CacheEventFilter', mask: 7, syntheticMask: 3, filter: eventOnly }), rejected)
   })
 
   it('keeps custom controls opaque and accepts event-shaped application data', () => {

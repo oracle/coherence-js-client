@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2026, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
@@ -120,6 +120,43 @@ describe('Acknowledged v0 listener lifecycle', () => {
     stream.onWrite = undefined
     return { stream, front }
   }
+
+  it('rejects final event masks without owners and restores only the captured valid selector', async () => {
+    const stream = await setup()
+    stream.ack()
+    stream.onWrite = request => stream.ack(request)
+    const user = listener()
+    const target = selector()
+    let origin = 4
+    target.toJSON = () => ({ '@class': 'util.filter.CacheEventFilter', mask: 7, syntheticMask: origin,
+      filter: Filters.always() })
+    const initial = stream.writes.length
+    await assert.rejects(cache.addMapListener(user, target), /event origin/)
+    await assert.rejects(cache.removeMapListener(user, target), /event origin/)
+    assert.equal(stream.writes.length, initial)
+    assert.equal(manager.groups.size, 0)
+    assert.equal(manager.routes.size, 0)
+    origin = 3
+    await cache.addMapListener(user, target)
+    const bytes = Buffer.from(stream.last.getFilter_asU8())
+    origin = 4
+    await assert.rejects(cache.removeMapListener(user, target), /event origin/)
+    assert.equal(manager.groups.size, 1)
+    session.emit(DISCONNECTED)
+    session.emit(RECONNECTED)
+    await tick()
+    const next = streams[1]
+    next.onWrite = request => next.ack(request)
+    next.ack()
+    await manager.ensureStream()
+    assert.deepEqual(Buffer.from(next.last.getFilter_asU8()), bytes)
+    assert.equal(manager.groups.size, 1)
+    origin = 3
+    await cache.removeMapListener(user, target)
+    assert.deepEqual(Buffer.from(next.last.getFilter_asU8()), bytes)
+    assert.equal(manager.groups.size, 0)
+    assert.equal(manager.routes.size, 0)
+  })
 
   it('bypasses readers throughout both ACKs of each shared listener mode switch', async () => {
     const { stream, front } = await nearSetup()

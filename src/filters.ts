@@ -1,11 +1,12 @@
 /*
- * Copyright (c) 2020, 2026, Oracle and/or its affiliates.
+ * Copyright (c) 2020, 2027, Oracle and/or its affiliates.
  *
  * Licensed under the Universal Permissive License v 1.0 as shown at
  * https://oss.oracle.com/licenses/upl.
  */
 
 import { copyControlArray } from './control-array'
+import { validEventMask } from './event-mask'
 import { JsonIntegerKey } from './json-key'
 import { extractor, Extractors } from './extractors'
 
@@ -818,6 +819,7 @@ export namespace filter {
      *
      * @param maskOrFilter  combination of the E_* values or the filter passed previously to a keySet() query method
      * @param filter        the filter used for evaluating event values
+     * @throws RangeError if the mask is not an integer from 1 through 63
      */
     constructor (maskOrFilter: number | Filter, filter?: Filter) {
       super(filterName('MapEventFilter'))
@@ -835,6 +837,7 @@ export namespace filter {
           this.filter = null
         }
       }
+      if (!validEventMask(this.mask)) throw new RangeError('Invalid event mask')
     }
   }
 
